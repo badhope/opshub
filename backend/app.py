@@ -1,0 +1,721 @@
+"""OpsHub —— 统一服务器管理中心（FastAPI 后端）。"""
+from __future__ import annotations
+
+import asyncio
+import codecs
+import hmac
+import json
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+import segno
+
+import auth
+import collector as collector_mod
+import db
+import inventory
+import sshutil
+import vault
+
+VERSION = "1.6.0"
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
+
+inv: inventory.Inventory | None = None
+coll: collector_mod.Collector | None = None
+
+
+def get_inv() -> inventory.Inventory:
+    assert inv is not None
+    return inv
+
+
+def get_coll() -> collector_mod.Collector:
+    assert coll is not None
+    return coll
+
+
+def client_ip(request: Request | WebSocket) -> str:
+    xr = request.headers.get("x-real-ip")
+    if xr:
+        return xr.strip()
+    xf = request.headers.get("x-forwarded-for")
+    if xf:
+        return xf.split(",")[0].strip()
+    return request.client.host if request.client else "-"
+
+
+def seed_admin() -> None:
+    if db.q1("SELECT id FROM users LIMIT 1"):
+        return
+    username = os.environ.get("OPSHUB_ADMIN_USER", "admin")
+    pw = os.environ.get("OPSHUB_ADMIN_PASSWORD")
+    generated = False
+    if not pw:
+        pw = secrets.token_urlsafe(12)
+        generated = True
+        p = db.DATA_DIR / "initial-password.txt"
+        p.write_text(f"username={username}\npassword={pw}\n", encoding="utf-8")
+        os.chmod(p, 0o600)
+    db.ex(
+        "INSERT INTO users(username, password_hash, created_at) VALUES(?,?,?)",
+        (username, auth.hash_password(pw), int(time.time())),
+    )
+    if generated:
+        print(f"[opshub] 已创建管理员 {username}，初始密码写入 {db.DATA_DIR / 'initial-password.txt'}", flush=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    seed_admin()
+    global inv, coll
+    inv = inventory.Inventory()
+    coll = collector_mod.Collector(inv)
+    await coll.start()
+    try:
+        yield
+    finally:
+        await coll.stop()
+
+
+app = FastAPI(title="OpsHub", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self'; worker-src 'self'; connect-src 'self' ws: wss:; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    )
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.path.startswith("/api/") or request.url.path == "/":
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# ---------------- 鉴权辅助 ----------------
+
+def require_session(request: Request) -> dict:
+    token = request.cookies.get(auth.SESSION_COOKIE)
+    ses = auth.get_session(token)
+    if not ses:
+        raise HTTPException(status_code=401, detail="未登录或登录已过期")
+    return ses
+
+
+def check_csrf(request: Request, ses: dict) -> None:
+    tok = request.headers.get("x-csrf-token", "")
+    if not tok or not hmac.compare_digest(tok, ses["csrf_token"]):
+        raise HTTPException(status_code=403, detail="请求校验失败，请刷新页面后重试")
+
+
+async def read_json(request: Request) -> dict:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+# ---------------- 数据组装 ----------------
+
+def server_summary(s: dict) -> dict:
+    c = get_coll()
+    sid = s["id"]
+    m = c.latest.get(sid) or {}
+    svcs = [svc for svc in s.get("services", []) if svc.get("health_url")]
+    ok_count = sum(1 for svc in svcs if (c.health.get(f"{sid}/{svc['id']}") or {}).get("ok"))
+    online = c.online.get(sid)
+    return {
+        "id": sid,
+        "name": s["name"],
+        "host": s["host"],
+        "port": s.get("port", 22),
+        "user": s.get("user", "root"),
+        "provider": s.get("provider", ""),
+        "region": s.get("region", ""),
+        "spec": s.get("spec", ""),
+        "short": s.get("short", ""),
+        "os_hint": s.get("os_hint", ""),
+        "tags": s.get("tags", []),
+        "desc": s.get("desc", ""),
+        "online": bool(online) if online is not None else False,
+        "error": c.last_error.get(sid, "") if online is False else "",
+        "cpu": m.get("cpu"),
+        "mem_pct": m.get("mem_pct"),
+        "disk_pct": m.get("disk_pct"),
+        "load1": m.get("load1"),
+        "load5": m.get("load5"),
+        "load15": m.get("load15"),
+        "uptime_s": m.get("uptime_s"),
+        "latency_ms": m.get("latency_ms"),
+        "mem_total_kb": m.get("mem_total_kb"),
+        "mem_used_kb": m.get("mem_used_kb"),
+        "disk_total_kb": m.get("disk_total_kb"),
+        "disk_used_kb": m.get("disk_used_kb"),
+        "hostname": m.get("hostname") or s.get("hostname", ""),
+        "os": m.get("os") or s.get("os_hint", ""),
+        "kernel": m.get("kernel", ""),
+        "cores": m.get("cores"),
+        "ts": m.get("ts"),
+        "services_total": len(svcs),
+        "services_ok": ok_count,
+        "quick_commands": s.get("quick_commands", []),
+    }
+
+
+def service_item(s: dict, svc: dict) -> dict:
+    c = get_coll()
+    key = f"{s['id']}/{svc['id']}"
+    h = c.health.get(key) or {}
+    return {
+        "key": key,
+        "id": svc["id"],
+        "server_id": s["id"],
+        "server_name": s["name"],
+        "name": svc.get("name", svc["id"]),
+        "desc": svc.get("desc", ""),
+        "unit": svc.get("unit"),
+        "unit_scope": svc.get("unit_scope", "system"),
+        "health_url": svc.get("health_url"),
+        "link": svc.get("link") or svc.get("health_url"),
+        "ok": h.get("ok"),
+        "status_code": h.get("status_code"),
+        "latency_ms": h.get("latency_ms"),
+        "detail": h.get("detail"),
+        "ts": h.get("ts"),
+    }
+
+
+def server_detail(s: dict) -> dict:
+    c = get_coll()
+    sid = s["id"]
+    base = server_summary(s)
+    states = {
+        (r["unit"], r["scope"]): r for r in db.q("SELECT unit, scope, state, ts FROM unit_states WHERE server_id=?", (sid,))
+    }
+    units = []
+    for u in get_inv().all_units(s):
+        st = states.get((u["name"], u["scope"]), {})
+        units.append({
+            "name": u["name"], "scope": u["scope"], "control": u.get("control", True),
+            "label": u.get("label", ""), "service_id": u.get("service_id"),
+            "state": st.get("state") or "unknown", "ts": st.get("ts"),
+        })
+    services = [service_item(s, svc) for svc in s.get("services", [])]
+    events = db.q(
+        "SELECT id, ts, level, kind, message FROM events WHERE server_id=? ORDER BY id DESC LIMIT 10", (sid,)
+    )
+    base["units"] = units
+    base["services"] = services
+    base["events"] = events
+    base["ssh"] = {"host": s["host"], "port": s.get("port", 22), "user": s.get("user", "root")}
+    return base
+
+
+# ---------------- 基础路由 ----------------
+
+@app.get("/api/health")
+async def api_health():
+    return {"ok": True, "name": "opshub", "version": VERSION, "ts": int(time.time())}
+
+
+@app.head("/api/health")
+async def api_health_head():
+    return Response(status_code=200, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/login")
+async def api_login(request: Request):
+    ip = client_ip(request)
+    wait = auth.login_rate_limited(ip)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=f"尝试次数过多，请 {wait} 秒后再试")
+    body = await read_json(request)
+    username = str(body.get("username", "")).strip()
+    password = str(body.get("password", ""))
+    code = str(body.get("code", "")).strip()
+    remember = bool(body.get("remember"))
+    user = db.q1("SELECT * FROM users WHERE username=?", (username,))
+    if not user or not auth.verify_password(password, user["password_hash"]):
+        auth.record_login_failure(ip)
+        raise HTTPException(status_code=401, detail="账号或密码不正确")
+    if user["totp_enabled"]:
+        if not code:
+            raise HTTPException(status_code=401, detail="请输入二次验证码", headers={"X-Require-Totp": "1"})
+        if not auth.verify_totp(user["totp_secret"] or "", code):
+            auth.record_login_failure(ip)
+            raise HTTPException(status_code=401, detail="二次验证码不正确")
+    auth.clear_login_failures(ip)
+    if auth.needs_rehash(user["password_hash"]):
+        db.ex("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(password), user["id"]))
+    token, csrf, ttl = auth.create_session(user["id"], ip, remember=remember)
+    db.add_audit(user["username"], "登录控制台", "控制台", f"IP {ip}", ip)
+    resp = JSONResponse({
+        "ok": True, "username": user["username"], "csrf_token": csrf, "totp_enabled": bool(user["totp_enabled"]),
+        "version": VERSION, "site": site_info(),
+    })
+    resp.set_cookie(auth.SESSION_COOKIE, token, max_age=ttl, httponly=True, secure=SECURE_COOKIES,
+                    samesite="lax", path="/")
+    return resp
+
+
+@app.post("/api/logout")
+async def api_logout(request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    auth.destroy_session(request.cookies.get(auth.SESSION_COOKIE))
+    db.add_audit(ses["username"], "退出登录", "控制台", "", client_ip(request))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return resp
+
+
+def site_info() -> dict:
+    site = get_inv().data.get("site") or {}
+    return {
+        "name": site.get("name", "OpsHub"),
+        "public_url": site.get("public_url", ""),
+        "repo_url": site.get("repo_url", ""),
+    }
+
+
+@app.get("/api/me")
+async def api_me(request: Request):
+    ses = require_session(request)
+    return {
+        "username": ses["username"], "csrf_token": ses["csrf_token"],
+        "totp_enabled": bool(ses["totp_enabled"]), "version": VERSION,
+        "site": site_info(),
+    }
+
+
+@app.get("/api/overview")
+async def api_overview(request: Request):
+    require_session(request)
+    c = get_coll()
+    servers = [server_summary(s) for s in get_inv().servers()]
+    services = [service_item(s, svc) for s, svc in get_inv().services() if svc.get("health_url")]
+    now = int(time.time())
+    events_24h = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))["c"]
+    certs = sorted([v for v in c.certs.values()], key=lambda x: (x.get("days_left") is None, x.get("days_left") or 9999))
+    recent_events = db.q("SELECT id, ts, level, kind, server_id, service_key, message FROM events ORDER BY id DESC LIMIT 8")
+    return {
+        "ts": now,
+        "summary": {
+            "servers_total": len(servers),
+            "servers_online": sum(1 for s in servers if s["online"]),
+            "services_total": len(services),
+            "services_ok": sum(1 for x in services if x["ok"]),
+            "events_24h": events_24h,
+            "cert_min_days": min([x["days_left"] for x in certs if x.get("days_left") is not None], default=None),
+        },
+        "servers": servers,
+        "services": services,
+        "certs": certs,
+        "events": recent_events,
+    }
+
+
+@app.get("/api/servers")
+async def api_servers(request: Request):
+    require_session(request)
+    return {"servers": [server_summary(s) for s in get_inv().servers()]}
+
+
+@app.get("/api/servers/{sid}")
+async def api_server_detail(sid: str, request: Request):
+    require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    return server_detail(s)
+
+
+@app.get("/api/servers/{sid}/metrics")
+async def api_server_metrics(sid: str, request: Request, hours: float = 1):
+    require_session(request)
+    hours = max(0.25, min(hours, 72))
+    c = get_coll()
+    since = int(time.time() - hours * 3600)
+    if hours <= 1:
+        bucket = 20
+    elif hours <= 6:
+        bucket = 60
+    elif hours <= 24:
+        bucket = 180
+    else:
+        bucket = 600
+    rows = db.q(
+        "SELECT (ts/?)*? AS ts, AVG(cpu) AS cpu, AVG(mem_pct) AS mem_pct, AVG(disk_pct) AS disk_pct, "
+        "AVG(load1) AS load1 FROM metrics WHERE server_id=? AND ts>=? GROUP BY (ts/?)*? ORDER BY ts ASC",
+        (bucket, bucket, sid, since, bucket, bucket),
+    )
+    return {"hours": hours, "bucket": bucket, "points": rows, "latest": c.latest.get(sid)}
+
+
+@app.post("/api/servers/{sid}/refresh")
+async def api_server_refresh(sid: str, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    await get_coll().refresh_server(sid)
+    db.add_audit(ses["username"], "刷新数据", s["name"], "", client_ip(request), sid)
+    return server_detail(s)
+
+
+@app.get("/api/services")
+async def api_services(request: Request):
+    require_session(request)
+    c = get_coll()
+    now = int(time.time())
+    out = []
+    for s, svc in get_inv().services():
+        if not svc.get("health_url"):
+            continue
+        item = service_item(s, svc)
+        row = db.q1(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(ok),0) AS ok FROM service_checks WHERE service_key=? AND ts>=?",
+            (item["key"], now - 86400),
+        )
+        total = row["total"] if row else 0
+        item["uptime_24h"] = round(row["ok"] * 100.0 / total, 1) if total else None
+        item["checks_24h"] = total
+        out.append(item)
+    return {"services": out, "ts": now}
+
+
+@app.get("/api/events")
+async def api_events(request: Request, level: str = "", limit: int = 100):
+    require_session(request)
+    limit = max(1, min(limit, 300))
+    if level in ("critical", "warning", "info"):
+        rows = db.q("SELECT * FROM events WHERE level=? ORDER BY id DESC LIMIT ?", (level, limit))
+    else:
+        rows = db.q("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+    return {"events": rows}
+
+
+@app.get("/api/audit")
+async def api_audit(request: Request, server_id: str = "", limit: int = 100):
+    require_session(request)
+    limit = max(1, min(limit, 300))
+    if server_id:
+        rows = db.q("SELECT * FROM audit WHERE server_id=? ORDER BY id DESC LIMIT ?", (server_id, limit))
+    else:
+        rows = db.q("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))
+    return {"items": rows}
+
+
+# ---------------- 单元控制 ----------------
+
+ACTION_LABEL = {"restart": "重启服务", "start": "启动服务", "stop": "停止服务"}
+
+
+def _unit_action_script(server: dict, unit: str, scope: str, action: str) -> str:
+    if scope == "user":
+        pre = "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user"
+    else:
+        pre = ("sudo -n " if server.get("sudo") else "") + "systemctl"
+    state_cmd = (("XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user" if scope == "user" else "systemctl")
+                 + f" is-active {unit}")
+    return (
+        f"out=$({pre} {action} {unit} 2>&1); rc=$?\n"
+        "printf '%s\\n' \"$out\"\n"
+        f"st=$({state_cmd} 2>/dev/null)\n"
+        "printf '__STATE__=%s\\n' \"$st\"\n"
+        "exit $rc\n"
+    )
+
+
+@app.post("/api/servers/{sid}/units/action")
+async def api_unit_action(sid: str, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    body = await read_json(request)
+    unit = str(body.get("unit", ""))
+    scope = str(body.get("scope", "system"))
+    action = str(body.get("action", ""))
+    if action not in ("restart", "start", "stop"):
+        raise HTTPException(status_code=400, detail="不支持的操作")
+    if not sshutil.valid_unit(unit) or scope not in ("system", "user"):
+        raise HTTPException(status_code=400, detail="单元名不合法")
+    allowed = {(u["name"], u["scope"]): u for u in get_inv().all_units(s)}
+    meta = allowed.get((unit, scope))
+    if not meta:
+        raise HTTPException(status_code=404, detail="该单元不在管理清单内")
+    if not meta.get("control", True):
+        raise HTTPException(status_code=403, detail="该单元未开放控制（只读监控）")
+    script = _unit_action_script(s, unit, scope, action)
+    res = await sshutil.run_script(s, script, timeout=35)
+    state = ""
+    lines = []
+    for line in res.out.splitlines():
+        if line.startswith("__STATE__="):
+            state = line.split("=", 1)[1].strip()
+        else:
+            lines.append(line)
+    output = "\n".join(lines).strip()
+    if res.err.strip():
+        output = (output + "\n" + res.err.strip()).strip()
+    ok = res.rc == 0
+    db.add_audit(
+        ses["username"], ACTION_LABEL[action], f"{s['name']} / {unit}",
+        (output or f"退出码 {res.rc}")[:400], client_ip(request), sid,
+    )
+    return {"ok": ok, "state": state, "output": output[:4000], "rc": res.rc, "timed_out": res.timed_out}
+
+
+@app.post("/api/servers/{sid}/run")
+async def api_quick_run(sid: str, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    body = await read_json(request)
+    try:
+        idx = int(body.get("index"))
+        qc = s["quick_commands"][idx]
+    except Exception:
+        raise HTTPException(status_code=400, detail="快捷命令不存在")
+    res = await sshutil.run_script(s, qc["cmd"], timeout=30)
+    output = (res.out + ("\n" + res.err if res.err.strip() else "")).strip()
+    db.add_audit(ses["username"], "执行快捷命令", f"{s['name']} / {qc.get('label', '快捷命令')}",
+                 output[:400], client_ip(request), sid)
+    return {"ok": res.rc == 0, "output": output[:8000], "rc": res.rc, "ms": res.ms, "timed_out": res.timed_out}
+
+
+# ---------------- 凭据库 ----------------
+
+@app.get("/api/vault")
+async def api_vault_list(request: Request):
+    require_session(request)
+    items = vault.list_items()
+    cats: list[str] = []
+    for it in items:
+        if it["category"] not in cats:
+            cats.append(it["category"])
+    return {"items": items, "categories": cats}
+
+
+@app.post("/api/vault/{item_id}/reveal")
+async def api_vault_reveal(item_id: int, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    it = vault.reveal(item_id)
+    if not it:
+        raise HTTPException(status_code=404, detail="凭据不存在")
+    db.add_audit(ses["username"], "查看凭据", f"{it['category']} / {it['title']}", "", client_ip(request))
+    return it
+
+
+# ---------------- 设置 ----------------
+
+@app.post("/api/settings/password")
+async def api_change_password(request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    body = await read_json(request)
+    ok, msg = auth.changepassword(ses["username"], str(body.get("old", "")), str(body.get("new", "")))
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    db.add_audit(ses["username"], "修改密码", "账号安全", "改密后全部会话失效", client_ip(request))
+    resp = JSONResponse({"ok": True, "message": msg, "relogin": True})
+    resp.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return resp
+
+
+@app.post("/api/settings/2fa/init")
+async def api_2fa_init(request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    if ses["totp_enabled"]:
+        raise HTTPException(status_code=400, detail="二次验证已开启")
+    secret = auth.new_totp_secret()
+    db.kv_set(f"totp_pending:{ses['user_id']}", secret)
+    uri = auth.totp_uri(ses["username"], secret)
+    qr = segno.make(uri, error="m")
+    qr_svg = qr.svg_inline(scale=4, border=2, dark="#0c1a29", light="#fffdf8")
+    return {"secret": secret, "uri": uri, "qr_svg": qr_svg}
+
+
+@app.post("/api/settings/2fa/enable")
+async def api_2fa_enable(request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    body = await read_json(request)
+    secret = db.kv_get(f"totp_pending:{ses['user_id']}")
+    if not secret:
+        raise HTTPException(status_code=400, detail="请先发起绑定")
+    if not auth.verify_totp(secret, str(body.get("code", ""))):
+        raise HTTPException(status_code=400, detail="验证码不正确")
+    db.ex("UPDATE users SET totp_secret=?, totp_enabled=1 WHERE id=?", (secret, ses["user_id"]))
+    db.ex("DELETE FROM kv WHERE key=?", (f"totp_pending:{ses['user_id']}",))
+    db.add_audit(ses["username"], "开启二次验证", "账号安全", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.post("/api/settings/2fa/disable")
+async def api_2fa_disable(request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    body = await read_json(request)
+    user = db.q1("SELECT * FROM users WHERE id=?", (ses["user_id"],))
+    if not user or not auth.verify_password(str(body.get("password", "")), user["password_hash"]):
+        raise HTTPException(status_code=400, detail="密码不正确")
+    db.ex("UPDATE users SET totp_enabled=0, totp_secret=NULL WHERE id=?", (ses["user_id"],))
+    db.add_audit(ses["username"], "关闭二次验证", "账号安全", "", client_ip(request))
+    return {"ok": True}
+
+
+# ---------------- Web 终端 ----------------
+
+@app.websocket("/api/servers/{sid}/terminal")
+async def ws_terminal(websocket: WebSocket, sid: str):
+    token = websocket.cookies.get(auth.SESSION_COOKIE)
+    ses = auth.get_session(token)
+    if not ses:
+        await websocket.close(code=4401)
+        return
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host", "")
+    if origin and urlparse(origin).netloc != host:
+        await websocket.close(code=4403)
+        return
+    server = get_inv().server(sid)
+    if not server or not server.get("enabled", True):
+        await websocket.close(code=4404)
+        return
+    await websocket.accept()
+    ip = client_ip(websocket)
+    db.add_audit(ses["username"], "打开终端", server["name"], "", ip, sid)
+
+    try:
+        sess = await sshutil.open_terminal(server, cols=80, rows=24)
+    except Exception as e:
+        try:
+            await websocket.send_text(json.dumps({"type": "data", "data": f"\r\n[无法连接终端] {e}\r\n"}))
+            await websocket.close()
+        except Exception:
+            pass
+        return
+
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    async def pump_out() -> None:
+        while True:
+            chunk = await sess.read(65536)
+            if not chunk:
+                break
+            await websocket.send_text(json.dumps({"type": "data", "data": decoder.decode(chunk)}))
+        rc = await sess.wait()
+        try:
+            await websocket.send_text(json.dumps({"type": "exit", "code": rc}))
+        except Exception:
+            pass
+
+    async def pump_in() -> None:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            if ses["expires_at"] < time.time():
+                try:
+                    await websocket.close(code=4401)
+                except Exception:
+                    pass
+                return
+            t = msg.get("type")
+            if t == "input":
+                await sess.write(str(msg.get("data", "")))
+            elif t == "resize":
+                try:
+                    cols = max(10, min(int(msg.get("cols", 80)), 500))
+                    rows = max(2, min(int(msg.get("rows", 24)), 200))
+                    sess.resize(cols, rows)
+                except (TypeError, ValueError):
+                    continue
+
+    tasks = [asyncio.create_task(pump_out()), asyncio.create_task(pump_in())]
+    try:
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for t in pending:
+            t.cancel()
+        for t in done:
+            try:
+                t.result()
+            except (WebSocketDisconnect, asyncio.CancelledError):
+                pass
+            except Exception:
+                pass
+        # 先关闭 PTY / SSH 会话，解除读阻塞，再等待被取消的 pump 任务退出
+        await sess.close()
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=3)
+    except (WebSocketDisconnect, asyncio.CancelledError, asyncio.TimeoutError):
+        pass
+    finally:
+        await sess.close()
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+# ---------------- 静态页面 ----------------
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+async def index_page():
+    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.head("/")
+async def index_head():
+    return Response(status_code=200, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/favicon.svg")
+async def favicon():
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/favicon.ico")
+async def favicon_ico():
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/manifest.webmanifest")
+async def manifest_file():
+    return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js")
+async def service_worker():
+    return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})

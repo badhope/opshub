@@ -1,0 +1,143 @@
+import json
+import sqlite3
+from pathlib import Path
+
+import pyotp
+import pytest
+
+import auth
+import db
+import inventory
+import metrics
+import sshutil
+import vault
+
+
+def test_password_hash_argon2_only():
+    h = auth.hash_password("s3cret-pass")
+    assert h.startswith("$argon2id$")
+    assert auth.verify_password("s3cret-pass", h)
+    assert not auth.verify_password("wrong", h)
+    assert not auth.verify_password("", h)
+    assert not auth.verify_password("s3cret-pass", "pbkdf2_sha256$1$x$y")
+    assert not auth.needs_rehash(h)
+    assert not auth.needs_rehash("pbkdf2_sha256$1$x$y")
+
+
+def test_totp_roundtrip_and_uri():
+    secret = auth.new_totp_secret()
+    assert len(secret) == 32
+    code = pyotp.TOTP(secret).now()
+    assert auth.verify_totp(secret, code)
+    assert auth.verify_totp(secret, code[:3] + " " + code[3:])
+    assert not auth.verify_totp(secret, "000000")
+    assert not auth.verify_totp(secret, "abc")
+    uri = auth.totp_uri("admin", secret)
+    assert uri.startswith("otpauth://totp/OpsHub:admin?")
+    assert f"secret={secret}" in uri
+
+
+def test_metrics_parse():
+    out = "\n".join([
+        "hostname=edge-1", "os=Debian GNU/Linux 13", "kernel=6.6.0", "cores=4",
+        "load1=0.12", "load5=0.20", "load15=0.30", "uptime_s=12345",
+        "cpu_pct=12.5", "mem_pct=40.0", "mem_total_kb=4096000", "mem_used_kb=1638400",
+        "disk_pct=58", "disk_total_kb=40000000", "disk_used_kb=23200000",
+        "unit:system:nginx.service=active", "unit:user:app.service=inactive",
+    ])
+    data = metrics.parse_metrics(out)
+    assert data["hostname"] == "edge-1"
+    assert data["cores"] == 4
+    assert data["cpu"] == 12.5
+    assert data["disk_pct"] == 58.0
+    assert data["units"] == [
+        {"scope": "system", "name": "nginx.service", "state": "active"},
+        {"scope": "user", "name": "app.service", "state": "inactive"},
+    ]
+
+
+def test_valid_unit():
+    assert sshutil.valid_unit("nginx.service")
+    assert sshutil.valid_unit("app-worker@1.service")
+    assert not sshutil.valid_unit("nginx.service; rm -rf /")
+    assert not sshutil.valid_unit("")
+
+
+def test_inventory_normalizes_fields(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "servers:\n"
+        "  - id: a\n"
+        "    name: A\n"
+        "    host: 1.2.3.4\n"
+        "    port: '2222'\n"
+        "    ssh_port: '2222'\n"
+        "    services:\n"
+        "      - id: s1\n"
+        "        name: S1\n"
+        "        unit: s1.service\n"
+        "        health_url: https://example.com/health\n"
+        "        expect_status: '204'\n"
+        "      - id: s2\n"
+        "        name: S2\n"
+        "        expect_status: [200, '301']\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    s = inv.server("a")
+    assert s["port"] == 2222
+    assert s["ssh_port"] == 2222
+    assert s["services"][0]["expect_status"] == [204]
+    assert s["services"][1]["expect_status"] == [200, 301]
+    units = inv.all_units(s)
+    assert any(u["name"] == "s1.service" and u["service_id"] == "s1" for u in units)
+
+
+@pytest.fixture()
+def fresh_db():
+    db.init_db()
+    yield
+
+
+def test_vault_roundtrip_and_masking(fresh_db):
+    item_id = vault.upsert({"category": "测试", "title": "demo", "username": "alice", "password": "p@ss!", "url": "https://example.com"})
+    items = vault.list_items()
+    row = next(x for x in items if x["id"] == item_id)
+    assert row["has_username"] and row["has_password"]
+    assert "password" not in row and "username" not in row
+    full = vault.reveal(item_id)
+    assert full["username"] == "alice" and full["password"] == "p@ss!"
+
+
+def test_backup_db_once_per_day(fresh_db, tmp_path):
+    db.ex("INSERT INTO kv(key, value) VALUES(?, ?)", ("backup-test", "1"))
+    first = db.backup_db()
+    assert first and str(db.DATA_DIR) in first
+    assert db.backup_db() is None
+    con = sqlite3.connect(first)
+    assert con.execute("SELECT value FROM kv WHERE key='backup-test'").fetchone()[0] == "1"
+    con.close()
+
+
+def test_pwa_assets():
+    root = Path(__file__).resolve().parents[1] / "static"
+    manifest = json.loads((root / "manifest.webmanifest").read_text(encoding="utf-8"))
+    assert manifest["display"] == "standalone"
+    assert manifest["start_url"] == "/"
+    for icon in manifest["icons"]:
+        path = root / icon["src"].replace("/static/", "")
+        assert path.exists() and path.stat().st_size > 100
+    sw = (root / "sw.js").read_text(encoding="utf-8")
+    assert "addEventListener('fetch'" in sw
+    assert "opshub-shell-" in sw
+
+
+def test_example_inventory_loads():
+    example = Path(__file__).resolve().parents[1] / "config" / "inventory.example.yml"
+    inv = inventory.Inventory(example)
+    ids = [s["id"] for s in inv.servers()]
+    assert ids == ["edge", "app-1", "worker", "tunneled"]
+    assert inv.server("worker")["short"] == ""
+    assert inv.server("edge")["short"] == "ED"
+    assert inv.cert_hosts() == ["app.example.com", "status.example.com"]
+    assert len(inv.services()) == 4

@@ -1,0 +1,19 @@
+[Unit]
+Description=OpsHub - unified server management console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opshub
+Group=opshub
+WorkingDirectory=/opt/opshub/backend
+EnvironmentFile=/etc/opshub.env
+ExecStart=/opt/opshub/venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 17800 --proxy-headers --forwarded-allow-ips=127.0.0.1 --log-level info
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,1493 @@
+/* OpsHub 前端 —— 零构建、无依赖（仅本地 xterm.js）。所有交互通过事件委托绑定。 */
+'use strict';
+
+// ==========================================================================
+// 图标
+// ==========================================================================
+const ICON_PATHS = {
+  dashboard: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>',
+  server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>',
+  service: '<path d="M22 12h-4l-3 8L9 4l-3 8H2"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  audit: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+  settings: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  terminal: '<path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>',
+  refresh: '<path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10"/><path d="M1 14l4.6 4.4A9 9 0 0 0 20.5 15"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  memory: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7v10M11 7v10M15 7v10"/>',
+  disk: '<path d="M22 12H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  x: '<path d="M18 6L6 18M6 6l12 12"/>',
+  restart: '<path d="M1 4v6h6"/><path d="M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10"/><path d="M23 14l-4.64 4.36A9 9 0 0 1 3.51 15"/>',
+  play: '<path d="M6 4l14 8-14 8V4z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/>',
+  chevron: '<path d="M9 6l6 6-6 6"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+  zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+};
+
+function icon(name, size = 18, extra = '') {
+  const p = ICON_PATHS[name] || '';
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="${extra}" aria-hidden="true">${p}</svg>`;
+}
+
+const LOGO_MARK = `<svg class="logo-mark" viewBox="0 0 64 64" aria-hidden="true"><rect x="3" y="3" width="58" height="58" rx="15" fill="#0c1a29"/><rect x="3" y="3" width="58" height="58" rx="15" fill="none" stroke="rgba(240,168,58,.55)" stroke-width="1.5"/><circle cx="32" cy="38" r="4.8" fill="#f6e8cf"/><path d="M22.5 31.5a13 13 0 0 1 19 0" fill="none" stroke="#f0a83a" stroke-width="3.6" stroke-linecap="round"/><path d="M16.5 25a21.5 21.5 0 0 1 31 0" fill="none" stroke="#f0a83a" stroke-width="3.6" stroke-linecap="round" opacity=".6"/><path d="M25.5 46h13" stroke="#3fb8a4" stroke-width="3.6" stroke-linecap="round"/></svg>`;
+const LOGO = LOGO_MARK;
+
+// ==========================================================================
+// 状态与工具
+// ==========================================================================
+const S = {
+  me: null, overview: null, route: null, detail: null, audit: null, services: null, events: null,
+  srvFilter: 'all', srvQuery: '', metricHours: 1, eventFilter: '', twofaPending: null,
+  terminal: null, pollTimer: null, lastUpdated: 0, loginMsg: '',
+  vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '',
+};
+
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+function fmtTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  return `${d.getMonth() + 1}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function fmtClock(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function timeAgo(ts) {
+  if (!ts) return '—';
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (s < 45) return '刚刚';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+  if (s < 86400 * 7) return Math.floor(s / 86400) + ' 天前';
+  return fmtTime(ts);
+}
+function fmtUptime(sec) {
+  if (sec == null) return '—';
+  sec = Math.max(0, Math.floor(sec));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d} 天 ${h} 小时`;
+  if (h > 0) return `${h} 小时 ${m} 分`;
+  return `${m} 分钟`;
+}
+function fmtKB(kb) {
+  if (kb == null) return '—';
+  if (kb >= 1024 * 1024) return (kb / 1024 / 1024).toFixed(1).replace(/\.0$/, '') + ' GB';
+  if (kb >= 1024) return (kb / 1024).toFixed(0) + ' MB';
+  return kb + ' KB';
+}
+function pct(v) { return v == null ? '—' : (Math.round(v * 10) / 10) + '%'; }
+function barCls(v) { return v == null ? '' : v >= 88 ? 'bad' : v >= 72 ? 'warn' : ''; }
+function bar(v) { const w = Math.max(0, Math.min(100, v || 0)); return `<div class="progress ${barCls(v)}"><i style="width:${w}%"></i></div>`; }
+function truncate(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function cnNum(n) {
+  const map = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
+  return n >= 0 && n <= 10 ? map[n] : String(n);
+}
+function sparkSvg(seed, color) {
+  let x = Math.abs(Math.round(seed * 9301)) % 233280; const pts = [];
+  for (let i = 0; i < 18; i++) { x = (x * 9301 + 49297) % 233280; pts.push([i * (100 / 17), 30 - (x / 233280) * 20 - 4]); }
+  return `<svg class="spark" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts.map(q => q.map(v => v.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>`;
+}
+function loginSkySvg() {
+  let seed = 7; const dots = [];
+  for (let i = 0; i < 64; i++) {
+    seed = (seed * 9301 + 49297) % 233280; const x = seed / 233280 * 835;
+    seed = (seed * 9301 + 49297) % 233280; const y = seed / 233280 * 900;
+    seed = (seed * 9301 + 49297) % 233280; const r = 0.4 + seed / 233280 * 1.2;
+    dots.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(2)}" fill="#35525f" opacity="${(0.10 + seed / 233280 * 0.28).toFixed(2)}"/>`);
+  }
+  return `<svg viewBox="0 0 835 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <g fill="none" stroke="rgba(185,123,19,.30)" stroke-width="1"><circle cx="628" cy="432" r="238" stroke-dasharray="2 10"/><circle cx="628" cy="432" r="172"/><circle cx="628" cy="432" r="106" stroke-dasharray="1 8"/><circle cx="628" cy="432" r="56" stroke="rgba(15,157,130,.34)"/></g>
+    <g stroke="rgba(185,123,19,.5)" stroke-width="1"><line x1="628" y1="146" x2="628" y2="176"/><line x1="628" y1="688" x2="628" y2="718"/><line x1="342" y1="432" x2="372" y2="432"/><line x1="884" y1="432" x2="854" y2="432"/></g>
+    ${dots.join('')}
+    <circle cx="628" cy="432" r="74" fill="rgba(227,161,38,.13)"/>
+    <circle cx="628" cy="432" r="20" fill="#e3a126" style="filter:drop-shadow(0 0 20px rgba(227,161,38,.55))"/>
+    <circle cx="628" cy="432" r="6" fill="#fbf7ec"/>
+    <g fill="#0f9d82"><circle cx="764" cy="304" r="4"/><circle cx="502" cy="338" r="3.2"/></g>
+    <g fill="#d2921f"><circle cx="806" cy="522" r="3"/><circle cx="478" cy="562" r="2.6"/></g>
+    <g fill="#35525f" opacity=".7"><circle cx="724" cy="624" r="2.2"/><circle cx="530" cy="236" r="2"/></g>
+    <g font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" fill="#3f5d6a" opacity=".9">
+      <text x="750" y="296" text-anchor="end">NODE 01 · 1.7%</text><text x="440" y="334" text-anchor="end">NODE 02 · 1.7%</text>
+      <text x="792" y="520" text-anchor="end">NODE 03 · 6.5%</text><text x="466" y="566" text-anchor="end">NODE 04 · 50.8%</text>
+    </g>
+  </svg>`;
+}
+function orbitSvg(servers) {
+  const pos = [[72, 96, 'start'], [288, 82, 'end'], [318, 206, 'end'], [244, 288, 'start'], [86, 268, 'start'], [150, 28, 'start']];
+  const list = (servers || []).slice(0, 6);
+  const nodes = list.map((s, i) => {
+    const p = pos[i % pos.length];
+    const raw = String(s.id || s.name || '?');
+    const label = s.short || raw.split(/[-_]/)[0].slice(0, 2).toUpperCase();
+    const sub = !s.online ? '离线' : (s.cpu != null ? (Math.round(s.cpu * 10) / 10) + '%' : '在线');
+    const col = !s.online ? '#d74b41' : (s.cpu != null && s.cpu >= 48 ? '#d2921f' : '#0f9d82');
+    return { x: p[0], y: p[1], side: p[2], label, sub, col };
+  });
+  return `<svg viewBox="0 0 360 330" aria-hidden="true">
+    <defs><radialGradient id="hcore" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ffe1a0" stop-opacity=".95"/><stop offset=".4" stop-color="#e3a126" stop-opacity=".28"/><stop offset="1" stop-color="#e3a126" stop-opacity="0"/></radialGradient></defs>
+    <g fill="none" stroke="rgba(12,29,40,.13)" stroke-width="1"><circle cx="187" cy="166" r="60"/><circle cx="187" cy="166" r="112" stroke-dasharray="2 6"/><circle cx="187" cy="166" r="160" stroke-dasharray="1 8"/><line x1="10" y1="166" x2="350" y2="166" stroke="rgba(12,29,40,.06)"/><line x1="187" y1="8" x2="187" y2="324" stroke="rgba(12,29,40,.06)"/></g>
+    <circle cx="187" cy="166" r="74" fill="url(#hcore)"/>
+    <g fill="none" stroke="rgba(185,123,19,.28)" stroke-width="1">${nodes.map(n => `<path d="M187 166 Q${(187 + n.x) / 2 + 8} ${(166 + n.y) / 2 - 14} ${n.x} ${n.y}" stroke-dasharray="2 5"/>`).join('')}</g>
+    ${nodes.map(n => `<g><circle cx="${n.x}" cy="${n.y}" r="13" fill="#fffdf8" stroke="rgba(12,29,40,.16)"/><circle cx="${n.x}" cy="${n.y}" r="3.6" fill="${n.col}" style="filter:drop-shadow(0 0 5px ${n.col})"/><text x="${n.x + (n.side === 'end' ? -22 : 22)}" y="${n.y - 1}" text-anchor="${n.side}" font-size="10.5" fill="#0c1d28" font-family="Noto Sans CJK SC, PingFang SC, sans-serif" font-weight="600">${esc(n.label)}</text><text x="${n.x + (n.side === 'end' ? -22 : 22)}" y="${n.y + 11}" text-anchor="${n.side}" font-size="8.5" fill="#6b808b" font-family="DejaVu Sans Mono, monospace">${esc(n.sub)}</text></g>`).join('')}
+    <circle cx="187" cy="166" r="6" fill="#fff3d2" style="filter:drop-shadow(0 0 12px #e3a126)"/><circle cx="187" cy="166" r="16" fill="none" stroke="rgba(185,123,19,.5)" stroke-width="1"/><circle cx="187" cy="166" r="30" fill="none" stroke="rgba(185,123,19,.22)" stroke-width="1" stroke-dasharray="3 7"/>
+    <text x="187" y="215" text-anchor="middle" font-size="8" letter-spacing="2" fill="#8a7853" font-family="DejaVu Sans Mono, monospace">BEACON · ONLINE</text>
+  </svg>`;
+}
+function $(sel, root) { return (root || document).querySelector(sel); }
+function $$(sel, root) { return Array.from((root || document).querySelectorAll(sel)); }
+
+class ApiError extends Error { constructor(status, message, data) { super(message); this.status = status; this.data = data; } }
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (opts.method && opts.method !== 'GET' && S.me && S.me.csrf_token) headers['X-CSRF-Token'] = S.me.csrf_token;
+  let res;
+  try {
+    res = await fetch(path, { method: opts.method || 'GET', headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin', cache: 'no-store' });
+  } catch (e) {
+    throw new ApiError(0, '网络连接失败，请检查网络');
+  }
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* ignore */ }
+  if (res.status === 401) {
+    if (S.me) { S.me = null; renderLogin('登录已过期，请重新登录'); }
+    throw new ApiError(401, (data && data.detail) || '未登录');
+  }
+  if (!res.ok) throw new ApiError(res.status, (data && data.detail) || `请求失败（${res.status}）`, data);
+  return data;
+}
+
+// ==========================================================================
+// Toast / Modal
+// ==========================================================================
+function toast(msg, type = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + type;
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 320); }, 3200);
+}
+
+function closeModal() { $('#modal-root').innerHTML = ''; if (S._modalResolve) { S._modalResolve(false); S._modalResolve = null; } }
+
+function openModal({ title = '', html = '', foot = '', wide = false }) {
+  $('#modal-root').innerHTML = `<div class="modal-mask" data-modal-mask>
+    <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
+      <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('x', 16)}</button></div>
+      <div class="modal-body">${html}</div>
+      ${foot ? `<div class="modal-foot">${foot}</div>` : ''}
+    </div></div>`;
+}
+
+function confirmDialog({ title, message, okText = '确认', danger = false }) {
+  return new Promise(resolve => {
+    S._modalResolve = resolve;
+    openModal({
+      title,
+      html: `<p style="padding-bottom:10px">${message}</p>`,
+      foot: `<button class="btn" data-action="modal-cancel">取消</button><button class="btn ${danger ? 'danger' : 'primary'}" data-action="modal-ok">${esc(okText)}</button>`,
+    });
+  });
+}
+
+function outputModal(title, output, ok = true) {
+  openModal({
+    title,
+    wide: true,
+    html: `<div style="padding-bottom:8px">${ok ? '<span class="pill ok">执行成功</span>' : '<span class="pill bad">执行失败</span>'}</div><pre class="output-block">${esc(output || '（无输出）')}</pre>`,
+    foot: `<button class="btn primary" data-action="close-modal">关闭</button>`,
+  });
+}
+
+// ==========================================================================
+// 登录页
+// ==========================================================================
+function renderLogin(msg) {
+  cleanupPage();
+  if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
+  S.me = null; S.overview = null; S.detail = null;
+  $('#modal-root').innerHTML = '';
+  const features = [
+    ['service', '实时遥测', 'CPU、内存、磁盘与负载，20 秒一轮'],
+    ['terminal', 'Web 终端', '浏览器里直接连上任意一台服务器'],
+    ['restart', '服务开关', '一键重启、启动、停止 systemd 单元'],
+    ['bell', '事件警灯', '服务失联、证书临期自动亮灯记录'],
+  ];
+  $('#app').innerHTML = `<div class="login-wrap">
+    <section class="login-art">
+      <div class="login-sky">${loginSkySvg()}</div>
+      <div class="login-beam"></div>
+      <div class="login-brand">${LOGO}<b>OpsHub</b><em>夜间观测站 · NIGHT OBSERVATORY</em></div>
+      <div class="login-copy">
+        <div class="eyebrow">NIGHT OBSERVATORY / EST. 2026</div>
+        <h1>让每一台机器，<br>都有<em>一盏灯</em>照着。</h1>
+        <p class="lead">散落在不同机房的服务器，都亮在这间观测站里：谁在运转、谁在休息、谁需要被照看，一眼就知道。</p>
+        <div class="login-stats">
+          <div><b>20 秒</b><span>METRICS INTERVAL</span></div>
+          <div><b>Argon2id</b><span>PASSWORD HASH</span></div>
+          <div><b>90 天</b><span>AUDIT RETENTION</span></div>
+        </div>
+      </div>
+      <div class="login-feats">
+        ${features.map((f, i) => `<div class="login-feat"><div class="n">0${i + 1}</div><b>${f[1]}</b><span>${f[2]}</span></div>`).join('')}
+      </div>
+      <div class="login-foot">OPSHUB · UNIFIED SERVER OBSERVATORY · 仅授权管理员可访问</div>
+    </section>
+    <section class="login-panel">
+      <div class="login-card">
+        <div class="eyebrow">WELCOME BACK · 夜间观测</div>
+        <h2>进入观测站</h2>
+        <p class="sub">使用管理员账号，推门进入观测站。</p>
+        <form class="login-form" id="login-form" autocomplete="off">
+          <div class="login-error ${msg ? 'show' : ''}" id="login-error">${esc(msg || '')}</div>
+          <div class="field"><label for="login-user">用户名 / OPERATOR</label><div class="box">${icon('user', 15)}<input id="login-user" name="username" type="text" placeholder="admin" autocomplete="username" required></div></div>
+          <div class="field"><label for="login-pass">登录密码 / PASSPHRASE</label><div class="box">${icon('lock', 15)}<input id="login-pass" name="password" type="password" placeholder="请输入登录密码" autocomplete="current-password" required></div></div>
+          <div class="field" id="login-code-field" style="display:none"><label for="login-code">二次验证码</label><div class="box">${icon('shield', 15)}<input id="login-code" name="code" type="text" inputmode="numeric" maxlength="6" placeholder="6 位动态验证码" autocomplete="one-time-code"></div></div>
+          <div class="login-row"><label><input type="checkbox" id="login-remember"> 记住这台设备</label><span style="color:var(--faint)" class="mono">7 天内免登录</span></div>
+          <button class="btn-login" type="submit" id="login-submit">进入控制台 ${icon('arrow', 16)}</button>
+        </form>
+        <div class="login-meta"><span id="login-version">OpsHub</span><span>HTTPS · SESSION ENCRYPTED</span></div>
+        <div class="login-note">${icon('shield', 12)} 仅限授权管理员访问，所有操作都会留痕审计。</div>
+      </div>
+    </section>
+  </div>`;
+  $('#login-form').addEventListener('submit', onLoginSubmit);
+  fetch('/api/health').then(r => r.json()).then(j => {
+    const el = $('#login-version');
+    if (el && j && j.version) el.textContent = 'OpsHub v' + j.version;
+  }).catch(() => {});
+}
+
+async function onLoginSubmit(ev) {
+  ev.preventDefault();
+  const btn = $('#login-submit');
+  const errEl = $('#login-error');
+  const username = $('#login-user').value.trim();
+  const password = $('#login-pass').value;
+  const code = $('#login-code').value.trim();
+  const remember = $('#login-remember').checked;
+  btn.disabled = true; btn.textContent = '正在验证…'; errEl.classList.remove('show');
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, code, remember }),
+    });
+    let data = null; try { data = await res.json(); } catch (e) {}
+    if (!res.ok) {
+      const detail = (data && data.detail) || '登录失败';
+      if (detail.includes('二次验证')) {
+        $('#login-code-field').style.display = '';
+        if (detail.includes('请输入')) $('#login-code').focus();
+      }
+      errEl.textContent = detail; errEl.classList.add('show');
+      btn.disabled = false; btn.textContent = '进入控制台';
+      return;
+    }
+    S.me = { username: data.username, csrf_token: data.csrf_token, totp_enabled: data.totp_enabled, version: data.version, site: data.site || {} };
+    await enterApp();
+  } catch (e) {
+    errEl.textContent = '网络异常，请稍后再试'; errEl.classList.add('show');
+    btn.disabled = false; btn.textContent = '进入控制台';
+  }
+}
+
+// ==========================================================================
+// 框架渲染
+// ==========================================================================
+const NAV_ITEMS = [
+  { key: 'dashboard', label: '总览', icon: 'dashboard', href: '#/dashboard', n: '01' },
+  { key: 'servers', label: '云服务器', icon: 'server', href: '#/servers', n: '02' },
+  { key: 'services', label: '服务状态', icon: 'service', href: '#/services', n: '03' },
+  { key: 'events', label: '事件告警', icon: 'bell', href: '#/events', n: '04' },
+  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '05' },
+  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '06' },
+  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '07' },
+];
+
+function renderShell() {
+  const initial = (S.me.username || 'A').slice(0, 1).toUpperCase();
+  $('#app').innerHTML = `<div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand">${LOGO}<div class="brand-text"><b>OpsHub</b><span>NIGHT OBSERVATORY</span></div></div>
+      <div class="side-label">CONSOLE · 控制台</div>
+      <nav class="side-nav">
+        ${NAV_ITEMS.map(n => `<a class="side-link" data-nav="${n.key}" href="${n.href}">${icon(n.icon, 17)}<span>${n.label}</span><span class="n">${n.n}</span></a>`).join('')}
+      </nav>
+      <div class="side-bottom">
+        <div class="side-user"><span class="avatar">${esc(initial)}</span><div><b>${esc(S.me.username)}</b><span>ADMINISTRATOR</span></div></div>
+        <button class="side-logout" data-action="logout">${icon('logout', 15)} 退出登录</button>
+      </div>
+    </aside>
+    <div class="sidebar-mask" id="sidebar-mask" data-action="close-sidebar" hidden></div>
+    <div class="main">
+      <header class="topbar">
+        <button class="top-menu-btn" data-action="toggle-sidebar" aria-label="菜单">${icon('menu', 18)}</button>
+        <div class="top-crumb" id="top-crumb"></div>
+        <div class="top-right">
+          <span class="top-status" id="top-status"><span class="dot ok"></span><span id="top-status-text">加载中…</span></span>
+          <span class="top-updated" id="top-updated"></span>
+          <button class="icon-btn" data-action="refresh-all" title="刷新数据" aria-label="刷新数据">${icon('refresh', 16)}</button>
+        </div>
+      </header>
+      <main class="content" id="page"></main>
+    </div>
+  </div>`;
+  updateTopbar();
+}
+
+function updateTopbar() {
+  const ov = S.overview;
+  if (!ov) return;
+  const s = ov.summary;
+  const certWarn = s.cert_min_days != null && s.cert_min_days < 14 ? 1 : 0;
+  const bad = (s.servers_total - s.servers_online) + (s.services_total - s.services_ok) + certWarn;
+  const el = $('#top-status');
+  if (!el) return;
+  if (bad <= 0) {
+    el.className = 'top-status';
+    el.innerHTML = `<span class="dot ok"></span><span id="top-status-text">${s.servers_online} / ${s.servers_total} 在线 · 一切平稳</span>`;
+  } else {
+    el.className = 'top-status warn';
+    el.innerHTML = `<span class="dot warn"></span><span id="top-status-text">${bad} 项需要关注</span>`;
+  }
+  const up = $('#top-updated');
+  if (up) up.textContent = 'SYNC · ' + fmtClock(S.lastUpdated || Math.floor(Date.now() / 1000));
+}
+
+function updateNav(r) {
+  const activeKey = r.name === 'server' ? 'servers' : (r.name === 'dashboard' ? 'dashboard' : r.name);
+  $$('.side-link').forEach(a => a.classList.toggle('active', a.dataset.nav === activeKey));
+  const crumb = $('#top-crumb');
+  if (!crumb) return;
+  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', events: '事件告警', audit: '操作审计', vault: '凭据库', settings: '设置' };
+  if (r.name === 'server') crumb.innerHTML = `<a href="#/servers" style="color:var(--muted)">云服务器</a>${icon('chevron', 12)}<b>${esc(S.detail ? S.detail.name : r.id)}</b>`;
+  else crumb.innerHTML = `<b>${titles[r.name] || 'OpsHub'}</b>`;
+}
+
+function parseRoute() {
+  const raw = location.hash.replace(/^#\/?/, '') || 'dashboard';
+  const [p, q = ''] = raw.split('?');
+  const params = new URLSearchParams(q);
+  const seg = p.split('/').filter(Boolean);
+  return { name: seg[0] || 'dashboard', id: seg[1] || '', tab: params.get('tab') || 'overview', params, raw: p };
+}
+
+function cleanupPage() {
+  if (S.terminal) {
+    try { S.terminal.dispose && S.terminal.dispose(); } catch (e) {}
+    S.terminal = null;
+  }
+  disposeMonitorChart();
+  S.vaultSecrets = {};
+}
+
+let chartSeq = 0;
+
+function disposeMonitorChart() {
+  chartSeq += 1;
+  if (S._chartHandler) {
+    window.removeEventListener('resize', S._chartHandler);
+    S._chartHandler = null;
+  }
+  if (S._monitorChart) {
+    try { S._monitorChart.dispose(); } catch (e) {}
+    S._monitorChart = null;
+  }
+}
+
+async function enterApp() {
+  renderShell();
+  await onRoute();
+  if (!S.pollTimer) S.pollTimer = setInterval(pollTick, 10000);
+}
+
+let navSeq = 0;
+
+async function onRoute() {
+  if (!S.me) return;
+  const seq = ++navSeq;
+  cleanupPage();
+  closeModal();
+  const r = parseRoute();
+  if (r.name !== 'settings') S.twofaPending = null;
+  S.route = r;
+  updateNav(r);
+  window.scrollTo(0, 0);
+  $('#sidebar') && $('#sidebar').classList.remove('open');
+  $('#sidebar-mask') && ($('#sidebar-mask').hidden = true);
+  const page = $('#page');
+  if (!page) return;
+  const alive = () => seq === navSeq;
+  try {
+    if (r.name === 'dashboard') {
+      if (!S.overview) { const ov = await api('/api/overview'); if (!alive()) return; S.overview = ov; }
+      S.lastUpdated = Math.floor(Date.now() / 1000);
+      page.innerHTML = dashboardHtml();
+      updateTopbar();
+    } else if (r.name === 'servers') {
+      if (!S.overview) { const ov = await api('/api/overview'); if (!alive()) return; S.overview = ov; }
+      page.innerHTML = serversPageHtml();
+      initServersPage();
+      updateNav(r);
+    } else if (r.name === 'server') {
+      await renderServerPage(r, alive);
+    } else if (r.name === 'services') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const [svcRes, ovRes] = await Promise.all([api('/api/services'), S.overview ? Promise.resolve(S.overview) : api('/api/overview')]);
+      if (!alive()) return;
+      S.services = svcRes; S.overview = ovRes;
+      page.innerHTML = servicesPageHtml();
+      updateNav(r);
+    } else if (r.name === 'events') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const ev = await api('/api/events' + (S.eventFilter ? '?level=' + encodeURIComponent(S.eventFilter) : ''));
+      if (!alive()) return;
+      S.events = ev;
+      page.innerHTML = eventsPageHtml();
+      updateNav(r);
+    } else if (r.name === 'audit') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const au = await api('/api/audit?limit=150');
+      if (!alive()) return;
+      S.audit = au;
+      page.innerHTML = auditPageHtml();
+      updateNav(r);
+    } else if (r.name === 'vault') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const va = await api('/api/vault');
+      if (!alive()) return;
+      S.vault = va;
+      page.innerHTML = vaultPageHtml();
+      initVaultPage();
+      updateNav(r);
+    } else if (r.name === 'settings') {
+      page.innerHTML = settingsPageHtml();
+      initSettingsPage();
+      updateNav(r);
+    } else {
+      location.hash = '#/dashboard';
+    }
+  } catch (e) {
+    if (e.status !== 401 && alive()) page.innerHTML = `<div class="card card-pad"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`;
+  }
+}
+
+async function pollTick() {
+  if (!S.me || document.hidden) return;
+  let ov;
+  try { ov = await api('/api/overview'); } catch (e) { return; }
+  S.overview = ov; S.lastUpdated = Math.floor(Date.now() / 1000); updateTopbar();
+  const r = S.route;
+  if (!r) return;
+  if (document.querySelector('.modal-mask')) return;
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+  if (r.name === 'dashboard' || r.name === 'servers') {
+    const page = $('#page');
+    if (!page) return;
+    const y = window.scrollY;
+    page.innerHTML = r.name === 'dashboard' ? dashboardHtml() : serversPageHtml();
+    if (r.name === 'servers') initServersPage();
+    window.scrollTo(0, y);
+  } else if (r.name === 'server' && r.tab === 'overview' && S.detail && S.detail.id === r.id) {
+    try {
+      const d = await api(`/api/servers/${encodeURIComponent(r.id)}`);
+      if (S.route !== r || !S.detail || S.detail.id !== r.id) return;
+      if (JSON.stringify(d) === JSON.stringify(S.detail)) return;
+      S.detail = d;
+      const page = $('#page');
+      if (!page) return;
+      const y = window.scrollY;
+      cleanupPageKeepDom();
+      page.innerHTML = serverDetailHtml(d, 'overview', null);
+      updateNav(r);
+      window.scrollTo(0, y);
+    } catch (e) {}
+  }
+}
+
+// ==========================================================================
+// 总览
+// ==========================================================================
+function serverCard(s) {
+  const online = s.online;
+  const osName = (s.os || 'Linux').replace(' GNU/Linux', '').replace(' LTS', '');
+  const region = (s.provider || s.region || '').split(' · ')[0];
+  const body = online ? `
+    <div class="srv-metrics">
+      <div><div class="sm-k"><span>CPU</span><b>${pct(s.cpu)}</b></div><div class="sm-b">${bar(s.cpu)}</div></div>
+      <div><div class="sm-k"><span>内存</span><b>${pct(s.mem_pct)}</b></div><div class="sm-b">${bar(s.mem_pct)}</div></div>
+      <div><div class="sm-k"><span>磁盘</span><b>${pct(s.disk_pct)}</b></div><div class="sm-b">${bar(s.disk_pct)}</div></div>
+    </div>
+    <div class="srv-foot"><span>运行 ${fmtUptime(s.uptime_s)}</span><span class="lat mono">${s.services_total ? `服务 ${s.services_ok}/${s.services_total}` : ''}${s.latency_ms != null ? ` · ${s.latency_ms} ms` : ''}</span></div>`
+    : `<div class="srv-err">${esc(truncate(s.error || '无法连接服务器', 64))}</div>
+       <div class="srv-foot"><span>最后数据 ${s.ts ? timeAgo(s.ts) : '无'}</span><span class="lat">离线</span></div>`;
+  return `<a class="srv-card ${online ? '' : 'offline'}" href="#/server/${s.id}">
+    <div class="srv-top">
+      <div class="srv-name"><span class="dot ${online ? 'ok' : 'bad'}"></span>${esc(s.name)}</div>
+      <span class="srv-region">${esc(region)}</span>
+    </div>
+    <div class="srv-host">${esc(s.host)} · ${esc(osName)}</div>
+    ${body}
+  </a>`;
+}
+
+function healthItem(item) {
+  const ok = item.ok === true;
+  const cls = ok ? 'ok' : item.ok === false ? 'bad' : '';
+  const right = item.ok == null ? '待检查' : ok ? `${item.latency_ms != null ? item.latency_ms + ' ms' : '正常'}` : (item.status_code ? 'HTTP ' + item.status_code : '异常');
+  return `<div class="svc-row"><span class="dot ${cls}"></span><div class="nm"><b>${esc(item.name)}</b><span>${esc(item.server_name)}</span></div><span class="lat">${esc(right)}</span></div>`;
+}
+
+function certItem(c) {
+  const days = c.days_left;
+  const cls = days == null ? 'bad' : days < 7 ? 'bad' : days < 21 ? 'warn' : '';
+  const label = days == null ? '检查失败' : days <= 0 ? '已过期' : `${days} 天`;
+  return `<div class="cert-row ${cls}"><span class="dot ${cls || 'ok'}"></span><span class="dm">${esc(c.host)}</span><span class="days">${label}</span></div>`;
+}
+
+function eventDot(level) { return level === 'critical' ? 'bad' : level === 'warning' ? 'warn' : 'ok'; }
+
+function dashboardHtml() {
+  const ov = S.overview;
+  if (!ov) return `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  const sm = ov.summary;
+  const offline = sm.servers_total - sm.servers_online;
+  const certs = ov.certs || [];
+  const svcs = (ov.services || []).slice().sort((a, b) => (b.ok === false ? 1 : 0) - (a.ok === false ? 1 : 0));
+  const servers = ov.servers || [];
+  const latestTs = servers.reduce((m, x) => Math.max(m, x.ts || 0), 0);
+  const title = offline === 0
+    ? `灯火通明，<br><em>${cnNum(sm.servers_total)}台机器</em>都在岗。`
+    : `还有 <em>${offline} 台</em>，<br>需要被照看。`;
+  return `
+  <div class="page-head">
+    <div><div class="eyebrow">OVERVIEW · 实时值守</div><h1>总览</h1><p class="sub">整座机房的呼吸，一屏之内。每 10 秒自动刷新。</p></div>
+    <div class="head-actions"><button class="btn" data-action="refresh-all">${icon('refresh', 15)} 刷新</button></div>
+  </div>
+  <div class="dash-top">
+    <div class="dash-left">
+      <section class="card hero">
+        <div class="hero-left">
+          <div class="eyebrow">NETWORK PULSE · 实时</div>
+          <div class="hero-title">${title}</div>
+          <div class="hero-sub">${latestTs ? `最后采集于 ${fmtClock(latestTs)}` : '等待首次采集'} · 每 20 秒一轮 · 自动刷新</div>
+          <div class="hero-kpis">
+            <div class="hero-kpi"><b>${sm.servers_online}<small>/${sm.servers_total}</small></b><span>服务器在线</span></div>
+            <div class="hero-kpi mint"><b>${sm.services_ok}<small>/${sm.services_total}</small></b><span>服务健康</span></div>
+            <div class="hero-kpi gold"><b>${sm.cert_min_days == null ? '—' : sm.cert_min_days}<small>天</small></b><span>证书最早到期</span></div>
+          </div>
+        </div>
+        <div class="orbit">${orbitSvg(servers)}</div>
+        <a class="more hero-foot-link" href="#/servers">查看观测网络 →</a>
+      </section>
+      <div class="servers-section">
+        <div class="sec-head"><h2>云服务器 <small>${sm.servers_online} / ${sm.servers_total} ONLINE</small></h2><a class="more" href="#/servers">查看全部 →</a></div>
+        <div class="srv-grid">${servers.map(serverCard).join('')}</div>
+      </div>
+    </div>
+    <aside class="dash-side">
+      <div class="card side-card svc-card">
+        <div class="card-head"><h3>${icon('service', 15)} 服务健康</h3><span class="meta">${sm.services_ok} / ${sm.services_total} 正常</span></div>
+        <div class="h-list">${svcs.length ? svcs.map(healthItem).join('') : '<div class="mini-empty">还没有配置健康检查</div>'}</div>
+      </div>
+      <div class="card side-card cert-card">
+        <div class="card-head"><h3>${icon('lock', 15)} 证书有效期</h3><span class="meta">${certs.length} 个域名</span></div>
+        <div>${certs.length ? certs.map(certItem).join('') : '<div class="mini-empty">证书检查中…</div>'}</div>
+      </div>
+    </aside>
+  </div>`;
+}
+
+// ==========================================================================
+// 云服务器列表
+// ==========================================================================
+function filteredServers() {
+  const list = (S.overview && S.overview.servers) || [];
+  const q = S.srvQuery.trim().toLowerCase();
+  return list.filter(s => {
+    if (S.srvFilter === 'online' && !s.online) return false;
+    if (S.srvFilter === 'offline' && s.online) return false;
+    if (!q) return true;
+    const hay = [s.name, s.host, s.hostname, s.provider, s.region, s.os, (s.tags || []).join(' '), s.desc].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function serversTableView(list) {
+  if (!list.length) return `<div class="card"><div class="empty"><b>没有匹配的服务器</b>换个关键词或筛选条件试试</div></div>`;
+  const rows = list.map(s => `<tr>
+    <td><div class="cell-instance"><span class="dot ${s.online ? 'ok' : 'bad'}"></span><div><a class="inst-name" href="#/server/${s.id}">${esc(s.name)}</a><div class="inst-host">${esc(s.hostname || s.host)}</div></div></div></td>
+    <td><span class="chip">${esc(s.provider || '')}${s.region ? ' · ' + esc(s.region) : ''}</span></td>
+    <td class="ip-cell">${esc(s.host)}${s.port && s.port !== 22 ? ':' + s.port : ''}</td>
+    <td>${s.online ? '<span class="pill ok"><span class="dot ok"></span>运行中</span>' : '<span class="pill bad"><span class="dot bad"></span>离线</span>'}</td>
+    <td><div class="metric-cell">${s.online ? bar(s.cpu) + `<span>${pct(s.cpu)}</span>` : '<span style="color:var(--faint)">—</span>'}</div></td>
+    <td><div class="metric-cell">${s.online ? bar(s.mem_pct) + `<span>${pct(s.mem_pct)}</span>` : '<span style="color:var(--faint)">—</span>'}</div></td>
+    <td><div class="metric-cell">${s.online ? bar(s.disk_pct) + `<span>${pct(s.disk_pct)}</span>` : '<span style="color:var(--faint)">—</span>'}</div></td>
+    <td class="nowrap" style="color:var(--muted);font-size:12px">${s.online ? fmtUptime(s.uptime_s) : '—'}</td>
+    <td><div class="ops-cell"><a class="btn sm" href="#/server/${s.id}">详情</a><a class="btn sm primary" href="#/server/${s.id}?tab=terminal">${icon('terminal', 13)} 终端</a></div></td>
+  </tr>`).join('');
+  return `<div class="table-wrap desk-only"><table class="data-table">
+    <thead><tr><th>实例</th><th>机房</th><th>公网 IP</th><th>状态</th><th>CPU</th><th>内存</th><th>磁盘</th><th>运行时长</th><th>操作</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>
+    <div class="mobile-list">${list.map(serverCard).join('')}</div>`;
+}
+
+function serversPageHtml() {
+  const all = (S.overview && S.overview.servers) || [];
+  const onlineN = all.filter(s => s.online).length;
+  const list = filteredServers();
+  const onlineList = all.filter(s => s.online);
+  const avgCpu = onlineList.length ? (onlineList.reduce((a, s) => a + (s.cpu || 0), 0) / onlineList.length) : null;
+  const latList = onlineList.map(s => s.latency_ms).filter(v => v != null);
+  const avgLat = latList.length ? latList.reduce((a, b) => a + b, 0) / latList.length : null;
+  const sm = (S.overview && S.overview.summary) || {};
+  return `
+  <div class="page-head">
+    <div><div class="eyebrow">FLEET · 机群</div><h1>云服务器</h1><p class="sub">共 ${all.length} 台 · ${onlineN} 台在线 · 点击实例查看详情或打开终端</p></div>
+    <div class="head-actions"><button class="btn" data-action="refresh-all">${icon('refresh', 15)} 刷新</button></div>
+  </div>
+  <div class="stat-row">
+    <div class="stat-box"><div><div class="lab">在线服务器</div><div class="val mint">${onlineN} <small>/ ${all.length} 台</small></div></div>${icon('server', 21)}</div>
+    <div class="stat-box"><div><div class="lab">服务健康</div><div class="val">${sm.services_ok ?? '—'} <small>/ ${sm.services_total ?? '—'} 个</small></div></div>${icon('service', 21)}</div>
+    <div class="stat-box"><div><div class="lab">平均 CPU 负载</div><div class="val">${avgCpu == null ? '—' : (Math.round(avgCpu * 10) / 10)}<small>%</small></div></div>${icon('cpu', 21)}</div>
+    <div class="stat-box"><div><div class="lab">平均采集延迟</div><div class="val gold">${avgLat == null ? '—' : (avgLat >= 1000 ? (avgLat / 1000).toFixed(1) + '<small>s</small>' : Math.round(avgLat) + '<small>ms</small>')}</div></div>${icon('clock', 21)}</div>
+  </div>
+  <div class="toolbar">
+    <div class="search-box">${icon('search', 15)}<input id="srv-search" type="search" placeholder="搜索名称、IP、机房、标签…" value="${esc(S.srvQuery)}" autocomplete="off"></div>
+    <div class="filter-chips">
+      <button class="filter-chip ${S.srvFilter === 'all' ? 'active' : ''}" data-action="srv-filter" data-filter="all">全部 <span class="n">${all.length}</span></button>
+      <button class="filter-chip ${S.srvFilter === 'online' ? 'active' : ''}" data-action="srv-filter" data-filter="online">运行中 <span class="n">${onlineN}</span></button>
+      <button class="filter-chip ${S.srvFilter === 'offline' ? 'active' : ''}" data-action="srv-filter" data-filter="offline">离线 <span class="n">${all.length - onlineN}</span></button>
+    </div>
+    <div class="toolbar-right">显示 ${list.length} 台</div>
+  </div>
+  <div id="srv-list">${serversTableView(list)}</div>`;
+}
+
+function refreshServerList() {
+  const el = $('#srv-list');
+  if (el) el.innerHTML = serversTableView(filteredServers());
+}
+
+function initServersPage() {
+  const input = $('#srv-search');
+  if (input) {
+    input.addEventListener('input', () => { S.srvQuery = input.value; refreshServerList(); });
+  }
+}
+
+// ==========================================================================
+// 服务器详情
+// ==========================================================================
+function statePill(state) {
+  if (state === 'active') return `<span class="pill ok"><span class="dot ok"></span>运行中</span>`;
+  if (state === 'failed') return `<span class="pill bad">失败</span>`;
+  if (state === 'activating' || state === 'reloading') return `<span class="pill warn">启动中</span>`;
+  if (state === 'inactive' || state === 'dead') return `<span class="pill neutral">未运行</span>`;
+  if (state === 'unknown' || !state) return `<span class="pill neutral">未知</span>`;
+  return `<span class="pill neutral">${esc(state)}</span>`;
+}
+
+function healthPill(h) {
+  if (h.ok === true) return `<span class="pill ok"><span class="dot ok"></span>${esc(h.detail || '正常')} · ${h.latency_ms != null ? h.latency_ms + ' ms' : ''}</span>`;
+  if (h.ok === false) return `<span class="pill bad"><span class="dot bad"></span>${esc(h.detail || '异常')}</span>`;
+  return `<span class="pill neutral">待检查</span>`;
+}
+
+async function renderServerPage(r, alive = () => true) {
+  const page = $('#page');
+  page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  let d;
+  try {
+    d = await api(`/api/servers/${encodeURIComponent(r.id)}`);
+  } catch (e) {
+    if (e.status !== 401 && alive()) page.innerHTML = `<div class="crumb"><a href="#/servers">云服务器</a> / ${esc(r.id)}</div><div class="card"><div class="empty"><b>找不到这台服务器</b>${esc(e.message)}</div></div>`;
+    return;
+  }
+  if (!alive()) return;
+  S.detail = d;
+  let auditItems = null;
+  if (r.tab === 'audit') {
+    try { auditItems = (await api(`/api/audit?server_id=${encodeURIComponent(r.id)}&limit=60`)).items; } catch (e) { auditItems = []; }
+    if (!alive()) return;
+  }
+  page.innerHTML = serverDetailHtml(d, r.tab, auditItems);
+  updateNav(r);
+  if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
+  if (r.tab === 'terminal') initTerminalPage(d);
+}
+
+function serverDetailHtml(d, tab, auditItems) {
+  const online = d.online;
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['terminal', '终端'], ['audit', '操作记录']];
+  const tabHtml = {
+    overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d),
+    terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
+  }[tab] || overviewTabHtml(d);
+  return `
+  <div class="crumb"><a href="#/servers">云服务器</a>${icon('chevron', 11)}<b>${esc(d.name)}</b></div>
+  <div class="srv-hero card ${online ? '' : 'offline'}">
+    <div class="hero-icon">${icon('server', 26)}</div>
+    <div class="hero-main">
+      <h1>${esc(d.name)} ${online ? '<span class="pill ok"><span class="dot ok"></span>运行中</span>' : '<span class="pill bad"><span class="dot bad"></span>离线</span>'}</h1>
+      <div class="hero-desc">${esc(d.desc || '')}</div>
+      <div class="hero-meta">
+        <span class="chip">${esc(d.provider || '')}${d.region ? ' · ' + esc(d.region) : ''}</span>
+        <span class="chip mono">${esc(d.host)}${d.port && d.port !== 22 ? ':' + d.port : ''}</span>
+        <span class="chip">${esc((d.os || d.os_hint || 'Linux').replace(' LTS', ''))}</span>
+        ${d.spec ? `<span class="chip">${esc(d.spec)}</span>` : ''}
+        ${(d.tags || []).map(t => `<span class="chip">#${esc(t)}</span>`).join('')}
+      </div>
+    </div>
+    <div class="hero-actions">
+      <button class="btn" data-action="refresh-server">${icon('refresh', 15)} 刷新</button>
+      <a class="btn primary" href="#/server/${d.id}?tab=terminal">${icon('terminal', 15)} 打开终端</a>
+    </div>
+  </div>
+  <div class="tabs">${tabs.map(t => `<a class="tab-link ${t[0] === tab ? 'active' : ''}" href="#/server/${d.id}?tab=${t[0]}">${t[1]}</a>`).join('')}</div>
+  <div id="detail-tab">${tabHtml}</div>`;
+}
+
+function overviewTabHtml(d) {
+  const memSub = d.mem_total_kb ? `${fmtKB(d.mem_used_kb)} / ${fmtKB(d.mem_total_kb)}` : '—';
+  const diskSub = d.disk_total_kb ? `${fmtKB(d.disk_used_kb)} / ${fmtKB(d.disk_total_kb)}` : '—';
+  const seed = String(d.id || 'x').split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+  const info = [
+    ['主机名', d.hostname || '—'], ['操作系统', d.os || d.os_hint || '—'],
+    ['内核版本', d.kernel || '—'], ['CPU 核心', d.cores != null ? d.cores + ' 核' : '—'],
+    ['内存', d.mem_total_kb ? fmtKB(d.mem_total_kb) : '—'], ['磁盘', d.disk_total_kb ? fmtKB(d.disk_total_kb) : '—'],
+    ['运行时长', d.online ? fmtUptime(d.uptime_s) : '—'], ['采集延迟', d.latency_ms != null ? d.latency_ms + ' ms' : '—'],
+    ['公网地址', `${d.host}${d.port && d.port !== 22 ? ':' + d.port : ''}`], ['SSH 用户', d.user || 'root'],
+    ['平均负载', d.online ? `${d.load1 ?? '—'} / ${d.load5 ?? '—'} / ${d.load15 ?? '—'}` : '—'],
+    ['最近采集', d.ts ? fmtTime(d.ts) : '—'],
+  ];
+  const svcRows = (d.services || []).map(s => `<div class="svc-row">
+      <span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>
+      <div class="s-info"><div class="s-name">${esc(s.name)} ${s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">访问 ↗</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}</div></div>
+      <div>${healthPill(s)}</div>
+    </div>`).join('');
+  const quick = (d.quick_commands || []).map((q, i) => `<button class="btn sm" data-action="quick-run" data-index="${i}">${esc(q.label)}</button>`).join('');
+  const events = (d.events || []).map(e => `<div class="ev-item"><span class="dot ${eventDot(e.level)}"></span><div class="ev-msg">${esc(e.message)}</div><div class="ev-time">${timeAgo(e.ts)}</div></div>`).join('');
+  return `<div class="metric-tiles">
+      <div class="metric-tile"><div class="mt-top">${icon('cpu', 14)}<span>CPU 使用率</span></div><div class="mt-val">${pct(d.cpu)}</div><div class="mt-sub">${d.cores ? d.cores + ' 核心 · ' : ''}负载 ${d.load1 ?? '—'}</div>${sparkSvg(seed * 3 + 1, '#d2921f')}${bar(d.cpu)}</div>
+      <div class="metric-tile"><div class="mt-top">${icon('memory', 14)}<span>内存</span></div><div class="mt-val">${pct(d.mem_pct)}</div><div class="mt-sub">${memSub}</div>${sparkSvg(seed * 5 + 2, '#0f9d82')}${bar(d.mem_pct)}</div>
+      <div class="metric-tile"><div class="mt-top">${icon('disk', 14)}<span>磁盘</span></div><div class="mt-val">${pct(d.disk_pct)}</div><div class="mt-sub">${diskSub}</div>${sparkSvg(seed * 7 + 3, '#8ea2ad')}${bar(d.disk_pct)}</div>
+    </div>
+    <div class="detail-grid">
+      <div class="detail-main">
+        <div class="card info-card">
+          <h3>${icon('server', 15)} 系统信息</h3>
+          <div class="info-grid">${info.map(r => `<div class="info-row"><dt>${r[0]}</dt><dd>${esc(r[1])}</dd></div>`).join('')}</div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>${icon('service', 15)} 运行的服务</h3><a class="more" href="#/server/${d.id}?tab=services">管理服务 →</a></div>
+          <div class="svc-list">${svcRows || '<div class="mini-empty">未配置应用服务</div>'}</div>
+        </div>
+      </div>
+      <div class="detail-side">
+        ${quick ? `<div class="card info-card"><h3>${icon('zap', 15)} 快捷命令</h3><div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px">${quick}</div><div class="text-note" style="margin-top:10px">只读诊断命令，点击立即在服务器上执行并展示输出。</div></div>` : ''}
+        <div class="card side-card"><div class="card-head"><h3>${icon('bell', 15)} 最近事件</h3><a class="more" href="#/events">全部 →</a></div><div class="ev-list">${events || '<div class="mini-empty">暂无事件</div>'}</div></div>
+      </div>
+    </div>`;
+}
+
+function monitorTabHtml(d) {
+  const ranges = [['1', '1 小时'], ['6', '6 小时'], ['24', '24 小时']];
+  return `<div class="card chart-card">
+    <div class="chart-head">
+      <div><div style="font-size:14px;font-weight:650">资源使用率</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">每 20 秒采集一次，按时间桶取平均</div></div>
+      <div class="chart-legend"><span><i style="background:#d2921f"></i>CPU</span><span><i style="background:#0f9d82"></i>内存</span><span><i style="background:#8ea2ad"></i>磁盘</span></div>
+      <div class="filter-chips">${ranges.map(r => `<button class="filter-chip ${String(S.metricHours) === r[0] ? 'active' : ''}" data-action="metric-range" data-range="${r[0]}">${r[1]}</button>`).join('')}</div>
+    </div>
+    <div class="chart-box" id="chart-box"><div class="loading-wrap"><div class="spinner"></div></div></div>
+    <div class="chart-stats" id="chart-stats"></div>
+  </div>`;
+}
+
+async function loadMonitorChart(d, hours) {
+  const box = $('#chart-box');
+  if (!box) return;
+  disposeMonitorChart();
+  const seq = chartSeq;
+  let data;
+  try { data = await api(`/api/servers/${encodeURIComponent(d.id)}/metrics?hours=${hours}`); } catch (e) { if (seq === chartSeq && document.body.contains(box)) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (seq !== chartSeq || !document.body.contains(box)) return;
+  const pts = data.points || [];
+  if (!pts.length) {
+    box.innerHTML = `<div class="empty"><b>暂无监控样本</b>稍等 20 秒，采集器会写入第一组数据</div>`;
+    $('#chart-stats').innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<div id="monitor-chart" style="width:100%;height:100%" role="img" aria-label="资源使用率图表"></div>`;
+  const vals = k => pts.map(p => p[k]).filter(v => v != null);
+  const avg = a => a.length ? (a.reduce((x, y) => x + y, 0) / a.length) : null;
+  const max = a => a.length ? Math.max(...a) : null;
+  const stat = (label, a) => `<span>${label} 当前<b>${pct(a.length ? a[a.length - 1] : null)}</b> 平均<b>${pct(avg(a))}</b> 峰值<b>${pct(max(a))}</b></span>`;
+  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + `<span style="margin-left:auto">样本 ${pts.length} 个</span>`;
+
+  const axisLabel = ts => {
+    const dt = new Date(ts * 1000);
+    return hours <= 1 ? `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}` : `${dt.getMonth() + 1}/${dt.getDate()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  };
+  const palette = { CPU: '#d2921f', '内存': '#0f9d82', '磁盘': '#8ea2ad' };
+  const mkSeries = (name, key, opt = {}) => ({
+    name, type: 'line', smooth: false, showSymbol: pts.length <= 2, symbol: 'circle', symbolSize: 7,
+    connectNulls: true,
+    lineStyle: { width: 2, color: palette[name] },
+    itemStyle: { color: palette[name], borderColor: '#ffffff', borderWidth: 2 },
+    emphasis: { focus: 'series', scale: 1.4 },
+    areaStyle: opt.area ? { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: 'rgba(210,146,31,0.24)' }, { offset: 1, color: 'rgba(210,146,31,0)' },
+    ]) } : undefined,
+    data: pts.map(p => p[key]),
+  });
+
+  const chart = echarts.init($('#monitor-chart'));
+  S._monitorChart = chart;
+  chart.setOption({
+    animationDuration: 320,
+    textStyle: { fontFamily: 'inherit' },
+    grid: { left: 44, right: 16, top: 14, bottom: 26 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: 'rgba(12,29,40,.94)', borderWidth: 0, padding: [9, 11],
+      textStyle: { color: '#fff', fontSize: 11.5 },
+      axisPointer: { type: 'line', lineStyle: { color: '#9cafb8', type: 'dashed', width: 1 } },
+      formatter: params => {
+        if (!params || !params.length) return '';
+        const idx = params[0].dataIndex;
+        return `<div style="font-weight:600;margin-bottom:3px;color:#e6d7b8">${fmtTime(pts[idx].ts)}</div>` +
+          params.map(x => `<div>${x.marker}${x.seriesName} <b>${pct(x.value)}</b></div>`).join('');
+      },
+    },
+    xAxis: {
+      type: 'category', boundaryGap: false, data: pts.map(p => p.ts),
+      axisLine: { lineStyle: { color: '#cfdcdf' } }, axisTick: { show: false },
+      axisLabel: { color: '#7d919b', fontSize: 10, hideOverlap: true, formatter: v => axisLabel(Number(v)) },
+    },
+    yAxis: {
+      type: 'value', min: 0, max: 100, interval: 25,
+      axisLabel: { color: '#7d919b', fontSize: 10, formatter: '{value}%' },
+      splitLine: { lineStyle: { color: 'rgba(12,29,40,.075)' } },
+    },
+    series: [
+      mkSeries('CPU', 'cpu', { area: true }),
+      mkSeries('内存', 'mem_pct'),
+      mkSeries('磁盘', 'disk_pct'),
+    ],
+  });
+  const onResize = () => { if (S._monitorChart) { try { S._monitorChart.resize(); } catch (e) {} } };
+  window.addEventListener('resize', onResize);
+  S._chartHandler = onResize;
+}
+
+function unitButtons(d, u, size = 'sm') {
+  if (!u.control) return '';
+  const base = `data-action="unit-action" data-server="${esc(d.id)}" data-unit="${esc(u.name)}" data-scope="${esc(u.scope)}" data-label="${esc(u.label || u.name)}"`;
+  let html = '';
+  if (u.state === 'active' || u.state === 'activating' || u.state === 'reloading') {
+    html += `<button class="btn sm" ${base} data-act="restart" title="重启">${icon('restart', 12)} 重启</button>`;
+    html += `<button class="btn sm danger" ${base} data-act="stop" title="停止">${icon('stop', 12)} 停止</button>`;
+  } else {
+    html += `<button class="btn sm" ${base} data-act="start" title="启动">${icon('play', 12)} 启动</button>`;
+    if (u.state === 'failed') html += `<button class="btn sm" ${base} data-act="restart" title="重启">${icon('restart', 12)} 重启</button>`;
+  }
+  return html;
+}
+
+function servicesTabHtml(d) {
+  const svcRows = (d.services || []).map(s => {
+    const unit = (d.units || []).find(u => u.name === s.unit && u.scope === (s.unit_scope || 'system'));
+    return `<div class="svc-row">
+      <div class="s-info"><div class="s-name">${esc(s.name)} ${s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener" style="font-weight:500;font-size:11.5px">${icon('external', 11)} 打开</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}${s.unit ? ` · <span class="mono">${esc(s.unit)}</span>` : ''}</div></div>
+      <div>${healthPill(s)}</div>
+      ${unit ? `<div>${statePill(unit.state)}</div><div class="s-actions">${unitButtons(d, unit)}</div>` : ''}
+    </div>`;
+  }).join('');
+  const unitRows = (d.units || []).map(u => `<div class="unit-row">
+      <div class="u-info"><div class="u-name">${esc(u.name)}</div><div class="u-label">${esc(u.label || '')}${u.scope === 'user' ? ' · 用户级单元' : ''}${u.service_id ? ' · 关联服务' : ''}${u.control ? '' : ' · 只读'}</div></div>
+      <div class="u-state">${statePill(u.state)}</div>
+      <div class="u-actions">${unitButtons(d, u)}</div>
+    </div>`).join('');
+  return `<div class="card" style="margin-bottom:14px">
+      <div class="card-head" style="padding-bottom:10px"><h3>${icon('service', 15)} 应用服务</h3><span class="meta">健康检查每 40 秒一轮</span></div>
+      <div class="svc-list">${svcRows || '<div class="mini-empty">这台服务器还没有配置应用服务</div>'}</div>
+    </div>
+    <div class="card">
+      <div class="card-head" style="padding-bottom:10px"><h3>${icon('server', 15)} systemd 单元</h3><span class="meta">重启 / 启动 / 停止会先弹出确认</span></div>
+      <div class="unit-rows">${unitRows || '<div class="mini-empty">没有登记需要监控的 systemd 单元</div>'}</div>
+    </div>`;
+}
+
+function terminalTabHtml(d) {
+  const quick = (d.quick_commands || []).map((q, i) => `<button data-action="quick-run" data-index="${i}">${esc(q.label)}</button>`).join('');
+  return `<div class="card term-card">
+    <div class="term-bar">
+      <div class="term-title"><span class="dot" id="term-dot"></span> Web 终端 <span class="term-state" id="term-state">准备连接…</span></div>
+      <span class="spacer"></span>
+      <button class="term-btn" data-action="term-reconnect">重新连接</button>
+      <button class="term-btn" data-action="term-clear">清屏</button>
+    </div>
+    <div class="term-note">以 <span class="mono">${esc(d.user)}@${esc(d.host)}${d.port && d.port !== 22 ? ':' + d.port : ''}</span> 身份连接 · 终端会话已接入操作审计 · 断线可点「重新连接」</div>
+    <div id="terminal"></div>
+    ${quick ? `<div class="term-quick"><span class="q-label">快捷命令</span>${quick}</div>` : ''}
+  </div>
+  <div style="margin-top:10px;font-size:12px;color:var(--faint);line-height:1.6">提示：终端由浏览器直连本机 WebSocket，经 OpsHub 转发到 SSH。移动端建议横屏使用；点按终端可唤起键盘。</div>`;
+}
+
+function auditTabHtml(d, items) {
+  if (!items) return `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  if (!items.length) return `<div class="card"><div class="empty"><b>还没有操作记录</b>登录、重启、命令、终端会话都会记在这里</div></div>`;
+  return `<div class="table-wrap"><table class="data-table">
+    <thead><tr><th>时间</th><th>用户</th><th>操作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
+    <tbody>${items.map(a => `<tr><td class="nowrap" style="color:var(--muted);font-size:12px">${fmtTime(a.ts)}</td><td>${esc(a.username || '—')}</td><td><span class="pill neutral">${esc(a.action)}</span></td><td style="font-size:12.5px">${esc(truncate(a.target || '', 40))}</td><td class="audit-detail">${esc(truncate(a.detail || '—', 90))}</td><td class="mono" style="color:var(--muted)">${esc(a.ip || '—')}</td></tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function initTerminalPage(d) {
+  const el = $('#terminal');
+  if (!el || typeof Terminal === 'undefined') {
+    if (el) el.innerHTML = `<div class="term-fallback">终端组件加载失败，请刷新页面重试</div>`;
+    return;
+  }
+  const term = new Terminal({
+    cursorBlink: true, fontSize: 13, lineHeight: 1.25, scrollback: 3000,
+    fontFamily: '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
+    theme: {
+      background: '#06101a', foreground: '#d9e6eb', cursor: '#f2b441', cursorAccent: '#06101a',
+      selectionBackground: 'rgba(242,180,68,.26)', black: '#06101a', red: '#ff7b70', green: '#63e2c1',
+      yellow: '#f2b441', blue: '#7ab8ff', magenta: '#c7a5ff', cyan: '#6fe0e6', white: '#d9e6eb',
+      brightBlack: '#5f7684', brightRed: '#ff9d93', brightGreen: '#8ff0da', brightYellow: '#ffd580',
+      brightBlue: '#a4d0ff', brightMagenta: '#dfc7ff', brightCyan: '#9beef2', brightWhite: '#f4f8fa',
+    },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  setTimeout(() => { try { fit.fit(); } catch (e) {} }, 30);
+
+  const dot = $('#term-dot'), stateEl = $('#term-state');
+  let ws = null;
+  let closedByUs = false;
+  let exited = false;
+  const setState = (text, cls) => { if (stateEl) stateEl.textContent = text; if (dot) dot.className = 'dot ' + (cls || ''); };
+  const connect = () => {
+    closedByUs = false;
+    exited = false;
+    setState('正在连接…', 'warn');
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(proto + location.host + `/api/servers/${encodeURIComponent(d.id)}/terminal`);
+    ws.onopen = () => {
+      setState('已连接', 'ok');
+      try { fit.fit(); } catch (e) {}
+      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+    };
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m.type === 'data') term.write(m.data);
+      else if (m.type === 'exit') { exited = true; setState(`会话已结束（退出码 ${m.code}）`, m.code === 0 ? '' : 'bad'); }
+    };
+    ws.onclose = () => { if (!closedByUs && !exited) setState('连接已断开，可点「重新连接」', 'bad'); };
+    ws.onerror = () => { setState('连接出错', 'bad'); };
+  };
+  const onData = term.onData(data => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'input', data })); });
+  const onResize = term.onResize(size => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'resize', cols: size.cols, rows: size.rows })); });
+  const onWinResize = () => { try { fit.fit(); } catch (e) {} };
+  window.addEventListener('resize', onWinResize);
+  connect();
+  term.focus();
+  S.terminal = {
+    term, fit, wsRef: () => ws, onData, onResize, onResizeWin: onWinResize,
+    reconnect: () => {
+      closedByUs = true;
+      try { ws && ws.close(); } catch (e) {}
+      term.reset(); connect(); term.focus();
+    },
+    dispose: () => { closedByUs = true; try { ws && ws.close(); } catch (e) {} try { onData.dispose(); } catch (e) {} try { onResize.dispose(); } catch (e) {} window.removeEventListener('resize', onWinResize); try { term.dispose(); } catch (e) {} },
+  };
+}
+
+// ==========================================================================
+// 服务状态
+// ==========================================================================
+function servicesPageHtml() {
+  const svcs = (S.services && S.services.services) || [];
+  const okN = svcs.filter(s => s.ok === true).length;
+  const badN = svcs.filter(s => s.ok === false).length;
+  const latList = svcs.map(s => s.latency_ms).filter(v => v != null);
+  const avgLat = latList.length ? Math.round(latList.reduce((a, b) => a + b, 0) / latList.length) : null;
+  const ups = svcs.map(s => s.uptime_24h).filter(v => v != null);
+  const minUp = ups.length ? Math.min(...ups) : null;
+  const cards = svcs.map(s => `<div class="svc-card ${s.ok === false ? 'bad' : ''}">
+      <div class="sc-top"><div><div class="sc-name"><span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>${esc(s.name)}</div><div class="sc-server">${esc(s.server_name)}</div></div><span class="pill ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : 'neutral'}">${s.ok === true ? '正常' : s.ok === false ? '异常' : '待检查'}</span></div>
+      <div class="sc-desc">${esc(s.desc || '')}</div>
+      <div class="sc-metrics">
+        <div class="sc-metric"><div class="k">24H UPTIME</div><div class="v">${s.uptime_24h == null ? '—' : s.uptime_24h + '<small style="font-family:var(--mono);font-size:9px;color:var(--muted);font-weight:400">%</small>'}</div></div>
+        <div class="sc-metric"><div class="k">LATENCY</div><div class="v">${s.latency_ms != null ? s.latency_ms + '<small style="font-family:var(--mono);font-size:9px;color:var(--muted);font-weight:400">ms</small>' : '—'}</div></div>
+        <div class="sc-metric"><div class="k">CHECK</div><div class="v" style="font-size:12px;font-family:var(--mono);padding-top:4px">${esc(s.detail || '待检查')}</div></div>
+      </div>
+      <div class="sc-foot"><span>每 40 秒探测一次 · ${timeAgo(s.ts)}</span>${s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
+    </div>`).join('');
+  return `<div class="page-head">
+      <div><div class="eyebrow">SERVICES · 健康巡检</div><h1>服务状态</h1><p class="sub">共 ${svcs.length} 个服务 · ${okN} 个正常${badN ? ` · <span style="color:var(--coral);font-weight:600">${badN} 个异常</span>` : ''} · 每 40 秒探测一次</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="stat-row">
+      <div class="stat-box"><div><div class="lab">正常服务</div><div class="val mint">${okN} <small>/ ${svcs.length} 个</small></div></div>${icon('service', 21)}</div>
+      <div class="stat-box"><div><div class="lab">平均延迟</div><div class="val">${avgLat == null ? '—' : avgLat}<small>ms</small></div></div>${icon('clock', 21)}</div>
+      <div class="stat-box"><div><div class="lab">最低 24H 可用率</div><div class="val gold">${minUp == null ? '—' : minUp}<small>%</small></div></div>${icon('shield', 21)}</div>
+      <div class="stat-box"><div><div class="lab">检查频率</div><div class="val">40<small>s</small></div></div>${icon('refresh', 21)}</div>
+    </div>
+    ${cards ? `<div class="svc-grid">${cards}</div>` : '<div class="card"><div class="empty"><b>还没有可检查的服务</b>在 inventory.yml 里为服务配置 health_url</div></div>'}`;
+}
+
+// ==========================================================================
+// 事件告警
+// ==========================================================================
+function eventsPageHtml() {
+  const items = (S.events && S.events.events) || [];
+  const filters = [['', '全部'], ['critical', '严重'], ['warning', '警告'], ['info', '恢复 / 提示']];
+  const badge = l => l === 'critical' ? '<span class="level-badge critical">严重</span>' : l === 'warning' ? '<span class="level-badge warning">警告</span>' : '<span class="level-badge info">恢复 / 提示</span>';
+  return `<div class="page-head">
+      <div><div class="eyebrow">EVENTS · 警灯</div><h1>事件告警</h1><p class="sub">服务器离线、服务异常、证书临期都会记在这里；只记录状态变化，不刷屏。</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="toolbar"><div class="filter-chips">${filters.map(f => `<button class="filter-chip ${S.eventFilter === f[0] ? 'active' : ''}" data-action="event-filter" data-level="${f[0]}">${f[1]}</button>`).join('')}</div></div>
+    <div class="card events-list">${items.length ? `<div style="padding:4px 18px">${items.map(e => `<div class="ev-item" style="padding:12px 0;gap:12px"><div style="padding-top:3px">${badge(e.level)}</div><div class="ev-msg event-msg" style="font-size:13px;font-weight:550">${esc(e.message)}</div><div class="ev-time" style="font-size:11.5px">${fmtTime(e.ts)}<br>${timeAgo(e.ts)}</div></div>`).join('')}</div>` : `<div class="empty"><b>暂无事件</b>${S.eventFilter ? '换个筛选条件看看' : '系统平稳运行中'}</div>`}</div>`;
+}
+
+// ==========================================================================
+// 操作审计
+// ==========================================================================
+function auditPageHtml() {
+  const items = (S.audit && S.audit.items) || [];
+  return `<div class="page-head">
+      <div><div class="eyebrow">AUDIT · 留痕</div><h1>操作审计</h1><p class="sub">登录、重启服务、执行命令、打开终端，每一次动手都留痕。</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    ${items.length ? `<div class="table-wrap"><table class="data-table">
+      <thead><tr><th>时间</th><th>用户</th><th>操作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
+      <tbody>${items.map(a => `<tr><td class="nowrap" style="color:var(--muted);font-size:12px">${fmtTime(a.ts)}</td><td>${esc(a.username || '—')}</td><td><span class="pill neutral">${esc(a.action)}</span></td><td style="font-size:12.5px">${esc(truncate(a.target || '', 44))}</td><td class="audit-detail">${esc(truncate(a.detail || '—', 130))}</td><td class="mono" style="color:var(--muted)">${esc(a.ip || '—')}</td></tr>`).join('')}</tbody>
+    </table></div>` : `<div class="card"><div class="empty"><b>还没有操作记录</b></div></div>`}`;
+}
+
+// ==========================================================================
+// 凭据库
+// ==========================================================================
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.left = '-9999px'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch (e2) { return false; }
+  }
+}
+
+function vaultFiltered() {
+  const v = S.vault;
+  if (!v) return [];
+  const q = S.vaultQuery.trim().toLowerCase();
+  return (v.items || []).filter(it => {
+    if (S.vaultFilter !== 'all' && it.category !== S.vaultFilter) return false;
+    if (!q) return true;
+    return [it.title, it.category, it.note, it.url].join(' ').toLowerCase().includes(q);
+  });
+}
+
+function vaultCardHtml(it) {
+  const sec = S.vaultSecrets[it.id];
+  const btnText = sec ? '隐藏' : '显示';
+  const u = it.has_username
+    ? `<div class="cred-field"><span class="cf-k">账号</span><span class="cf-v ${sec ? '' : 'masked'}" data-field="username">${sec ? esc(sec.username || '（空）') : '••••••••'}</span><button class="cf-btn" data-action="vault-copy" data-id="${it.id}" data-field="username">复制</button></div>`
+    : `<div class="cred-field"><span class="cf-k">账号</span><span class="cf-v" data-has="0">未记录</span></div>`;
+  const p = it.has_password
+    ? `<div class="cred-field"><span class="cf-k">密码</span><span class="cf-v ${sec ? '' : 'masked'}" data-field="password">${sec ? esc(sec.password || '（空）') : '••••••••'}</span><button class="cf-btn" data-action="vault-copy" data-id="${it.id}" data-field="password">复制</button></div>`
+    : `<div class="cred-field"><span class="cf-k">密码</span><span class="cf-v" data-has="0">未记录（密钥登录）</span></div>`;
+  return `<div class="cred-card" data-id="${it.id}">
+    <div class="cred-head"><div class="cred-title">${esc(it.title)}</div><button class="btn sm" data-action="vault-reveal" data-id="${it.id}">${btnText}</button></div>
+    ${it.note ? `<div class="cred-note">${esc(it.note)}</div>` : ''}
+    <div class="cred-fields">${u}${p}</div>
+    ${it.url ? `<a class="cred-url" href="${esc(it.url)}" target="_blank" rel="noopener">${icon('external', 12)} ${esc(it.url)}</a>` : ''}
+  </div>`;
+}
+
+function vaultListView() {
+  const list = vaultFiltered();
+  if (!list.length) return `<div class="card"><div class="empty"><b>没有匹配的凭据</b>换个关键词或分类试试</div></div>`;
+  const cats = [];
+  list.forEach(it => { if (!cats.includes(it.category)) cats.push(it.category); });
+  return cats.map(cat => `<div class="group-label">${icon('key', 15)} ${esc(cat)}<span style="margin-left:auto;font-size:11.5px;color:var(--faint);font-weight:500">${list.filter(x => x.category === cat).length} 条</span></div><div class="cred-grid">${list.filter(x => x.category === cat).map(vaultCardHtml).join('')}</div>`).join('');
+}
+
+function vaultPageHtml() {
+  const v = S.vault || { items: [], categories: [] };
+  const items = v.items || [];
+  const cats = v.categories || [];
+  const list = vaultFiltered();
+  return `<div class="page-head">
+      <div><div class="eyebrow">VAULT · 加密凭据</div><h1>凭据库</h1><p class="sub">服务器登录、云平台、站点后台的账号密码 · 共 ${items.length} 条 / ${cats.length} 个分类 · 默认隐藏，查看与复制都会记入操作审计</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="toolbar">
+      <div class="search-box">${icon('search', 15)}<input id="vault-search" type="search" placeholder="搜索标题、备注、分类…" value="${esc(S.vaultQuery)}" autocomplete="off"></div>
+      <div class="filter-chips">
+        <button class="filter-chip ${S.vaultFilter === 'all' ? 'active' : ''}" data-action="vault-filter" data-cat="all">全部 <span class="n">${items.length}</span></button>
+        ${cats.map(c => `<button class="filter-chip ${S.vaultFilter === c ? 'active' : ''}" data-action="vault-filter" data-cat="${esc(c)}">${esc(c)} <span class="n">${items.filter(x => x.category === c).length}</span></button>`).join('')}
+      </div>
+      <div class="toolbar-right">显示 ${list.length} 条</div>
+    </div>
+    <div id="vault-list">${vaultListView()}</div>`;
+}
+
+function initVaultPage() {
+  const input = $('#vault-search');
+  if (input) input.addEventListener('input', () => { S.vaultQuery = input.value; refreshVaultList(); });
+}
+
+function refreshVaultList() {
+  const el = $('#vault-list');
+  if (el) el.innerHTML = vaultListView();
+  $$('.filter-chip[data-action="vault-filter"]').forEach(b => b.classList.toggle('active', b.dataset.cat === S.vaultFilter));
+  const n = vaultFiltered().length;
+  const tr = document.querySelector('.toolbar-right');
+  if (tr) tr.textContent = '显示 ' + n + ' 条';
+}
+
+// ==========================================================================
+// 设置
+// ==========================================================================
+function settingsPageHtml() {
+  const tf = S.twofaPending;
+  let tfaHtml;
+  if (S.me.totp_enabled) {
+    tfaHtml = `<div style="margin-bottom:12px"><span class="pill ok"><span class="dot ok"></span>已开启</span></div>
+      <form class="set-form" id="tfa-disable-form">
+        <div class="field"><label for="tfa-disable-pass">输入登录密码以关闭</label><input id="tfa-disable-pass" type="password" autocomplete="current-password" required></div>
+        <button class="btn danger" type="submit">关闭二次验证</button>
+      </form>`;
+  } else if (tf) {
+    tfaHtml = `<div class="set-sub" style="margin-bottom:10px">用验证器 App（Google Authenticator、Microsoft Authenticator、1Password 等）扫描右侧二维码，或手动添加下面的密钥。</div>
+      <div class="tfa-setup">
+        <div class="tfa-info">
+          <div class="secret-box" style="margin-bottom:8px"><b>密钥：</b>${esc(tf.secret)}</div>
+          <div class="secret-box" style="margin-bottom:8px"><b>URI：</b>${esc(tf.uri)}</div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.7">添加后每 30 秒生成一个新的 6 位验证码；在下方确认之前不会修改账号安全设置。</div>
+        </div>
+        ${tf.qr_svg ? `<div class="tfa-qr" aria-label="二次验证二维码">${tf.qr_svg}<span>扫码添加</span></div>` : ''}
+      </div>
+      <form class="set-form" id="tfa-enable-form">
+        <div class="field"><label for="tfa-code">输入 App 上显示的 6 位验证码</label><input id="tfa-code" type="text" inputmode="numeric" maxlength="6" placeholder="000000" required></div>
+        <button class="btn primary" type="submit">确认开启</button>
+      </form>`;
+  } else {
+    tfaHtml = `<div style="margin-bottom:12px"><span class="pill neutral">未开启</span></div>
+      <p class="set-sub" style="margin-bottom:12px">开启后，登录时除密码外还需要输入手机验证器上的 6 位动态验证码，多一层保险。</p>
+      <button class="btn primary" data-action="tfa-init">开启二次验证</button>`;
+  }
+  const repoUrl = (S.me.site && S.me.site.repo_url) || '';
+  return `<div class="page-head"><div><div class="eyebrow">SETTINGS · 账号与安全</div><h1>设置</h1><p class="sub">账号安全、二次验证与控制台信息。</p></div></div>
+  <div class="settings-grid">
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="card set-card">
+        <h3>${icon('lock', 17)} 修改登录密码</h3>
+        <p class="set-sub">修改后所有已登录的会话都会失效，需要用新密码重新登录。</p>
+        <form class="set-form" id="pwd-form">
+          <div class="field"><label for="pwd-old">当前密码</label><input id="pwd-old" type="password" autocomplete="current-password" required></div>
+          <div class="field"><label for="pwd-new">新密码（至少 8 位）</label><input id="pwd-new" type="password" autocomplete="new-password" minlength="8" required></div>
+          <div class="field"><label for="pwd-new2">确认新密码</label><input id="pwd-new2" type="password" autocomplete="new-password" minlength="8" required></div>
+          <button class="btn primary" type="submit">更新密码</button>
+        </form>
+      </div>
+      <div class="card set-card">
+        <h3>${icon('key', 17)} 二次验证（TOTP）</h3>
+        ${tfaHtml}
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="card set-card">
+        <h3>${icon('shield', 17)} 关于 OpsHub</h3>
+        <p class="set-sub">一台服务器上的小型控制台，用来照看其余所有服务器。</p>
+        <div class="kv-list">
+          <div class="kv"><span>版本</span><b>v${esc(S.me.version || '—')}</b></div>
+          <div class="kv"><span>当前账号</span><b>${esc(S.me.username)}</b></div>
+          ${repoUrl ? `<div class="kv"><span>公开仓库</span><b><a href="${esc(repoUrl)}" target="_blank" rel="noopener">${esc(repoUrl.replace(/^https?:\/\//, ''))}</a></b></div>` : ''}
+          <div class="kv"><span>健康检查</span><b class="mono">/api/health</b></div>
+          <div class="kv"><span>管理范围</span><b>仅 inventory.yml 中登记的服务器与白名单操作</b></div>
+        </div>
+      </div>
+      <div class="card set-card">
+        <h3>${icon('lock', 17)} 安全与存储</h3>
+        <div class="kv-list">
+          <div class="kv"><span>密码哈希</span><b>Argon2id</b></div>
+          <div class="kv"><span>凭据加密</span><b>Fernet · AES-128-CBC + HMAC</b></div>
+          <div class="kv"><span>会话 Cookie</span><b>HttpOnly + Secure + SameSite</b></div>
+          <div class="kv"><span>每日备份</span><b>保留 7 天 · 0600</b></div>
+          <div class="kv"><span>操作审计</span><b>90 天留痕</b></div>
+        </div>
+        <p class="text-note" style="margin-top:10px">数据保存在本站 SQLite（每日在线备份至 data/backups/）；异地容灾请另行同步数据库与 vault.key。</p>
+      </div>
+      <div class="card set-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+        <div><div style="font-size:12.5px;font-weight:650">退出当前账号</div><div style="font-size:10.5px;color:var(--faint);margin-top:3px">退出后需重新登录</div></div>
+        <button class="btn" data-action="logout">${icon('logout', 14)} 退出登录</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function initSettingsPage() {
+  const pwdForm = $('#pwd-form');
+  if (pwdForm) pwdForm.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const oldP = $('#pwd-old').value, n1 = $('#pwd-new').value, n2 = $('#pwd-new2').value;
+    if (n1 !== n2) { toast('两次输入的新密码不一致', 'err'); return; }
+    try {
+      await api('/api/settings/password', { method: 'POST', body: { old: oldP, new: n1 } });
+      toast('密码已更新，请重新登录', 'ok');
+      S.me = null; renderLogin('密码已更新，请使用新密码重新登录');
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  const enForm = $('#tfa-enable-form');
+  if (enForm) enForm.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    try {
+      await api('/api/settings/2fa/enable', { method: 'POST', body: { code: $('#tfa-code').value.trim() } });
+      toast('二次验证已开启', 'ok');
+      S.twofaPending = null;
+      try { S.me = Object.assign({}, S.me, await api('/api/me')); } catch (e) {}
+      S.route = parseRoute(); $('#page').innerHTML = settingsPageHtml(); initSettingsPage();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  const disForm = $('#tfa-disable-form');
+  if (disForm) disForm.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    try {
+      await api('/api/settings/2fa/disable', { method: 'POST', body: { password: $('#tfa-disable-pass').value } });
+      toast('已关闭二次验证', 'ok');
+      S.me.totp_enabled = false;
+      $('#page').innerHTML = settingsPageHtml(); initSettingsPage();
+    } catch (e) { toast(e.message, 'err'); }
+  });
+}
+
+// ==========================================================================
+// 全局事件委托
+// ==========================================================================
+document.addEventListener('click', async ev => {
+  const t = ev.target.closest('[data-action]');
+  if (!t) return;
+  const act = t.dataset.action;
+
+  if (act === 'close-modal') { closeModal(); return; }
+  if (act === 'modal-cancel') { closeModal(); return; }
+  if (act === 'modal-ok') {
+    const r = S._modalResolve; S._modalResolve = null; closeModal(); if (r) r(true); return;
+  }
+  if (t.matches('[data-modal-mask]')) { closeModal(); return; }
+  if (act === 'toggle-sidebar') { $('#sidebar').classList.add('open'); $('#sidebar-mask').hidden = false; return; }
+  if (act === 'close-sidebar') { $('#sidebar').classList.remove('open'); $('#sidebar-mask').hidden = true; return; }
+  if (act === 'logout') {
+    try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
+    S.me = null; renderLogin('已安全退出'); return;
+  }
+  if (act === 'refresh-all' || act === 'refresh-overview') {
+    const btn = t; btn.classList.add('spin');
+    try {
+      S.overview = await api('/api/overview'); S.lastUpdated = Math.floor(Date.now() / 1000);
+      updateTopbar();
+      if (S.route && S.route.name === 'dashboard') { const y = window.scrollY; $('#page').innerHTML = dashboardHtml(); window.scrollTo(0, y); }
+      else if (S.route && S.route.name === 'servers') { const y = window.scrollY; $('#page').innerHTML = serversPageHtml(); initServersPage(); window.scrollTo(0, y); }
+      else if (S.route && S.route.name === 'server') { await refreshCurrentDetail(); }
+      else if (S.route && ['services', 'events', 'audit', 'vault'].includes(S.route.name)) { await onRoute(); }
+      toast('数据已刷新', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+    btn.classList.remove('spin'); return;
+  }
+  if (act === 'reload-page') {
+    S.events = null; S.services = null; S.audit = null; S.vault = null;
+    onRoute(); return;
+  }
+  if (act === 'srv-filter') { S.srvFilter = t.dataset.filter; $('#page').innerHTML = serversPageHtml(); initServersPage(); return; }
+  if (act === 'metric-range') {
+    S.metricHours = Number(t.dataset.range) || 1;
+    $$('.filter-chip[data-action="metric-range"]').forEach(b => b.classList.toggle('active', b === t));
+    if (S.detail) loadMonitorChart(S.detail, S.metricHours);
+    return;
+  }
+  if (act === 'refresh-server') {
+    const btn = t; btn.classList.add('spin');
+    try {
+      const d = await api(`/api/servers/${encodeURIComponent(S.route.id)}/refresh`, { method: 'POST', body: {} });
+      S.detail = d;
+      await rerenderDetail();
+      toast('已重新采集这台服务器的数据', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+    btn.classList.remove('spin'); return;
+  }
+  if (act === 'event-filter') {
+    S.eventFilter = t.dataset.level || '';
+    try { S.events = await api('/api/events' + (S.eventFilter ? '?level=' + S.eventFilter : '')); $('#page').innerHTML = eventsPageHtml(); } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'unit-action') {
+    const sid = t.dataset.server, unit = t.dataset.unit, scope = t.dataset.scope, action = t.dataset.act;
+    const actName = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
+    const d = S.detail;
+    const ok = await confirmDialog({
+      title: `确认${actName}服务？`,
+      message: `将在 <b>${esc(d ? d.name : sid)}</b> 上执行 <span class="mono">systemctl ${scope === 'user' ? '--user ' : ''}${action} ${esc(unit)}</span>，操作会记录到审计日志。`,
+      okText: `确认${actName}`,
+      danger: action === 'stop',
+    });
+    if (!ok) return;
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(sid)}/units/action`, { method: 'POST', body: { unit, scope, action } });
+      outputModal(`${actName} · ${unit}`, res.output || (res.ok ? '执行成功，当前状态：' + res.state : '执行失败'), res.ok);
+      await refreshCurrentDetail();
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'quick-run') {
+    if (!S.detail) return;
+    const idx = Number(t.dataset.index);
+    const qc = (S.detail.quick_commands || [])[idx];
+    if (!qc) return;
+    t.disabled = true;
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/run`, { method: 'POST', body: { index: idx } });
+      outputModal(`快捷命令 · ${qc.label}`, res.output || '（无输出）', res.ok);
+    } catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'term-reconnect') {
+    if (S.terminal && S.terminal.reconnect) S.terminal.reconnect();
+    return;
+  }
+  if (act === 'term-clear') {
+    if (S.terminal && S.terminal.term) S.terminal.term.clear();
+    return;
+  }
+  if (act === 'vault-filter') {
+    S.vaultFilter = t.dataset.cat || 'all';
+    refreshVaultList();
+    return;
+  }
+  if (act === 'vault-reveal') {
+    const id = Number(t.dataset.id);
+    if (S.vaultSecrets[id]) { delete S.vaultSecrets[id]; refreshVaultList(); return; }
+    t.disabled = true;
+    try {
+      const sec = await api(`/api/vault/${id}/reveal`, { method: 'POST', body: {} });
+      S.vaultSecrets[id] = sec;
+      refreshVaultList();
+    } catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'vault-copy') {
+    const id = Number(t.dataset.id);
+    const field = t.dataset.field === 'username' ? 'username' : 'password';
+    try {
+      let sec = S.vaultSecrets[id];
+      if (!sec) { sec = await api(`/api/vault/${id}/reveal`, { method: 'POST', body: {} }); S.vaultSecrets[id] = sec; refreshVaultList(); }
+      const val = sec[field] || '';
+      if (!val) { toast('这一项没有记录内容', 'err'); return; }
+      const ok = await copyText(val);
+      toast(ok ? (field === 'password' ? '密码已复制到剪贴板' : '账号已复制到剪贴板') : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tfa-init') {
+    try {
+      const res = await api('/api/settings/2fa/init', { method: 'POST', body: {} });
+      S.twofaPending = res;
+      $('#page').innerHTML = settingsPageHtml(); initSettingsPage();
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+});
+
+document.addEventListener('click', ev => {
+  if (ev.target && ev.target.matches && ev.target.matches('[data-modal-mask]')) closeModal();
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && document.querySelector('.modal-mask')) closeModal();
+});
+
+// 点击遮罩关闭弹窗（事件委托在 click 里已处理 data-modal-mask，但点 modal 内部不应关闭：closest 命中的是按钮等，不触发）
+
+// ==========================================================================
+// 启动
+// ==========================================================================
+async function boot() {
+  try {
+    const me = await api('/api/me');
+    S.me = me;
+    await enterApp();
+  } catch (e) {
+    renderLogin(e.status === 401 ? '' : (e.message || ''));
+  }
+}
+window.addEventListener('hashchange', () => { if (S.me) onRoute(); });
+
+async function refreshCurrentDetail() {
+  const r = S.route;
+  if (!r || r.name !== 'server') return;
+  let d;
+  try { d = await api(`/api/servers/${encodeURIComponent(r.id)}`); } catch (e) { return; }
+  if (S.route !== r) return;
+  S.detail = d;
+  await rerenderDetail();
+}
+
+async function rerenderDetail() {
+  const r = S.route;
+  const d = S.detail;
+  if (!r || !d) return;
+  let auditItems = null;
+  if (r.tab === 'audit') {
+    try { auditItems = (await api(`/api/audit?server_id=${encodeURIComponent(d.id)}&limit=60`)).items; } catch (e) { auditItems = []; }
+    if (S.route !== r) return;
+  }
+  cleanupPageKeepDom();
+  $('#page').innerHTML = serverDetailHtml(d, r.tab, auditItems);
+  updateNav(r);
+  if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
+  if (r.tab === 'terminal') initTerminalPage(d);
+}
+
+function cleanupPageKeepDom() {
+  if (S.terminal) {
+    try { S.terminal.dispose(); } catch (e) {}
+    S.terminal = null;
+  }
+  disposeMonitorChart();
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
+}
+
+boot();

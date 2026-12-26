@@ -1,0 +1,28 @@
+name: uptime
+
+# 可选的外部死手开关：每 15 分钟从 GitHub Actions 拨测 OpsHub 健康接口。
+# 使用前在仓库 Settings → Secrets and variables → Actions → Variables 里设置
+# OPSHUB_URL（例如 https://ops.example.com）；未设置时本工作流自动跳过。
+# 拨测失败会触发 GitHub 的 workflow 失败邮件（仓库 owner 默认开启）。
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    if: ${{ vars.OPSHUB_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping OpsHub health endpoint
+        env:
+          OPSHUB_URL: ${{ vars.OPSHUB_URL }}
+        run: |
+          set -euo pipefail
+          body=$(curl -fsS --max-time 15 --retry 2 --retry-delay 3 "${OPSHUB_URL%/}/api/health")
+          echo "$body"
+          echo "$body" | grep -q '"ok":true'
+          echo "$body" | grep -q '"name":"opshub"'

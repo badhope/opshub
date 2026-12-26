@@ -1,0 +1,146 @@
+# OpsHub 纳管清单模板 —— 复制为 config/inventory.yml 后按自己的服务器修改。
+# 该文件已被 .gitignore 忽略：真实服务器地址、端口、用户名、单元名不要提交到公开仓库。
+#
+# 修改保存后，控制台采集器会在下一轮自动重载（比较文件 mtime），无需重启服务。
+
+site:
+  name: OpsHub
+  public_url: https://ops.example.com
+  # 可选：设置页「关于」里显示的公开仓库地址；留空则不显示该行
+  repo_url: https://github.com/your-org/opshub
+
+# 需要检查 443 证书到期时间的域名
+certificates:
+  - app.example.com
+  - status.example.com
+
+servers:
+  # ---------------------------------------------------------------- 1. 本机（部署 OpsHub 的入口机）
+  - id: edge
+    name: 入口机（本机）
+    provider: 自建 / 云厂商
+    region: 亚太
+    spec: 2C 4G / 40 GB
+    host: 192.0.2.10             # 文档示例 IP，请替换
+    port: 22
+    user: opshub
+    key: /opt/opshub/.ssh/id_ed25519
+    transport: local             # local：在 OpsHub 所在机器直接执行
+    sudo: true
+    short: ED                    # 可选：总览星座图上的 2-3 字符标签
+    desc: 入口机 · Nginx 443 · 反向代理与证书
+    tags: [入口, 本机]
+    units:
+      - nginx.service
+      - app-api.service
+    services:
+      - id: gateway
+        name: Gateway
+        desc: 入口网关（gateway.example.com）
+        unit: nginx.service
+        health_url: https://gateway.example.com/healthz
+        link: https://gateway.example.com
+        expect_status: 200
+    quick_commands:
+      - label: 磁盘占用
+        cmd: df -h / | tail -1
+      - label: 内存使用
+        cmd: free -m | head -2
+      - label: 监听端口
+        cmd: ss -lntp | head -30
+      - label: 最近登录
+        cmd: last -n 8 | head -8
+
+  # ---------------------------------------------------------------- 2. 普通 SSH 服务器
+  - id: app-1
+    name: 应用服务器 01
+    provider: 云厂商
+    region: 华东
+    spec: 2C 4G / 60 GB
+    host: 203.0.113.20           # 文档示例 IP，请替换
+    port: 22
+    user: ubuntu
+    key: /opt/opshub/.ssh/id_ed25519
+    sudo: true
+    short: A1
+    desc: 主应用与后台任务
+    tags: [应用]
+    units:
+      - app.service
+      - worker.service
+      - nginx.service
+    services:
+      - id: app
+        name: App
+        desc: 主应用（app.example.com）
+        unit: app.service
+        unit_scope: system       # system（默认）或 user
+        health_url: https://app.example.com/api/health
+        link: https://app.example.com
+        expect_status: 200
+        expect_contains: '"ok":true'
+    quick_commands:
+      - label: 磁盘占用
+        cmd: df -h / | tail -1
+      - label: 应用日志
+        cmd: journalctl -u app.service -n 30 --no-pager
+
+  # ---------------------------------------------------------------- 3. 用户级单元 + 只读系统单元
+  - id: worker
+    name: 任务节点
+    provider: 云厂商
+    region: 华北
+    spec: 2C 2G / 40 GB
+    host: 198.51.100.30          # 文档示例 IP，请替换
+    port: 22
+    user: deploy
+    key: /opt/opshub/.ssh/id_ed25519
+    sudo: false
+    desc: 用户级 systemd 单元可控制，系统单元只读展示
+    tags: [任务]
+    units:
+      - { name: worker@main.service, scope: user, label: Worker 主实例 }
+      - { name: nginx.service, scope: system, label: Nginx（只读）, control: false }
+      - { name: postgresql.service, scope: system, label: PostgreSQL（只读）, control: false }
+    services:
+      - id: worker
+        name: Worker
+        desc: 后台任务队列
+        unit: worker@main.service
+        unit_scope: user
+        health_url: https://status.example.com/worker/healthz
+        expect_status: 200
+    quick_commands:
+      - label: 内存使用
+        cmd: free -m | head -2
+      - label: 用户级日志
+        cmd: XDG_RUNTIME_DIR=/run/user/$(id -u) journalctl --user -u worker@main.service -n 30 --no-pager
+
+  # ---------------------------------------------------------------- 4. 经 SSH 反向隧道 / 跳板纳管
+  - id: tunneled
+    name: 经隧道纳管的节点
+    provider: 云厂商
+    region: 华南
+    spec: 2C 4G / 60 GB
+    host: 203.0.113.40           # 仅展示用的公网地址
+    port: 22
+    ssh_host: 127.0.0.1          # 可选：实际 SSH 连接地址（隧道/跳板）
+    ssh_port: 2222              # 可选：实际 SSH 端口
+    user: ubuntu
+    key: /opt/opshub/.ssh/id_ed25519
+    sudo: true
+    desc: 公网 SSH 关闭，经反向隧道纳管
+    tags: [隧道]
+    units:
+      - demo.service
+      - nginx.service
+    services:
+      - id: demo
+        name: Demo
+        desc: 隧道节点上的示例服务
+        unit: demo.service
+        health_url: http://127.0.0.1:18080/healthz
+        expect_status: 200
+    quick_commands:
+      - label: 磁盘占用
+        cmd: df -h / | tail -1

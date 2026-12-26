@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpsHub</string>
+    <string name="site_url">https://ops.example.com/</string>
+    <string name="site_host">ops.example.com</string>
+    <string name="offline_title">暂时连不上 OpsHub</string>
+    <string name="offline_body">请检查手机网络后再试一次</string>
+    <string name="retry">重新连接</string>
+</resources>
