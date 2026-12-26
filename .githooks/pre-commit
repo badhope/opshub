@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+# 启用：git config core.hooksPath .githooks
+# 提交前只扫描暂存区，阻止真实 inventory / 密钥 / 真实 IP / Token 进入公开仓。
+root="$(git rev-parse --show-toplevel)"
+if [ -n "${OPSHUB_PRIVACY_DENY_FILE:-}" ]; then
+  exec python3 "$root/scripts/check_privacy.py" --staged --deny-file "$OPSHUB_PRIVACY_DENY_FILE"
+fi
+exec python3 "$root/scripts/check_privacy.py" --staged

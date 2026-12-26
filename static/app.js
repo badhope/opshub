@@ -51,7 +51,12 @@ const S = {
   srvFilter: 'all', srvQuery: '', metricHours: 1, eventFilter: '', twofaPending: null,
   terminal: null, pollTimer: null, lastUpdated: 0, loginMsg: '',
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '',
+  site: { name: 'OpsHub' },
 };
+function siteName() { return (S.site && S.site.name) || 'OpsHub'; }
+function applySiteMeta() {
+  document.title = `${siteName()} · 服务器管理中心`;
+}
 
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -233,7 +238,7 @@ function renderLogin(msg) {
     <section class="login-art">
       <div class="login-sky">${loginSkySvg()}</div>
       <div class="login-beam"></div>
-      <div class="login-brand">${LOGO}<b>OpsHub</b><em>夜间观测站 · NIGHT OBSERVATORY</em></div>
+      <div class="login-brand">${LOGO}<b id="login-brand-name">${esc(siteName())}</b><em>夜间观测站 · NIGHT OBSERVATORY</em></div>
       <div class="login-copy">
         <div class="eyebrow">NIGHT OBSERVATORY / EST. 2026</div>
         <h1>让每一台机器，<br>都有<em>一盏灯</em>照着。</h1>
@@ -262,15 +267,20 @@ function renderLogin(msg) {
           <div class="login-row"><label><input type="checkbox" id="login-remember"> 记住这台设备</label><span style="color:var(--faint)" class="mono">7 天内免登录</span></div>
           <button class="btn-login" type="submit" id="login-submit">进入控制台 ${icon('arrow', 16)}</button>
         </form>
-        <div class="login-meta"><span id="login-version">OpsHub</span><span>HTTPS · SESSION ENCRYPTED</span></div>
+        <div class="login-meta"><span id="login-version">${esc(siteName())}</span><span>HTTPS · SESSION ENCRYPTED</span></div>
         <div class="login-note">${icon('shield', 12)} 仅限授权管理员访问，所有操作都会留痕审计。</div>
       </div>
     </section>
   </div>`;
   $('#login-form').addEventListener('submit', onLoginSubmit);
-  fetch('/api/health').then(r => r.json()).then(j => {
+  fetch('/api/site').then(r => r.json()).then(j => {
+    if (j && j.name) {
+      S.site = Object.assign({}, S.site, { name: j.name });
+      applySiteMeta();
+      const brand = $('#login-brand-name'); if (brand) brand.textContent = siteName();
+    }
     const el = $('#login-version');
-    if (el && j && j.version) el.textContent = 'OpsHub v' + j.version;
+    if (el && j && j.version) el.textContent = siteName() + ' v' + j.version;
   }).catch(() => {});
 }
 
@@ -300,6 +310,8 @@ async function onLoginSubmit(ev) {
       return;
     }
     S.me = { username: data.username, csrf_token: data.csrf_token, totp_enabled: data.totp_enabled, version: data.version, site: data.site || {} };
+    if (data.site && data.site.name) S.site = Object.assign({}, S.site, { name: data.site.name });
+    applySiteMeta();
     await enterApp();
   } catch (e) {
     errEl.textContent = '网络异常，请稍后再试'; errEl.classList.add('show');
@@ -324,7 +336,7 @@ function renderShell() {
   const initial = (S.me.username || 'A').slice(0, 1).toUpperCase();
   $('#app').innerHTML = `<div class="shell">
     <aside class="sidebar" id="sidebar">
-      <div class="side-brand">${LOGO}<div class="brand-text"><b>OpsHub</b><span>NIGHT OBSERVATORY</span></div></div>
+      <div class="side-brand">${LOGO}<div class="brand-text"><b>${esc(siteName())}</b><span>NIGHT OBSERVATORY</span></div></div>
       <div class="side-label">CONSOLE · 控制台</div>
       <nav class="side-nav">
         ${NAV_ITEMS.map(n => `<a class="side-link" data-nav="${n.key}" href="${n.href}">${icon(n.icon, 17)}<span>${n.label}</span><span class="n">${n.n}</span></a>`).join('')}
@@ -377,7 +389,7 @@ function updateNav(r) {
   if (!crumb) return;
   const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', events: '事件告警', audit: '操作审计', vault: '凭据库', settings: '设置' };
   if (r.name === 'server') crumb.innerHTML = `<a href="#/servers" style="color:var(--muted)">云服务器</a>${icon('chevron', 12)}<b>${esc(S.detail ? S.detail.name : r.id)}</b>`;
-  else crumb.innerHTML = `<b>${titles[r.name] || 'OpsHub'}</b>`;
+  else crumb.innerHTML = `<b>${titles[r.name] || esc(siteName())}</b>`;
 }
 
 function parseRoute() {
@@ -949,7 +961,7 @@ function terminalTabHtml(d) {
     <div id="terminal"></div>
     ${quick ? `<div class="term-quick"><span class="q-label">快捷命令</span>${quick}</div>` : ''}
   </div>
-  <div style="margin-top:10px;font-size:12px;color:var(--faint);line-height:1.6">提示：终端由浏览器直连本机 WebSocket，经 OpsHub 转发到 SSH。移动端建议横屏使用；点按终端可唤起键盘。</div>`;
+  <div style="margin-top:10px;font-size:12px;color:var(--faint);line-height:1.6">提示：终端由浏览器直连本机 WebSocket，经 ${esc(siteName())} 转发到 SSH。移动端建议横屏使用；点按终端可唤起键盘。</div>`;
 }
 
 function auditTabHtml(d, items) {
@@ -1225,7 +1237,7 @@ function settingsPageHtml() {
     </div>
     <div style="display:flex;flex-direction:column;gap:14px">
       <div class="card set-card">
-        <h3>${icon('shield', 17)} 关于 OpsHub</h3>
+        <h3>${icon('shield', 17)} 关于 ${esc(siteName())}</h3>
         <p class="set-sub">一台服务器上的小型控制台，用来照看其余所有服务器。</p>
         <div class="kv-list">
           <div class="kv"><span>版本</span><b>v${esc(S.me.version || '—')}</b></div>
@@ -1441,8 +1453,15 @@ document.addEventListener('keydown', ev => {
 // ==========================================================================
 async function boot() {
   try {
+    const site = await fetch('/api/site', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (site && site.name) S.site = Object.assign({}, S.site, site);
+  } catch (e) { /* ignore */ }
+  applySiteMeta();
+  try {
     const me = await api('/api/me');
     S.me = me;
+    if (me.site && me.site.name) S.site = Object.assign({}, S.site, { name: me.site.name });
+    applySiteMeta();
     await enterApp();
   } catch (e) {
     renderLogin(e.status === 401 ? '' : (e.message || ''));

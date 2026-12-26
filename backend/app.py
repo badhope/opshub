@@ -25,7 +25,7 @@ import inventory
 import sshutil
 import vault
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -293,6 +293,11 @@ def site_info() -> dict:
         "public_url": site.get("public_url", ""),
         "repo_url": site.get("repo_url", ""),
     }
+
+
+@app.get("/api/site")
+async def api_site():
+    return {"name": site_info()["name"], "version": VERSION}
 
 
 @app.get("/api/me")

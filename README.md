@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 服务、收告警、管加密凭据。
 
-- 版本：**v1.6.0**
+- 版本：**v1.7.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -38,7 +38,7 @@ OPSHUB_INSECURE_COOKIE=1 \
 ../.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 17800
 ```
 
-打开 <http://127.0.0.1:17800>，用 `admin` 与上面的密码登录。
+打开 <http://127.0.0.1:17800>，用 `admin` 与上面的密码登录。启动前可先跑一次自检：`.venv/bin/python scripts/doctor.py --inventory config/inventory.yml`。
 `OPSHUB_INSECURE_COOKIE=1` 只用于本地 HTTP 调试；生产必须走 HTTPS 并去掉该变量。
 
 > 不设置 `OPSHUB_ADMIN_PASSWORD` 时，首次启动会自动生成随机初始密码写入 `$OPSHUB_DATA/initial-password.txt`（0600），登录后请立即在「设置」改密。
@@ -47,7 +47,7 @@ OPSHUB_INSECURE_COOKIE=1 \
 
 这套代码本身就是可复用的框架，不需要改后端代码；只需要提供**你自己的配置**：
 
-1. **服务器清单**：复制 `config/inventory.example.yml` → `config/inventory.yml`，按自己的机器改 `site`、`certificates`、`servers`。采集器检测文件 mtime，保存后下一轮自动重载，无需重启。
+1. **服务器清单**：复制 `config/inventory.example.yml` → `config/inventory.yml`，按自己的机器改 `site`（`name` 会显示在登录页/侧栏/浏览器标题，`repo_url` 可选）、`certificates`、`servers`。采集器检测文件 mtime，保存后下一轮自动重载，无需重启。
 2. **SSH 密钥**：在部署机上生成一把专用 `ed25519` 密钥（建议 `/opt/opshub/.ssh/id_ed25519`，`0600`），把公钥追加到各被管机对应用户的 `~/.ssh/authorized_keys`；`inventory` 里 `key` 指向它，`known_hosts` 可省略（默认 `~/.ssh/known_hosts`，也可在服务器条目里用 `known_hosts` 指定）。
 3. **环境变量**：按 `deploy/opshub.env.example` 生成 `/etc/opshub.env`（`0600`），至少设置 `OPSHUB_DATA`、`OPSHUB_INVENTORY`、强随机 `OPSHUB_ADMIN_PASSWORD`；凭据库密钥可放 `OPSHUB_VAULT_KEY` 或让程序生成 `$OPSHUB_DATA/vault.key`（**务必备份**）。
 4. **反向代理与 HTTPS**：把 `deploy/nginx-opshub.conf.example` 里的 `ops.example.com` 换成自己的域名，复制到 `/etc/nginx/sites-available/ops`；用 certbot 签发证书；uvicorn 只监听 `127.0.0.1:17800`。
@@ -101,7 +101,7 @@ curl -fsS http://127.0.0.1:17800/api/health
 
 ```yaml
 site:
-  name: OpsHub                       # 站点名（展示用）
+  name: OpsHub                       # 站点名（登录页 / 侧栏 / 标题 / 设置页展示）
   public_url: https://ops.example.com
   repo_url: https://github.com/your-org/opshub   # 可选：设置页展示的仓库链接
 
@@ -152,8 +152,10 @@ static/         index.html / app.css / app.js / sw.js / manifest.webmanifest / v
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
 android/        零依赖 Android WebView 壳源码与 build_apk.sh
+scripts/        check_privacy.py（防泄漏扫描）、doctor.py（部署自检）
 tests/          pytest 单元测试（conftest.py、test_core.py）
-.github/        uptime.yml（可选的外部拨测，读取仓库变量 OPSHUB_URL）
+.github/        ci.yml（测试 + 隐私检查）、uptime.yml（可选外部拨测，读取仓库变量 OPSHUB_URL）
+SECURITY.md     漏洞报告与部署安全底线
 ```
 
 ## 技术选型
@@ -203,21 +205,22 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.6.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.7.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET` 与 `ACCESS_NETWORK_STATE`；
+- `versionCode 10700` / `versionName 1.7.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET` 与 `ACCESS_NETWORK_STATE`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
 ## API 速览
 
-除 `/api/health`、`/api/login` 外都要登录 Cookie；写接口还需要 `X-CSRF-Token` 请求头（登录与 `/api/me` 返回）。
+除 `/api/health`、`/api/site`、`/api/login` 外都要登录 Cookie；写接口还需要 `X-CSRF-Token` 请求头（登录与 `/api/me` 返回）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET / HEAD | `/api/health` | 健康检查（名称、版本、时间戳） |
+| GET | `/api/site` | 公开的站点信息：`{name, version}`（登录页展示用，不含敏感配置） |
 | POST | `/api/login` | 登录（账号 + 密码 + 可选 TOTP；失败 5 次锁 10 分钟） |
 | POST | `/api/logout` | 退出 |
 | GET | `/api/me` | 当前用户 / CSRF / 版本 / 站点信息（含可选 `repo_url`） |
@@ -236,12 +239,30 @@ ECJ_JAR=/path/to/ecj.jar \
 | POST | `/api/settings/password` | 修改密码（改后全部会话失效） |
 | POST | `/api/settings/2fa/init\|enable\|disable` | TOTP 二次验证 |
 
+## 自检、防泄漏与 CI
+
+```bash
+# 部署 / 启动前自检：Python 版本、依赖、inventory 占位符、单元名、密钥权限、Cookie/密码/数据目录/vault.key
+.venv/bin/python scripts/doctor.py --inventory config/inventory.yml --env-file /etc/opshub.env
+
+# 公开仓隐私检查（CI 与 pre-commit 共用；默认扫描 git 跟踪文件）
+python3 scripts/check_privacy.py
+git config core.hooksPath .githooks    # 启用提交前检查（只扫描暂存区）
+OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privacy.py --deny-file /path/to/private-terms.txt
+```
+
+- `check_privacy.py` 会拦截：`config/inventory.yml`、`.env`、SSH 私钥、`*.pem/key/keystore/apk/db`、私钥块、常见云厂商/模型平台 Token、未占位的 `OPSHUB_ADMIN_PASSWORD`/`OPSHUB_VAULT_KEY`、以及非文档/私网/回环范围的公网 IPv4；还支持用私有禁止词文件检查自己的域名、机房名与内部项目名（禁止词文件不要进仓库）。
+- `.github/workflows/ci.yml` 在每次 push / PR 自动执行：隐私检查、`pytest`、`node --check static/app.js`。
+- 漏洞报告与部署底线见 [`SECURITY.md`](SECURITY.md)。
+
 ## 测试与检查
 
 ```bash
 .venv/bin/python -m pytest -q      # 9 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory / 凭据库 / 备份 / PWA / 示例清单
 node --check static/app.js          # 前端语法
+python3 scripts/check_privacy.py    # 公开仓隐私/密钥扫描
 ```
+
 
 ## 排查提示
 

@@ -69,7 +69,7 @@ def test_inventory_normalizes_fields(tmp_path):
         "servers:\n"
         "  - id: a\n"
         "    name: A\n"
-        "    host: 1.2.3.4\n"
+        "    host: 203.0.113.5\n"
         "    port: '2222'\n"
         "    ssh_port: '2222'\n"
         "    services:\n"
