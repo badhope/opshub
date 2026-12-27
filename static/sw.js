@@ -1,12 +1,12 @@
 /* OpsHub PWA service worker —— network-first，离线时仅回退到本地缓存外壳；不缓存 API 与 WebSocket。 */
-const CACHE = 'opshub-shell-v1.11.0';
+const CACHE = 'opshub-shell-v1.12.0';
 const ASSETS = [
   '/',
-  '/static/app.css?v=1.11.0',
-  '/static/app.js?v=1.11.0',
-  '/static/opsfx.js?v=1.11.0',
-  '/static/ops3d.js?v=1.11.0',
-  '/favicon.svg?v=1.11.0',
+  '/static/app.css?v=1.12.0',
+  '/static/app.js?v=1.12.0',
+  '/static/opsfx.js?v=1.12.0',
+  '/static/ops3d.js?v=1.12.0',
+  '/favicon.svg?v=1.12.0',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',
 ];

@@ -22,12 +22,14 @@ import auth
 import collector as collector_mod
 import containers
 import db
+import diag
 import files
 import inventory
+import notify
 import sshutil
 import vault
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -485,6 +487,43 @@ async def api_container_logs(sid: str, cid: str, request: Request, tail: int = 2
     db.add_audit(ses["username"], "查看容器日志", f"{s['name']} / {cid}", f"tail={res['tail']}",
                  client_ip(request), sid)
     return res
+
+
+# ---------------- 事件 Webhook 通知 ----------------
+
+@app.get("/api/notifications")
+async def api_notifications(request: Request):
+    require_session(request)
+    return {"notifications": notify.describe_hooks(get_inv().data), "site": site_info()["name"]}
+
+
+@app.post("/api/notifications/{hid}/test")
+async def api_notification_test(hid: str, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    hooks = get_inv().data.get("notifications") or []
+    hook = next((h for h in hooks if h.get("id") == hid), None)
+    if not hook:
+        raise HTTPException(status_code=404, detail="通知通道不存在")
+    ok, detail = await notify.test_webhook(hook, site_info()["name"])
+    db.add_audit(ses["username"], "测试通知", f"Webhook / {hid}", detail[:300], client_ip(request))
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"测试通知发送失败：{detail}")
+    return {"ok": True, "detail": detail}
+
+
+# ---------------- 只读巡检（端口 / 进程 / 磁盘） ----------------
+
+@app.get("/api/servers/{sid}/diagnostics")
+async def api_diagnostics(sid: str, request: Request):
+    require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    try:
+        return await diag.inspect(s)
+    except diag.DiagError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
 
 
 @app.get("/api/services")

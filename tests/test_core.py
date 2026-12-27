@@ -11,6 +11,7 @@ import pytest
 import auth
 import containers
 import db
+import diag
 import files
 import inventory
 import metrics
@@ -361,3 +362,97 @@ def test_containers_commands_and_missing_docker(monkeypatch):
     monkeypatch.setattr(containers.sshutil, "run_script", no_docker)
     empty = asyncio.run(containers.list_containers({}))
     assert empty["available"] is False and "未安装" in empty["reason"]
+
+
+def test_diag_parsers():
+    ports_out = (
+        'udp UNCONN 0 0 127.0.0.1:323 0.0.0.0:*\n'
+        'tcp LISTEN 0 4096 127.0.0.1:18081 0.0.0.0:* users:(("gost",pid=365,fd=3))\n'
+        'tcp LISTEN 0 511 [::1]:8080 [::]:* users:(("nginx",pid=42,fd=6))\n'
+    )
+    ports, truncated = diag.parse_ports(ports_out)
+    assert not truncated and len(ports) == 3
+    gost = next(x for x in ports if x["port"] == 18081)
+    assert gost["process"] == "gost" and gost["pid"] == 365 and gost["state"] == "LISTEN"
+    v6 = next(x for x in ports if x["port"] == 8080)
+    assert v6["host"] == "::1" and v6["process"] == "nginx"
+    net_ports, _ = diag.parse_ports("tcp 0 0 0.0.0.0:22 0.0.0.0:* LISTEN 123/sshd\n")
+    assert net_ports[0]["port"] == 22 and net_ports[0]["state"] == "LISTEN"
+    assert net_ports[0]["pid"] == 123 and net_ports[0]["process"] == "sshd"
+    procs = diag.parse_processes(" 386 99 user 13.1 0.6 52548 chrome /opt/chrome --flag\n12 1 root 0.0 0.1 1000 sshd /usr/sbin/sshd -D\n")
+    assert procs[0]["pid"] == 386 and procs[0]["comm"] == "chrome" and procs[0]["cpu"] == 13.1
+    assert procs[1]["args"] == "/usr/sbin/sshd -D" and procs[1]["rss_kb"] == 1000
+    disks = diag.parse_disks("Filesystem Size Used Avail Use% Mounted on\n/dev/sda1 40G 12G 28G 30% /\ntmpfs 64M 0 64M 0% /dev\n")
+    assert disks[0]["mount"] == "/" and disks[0]["use_pct"] == 30
+    assert disks[1]["mount"] == "/dev"
+
+
+def test_diag_inspect_and_errors(monkeypatch):
+    out = "__PORTS__\ntcp LISTEN 0 1 127.0.0.1:22 0.0.0.0:* users:((\"sshd\",pid=7,fd=3))\n__PROCS__\n7 1 root 0.1 0.2 2048 sshd /usr/sbin/sshd\n__DISKS__\nFilesystem Size Used Avail Use% Mounted on\n/dev/vda1 20G 5G 15G 25% /\n"
+
+    async def fake(server, script, timeout=25.0):
+        return sshutil.RunResult(0, out, "", 8)
+
+    monkeypatch.setattr(diag.sshutil, "run_script", fake)
+    res = asyncio.run(diag.inspect({"transport": "local"}))
+    assert res["ports"][0]["port"] == 22 and res["processes"][0]["comm"] == "sshd"
+    assert res["disks"][0]["use_pct"] == 25
+
+    async def timeout(server, script, timeout=25.0):
+        return sshutil.RunResult(-1, "", "timeout", 15000, True)
+
+    monkeypatch.setattr(diag.sshutil, "run_script", timeout)
+    with pytest.raises(diag.DiagError) as err:
+        asyncio.run(diag.inspect({}))
+    assert err.value.status == 504
+
+    async def down(server, script, timeout=25.0):
+        return sshutil.RunResult(255, "", "ConnectionRefusedError: refused", 5)
+
+    monkeypatch.setattr(diag.sshutil, "run_script", down)
+    with pytest.raises(diag.DiagError) as err2:
+        asyncio.run(diag.inspect({}))
+    assert err2.value.status == 502 and "ConnectionRefusedError" in err2.value.detail
+
+
+def test_notify_describe_and_test_webhook():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    desc = notify.describe_hooks({"notifications": [{
+        "id": "ops", "url": "https://user:pass@hooks.example.com/hook?token=SECRET",
+        "events": ["server_down"], "headers": {"Authorization": "Bearer x"}, "enabled": True,
+    }]})
+    assert desc[0]["id"] == "ops" and desc[0]["has_headers"] is True and desc[0]["events"] == ["server_down"]
+    assert desc[0]["target"] == "https://hooks.example.com/hook?…"
+    assert "SECRET" not in json.dumps(desc) and "user:pass" not in json.dumps(desc)
+    got = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            got["body"] = json.loads(self.rfile.read(n))
+            got["auth"] = self.headers.get("Authorization")
+            if self.path == "/fail":
+                self.send_response(500)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    try:
+        base = f"http://127.0.0.1:{httpd.server_port}"
+        ok, detail = asyncio.run(notify.test_webhook({"id": "a", "url": base + "/ok", "headers": {"Authorization": "Bearer test"}}, "站点"))
+        assert ok is True and detail == "HTTP 200"
+        assert got["body"]["event"]["kind"] == "test" and got["auth"] == "Bearer test"
+        ok2, detail2 = asyncio.run(notify.test_webhook({"id": "b", "url": base + "/fail"}, "站点"))
+        assert ok2 is False and "500" in detail2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

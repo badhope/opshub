@@ -190,11 +190,25 @@
       bind(target, type, fn, opts) { target.addEventListener(type, fn, opts); this.listeners.push([target, type, fn, opts]); },
       startLoop(fn) {
         this.clock = new THREE.Clock();
+        let frames = 0, slow = 0, downgraded = false;
         const loop = () => {
           if (this.disposed) return;
           this.raf = requestAnimationFrame(loop);
           if (!this.visible || document.hidden) { this.clock.getDelta(); return; }
-          const dt = Math.min(this.clock.getDelta(), 0.05);
+          const raw = this.clock.getDelta();
+          const dt = Math.min(raw, 0.05);
+          // 连续慢帧（约 90 帧中过半超 45ms）自动降像素比，保交互流畅
+          if (!downgraded) {
+            frames++; if (raw > 0.045) slow++;
+            if (frames >= 90) {
+              if (slow > 45 && this.renderer.getPixelRatio() > 1.01) {
+                this.renderer.setPixelRatio(1);
+                if (this._w && this._h) this.renderer.setSize(this._w, this._h, false);
+                downgraded = true;
+              }
+              frames = 0; slow = 0;
+            }
+          }
           fn(dt, this.clock.elapsedTime);
         };
         this.raf = requestAnimationFrame(loop);

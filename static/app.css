@@ -602,6 +602,58 @@ svg { display: block; }
 .palette-foot { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-top: 1px solid var(--line); background: rgba(12, 29, 40, .02); font-size: 10px; color: var(--faint); }
 .palette-foot .mono { margin-left: auto; letter-spacing: .1em; }
 
+/* ============ 服务器巡检（只读） ============ */
+.diag-card { padding: 0; overflow: hidden; }
+.diag-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 16px 18px; }
+.diag-panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(158deg, #fff, #fbfcfc); box-shadow: var(--shadow-soft); }
+.diag-panel-wide { grid-column: 1 / -1; }
+.diag-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); background: rgba(12, 29, 40, .02); }
+.diag-head h4 { margin: 0; display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 650; }
+.diag-head h4 svg { color: var(--gold); }
+.diag-head .meta { font-family: var(--mono); font-size: 9.5px; color: var(--faint); white-space: nowrap; }
+.diag-scroll { max-height: 370px; overflow: auto; }
+.diag-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.diag-table th { position: sticky; top: 0; z-index: 1; padding: 8px 12px; text-align: left; background: #f7fafb; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 9px; letter-spacing: .08em; color: var(--faint); font-weight: 500; white-space: nowrap; }
+.diag-table td { padding: 8px 12px; vertical-align: middle; border-bottom: 1px solid rgba(12, 29, 40, .055); color: var(--ink-2); white-space: nowrap; }
+.diag-table-proc th, .diag-table-proc td { padding: 8px 9px; }
+.diag-table-proc .diag-proc { min-width: 120px; max-width: 260px; }
+.diag-table tbody tr:last-child td { border-bottom: 0; }
+.diag-table tbody tr:hover { background: rgba(15, 157, 130, .025); }
+.diag-addr { white-space: nowrap; font-size: 10.5px; }
+.diag-fs { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.proto { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border-radius: 5px; border: 1px solid var(--line); background: rgba(255, 255, 255, .7); color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .04em; }
+.proto.tcp { color: #08725f; border-color: rgba(15, 157, 130, .26); background: rgba(15, 157, 130, .08); }
+.proto.udp { color: #96610b; border-color: rgba(227, 161, 38, .3); background: rgba(227, 161, 38, .09); }
+.diag-proc { min-width: 120px; max-width: 280px; display: flex; flex-direction: column; gap: 2px; }
+.diag-proc b { font-size: 11.5px; font-weight: 650; color: var(--ink); }
+.diag-proc span { font-size: 10px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-use { display: flex; align-items: center; gap: 8px; min-width: 130px; }
+.diag-use .progress { flex: 1; height: 4px; min-width: 70px; }
+.diag-use span { width: 36px; text-align: right; font-size: 10.5px; color: var(--ink); }
+.diag-mobile-hint { display: none; }
+
+/* ============ 设置 · Webhook 通知 ============ */
+.hook-list { display: flex; flex-direction: column; gap: 10px; }
+.hook-row { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .65); }
+.hook-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.hook-id { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.hook-id b { font-size: 12.5px; font-weight: 650; }
+.hook-target { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hook-events { display: flex; flex-wrap: wrap; gap: 4px; }
+.hook-row .btn { flex: none; }
+@media (max-width: 980px) {
+  .diag-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .diag-mobile-hint { display: block; margin-top: 4px; color: var(--muted); }
+  .diag-grid { padding: 12px; gap: 10px; }
+  .diag-scroll { max-height: 330px; }
+  .diag-table { min-width: 560px; }
+  .diag-panel-wide .diag-table { min-width: 520px; }
+  .hook-row { flex-wrap: wrap; }
+  .hook-row .btn { margin-left: auto; }
+}
+
 @media (max-width: 1200px) {
   .content { padding: 18px 22px 28px; }
   .dash-top { grid-template-columns: minmax(0, 1fr) 300px; }
@@ -712,13 +764,25 @@ svg { display: block; }
   .ctr-summary { margin-left: 0; }
   .ctr-note { padding: 9px 14px; }
 }
+@media (max-width: 480px) {
+  .top-crumb { display: none !important; }
+  .topbar { gap: 6px; }
+  .top-right { gap: 6px; }
+  .top-status { padding: 0 9px; font-size: 10px; }
+}
 @media (max-width: 420px) {
   .login-brand em { display: none; }
   .stat-row { grid-template-columns: minmax(0, 1fr); }
   .hero-kpis { flex-wrap: wrap; gap: 12px 0; }
   .login-copy h1 { font-size: 33px; }
-  .login-stats { gap: 18px; }
-  .login-stats b { font-size: 21px; }
+  .login-stats { gap: 12px; }
+  .login-stats div { padding-left: 10px; }
+  .login-stats b { font-size: 19px; white-space: nowrap; }
+  .login-stats span { font-size: 8px; letter-spacing: .06em; }
+}
+@media (max-width: 340px) {
+  .login-stats div:nth-child(2) b { font-size: 16px; }
+  .login-stats span { letter-spacing: .03em; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }

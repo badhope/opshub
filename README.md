@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 与 Docker 容器、收告警、管加密凭据；总览与节点页带真实数据驱动的 3D 观测核心和高清动态背景。
 
-- 版本：**v1.11.0**
+- 版本：**v1.12.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts、three.js 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -20,7 +20,7 @@
 | 事件告警 | 服务器离线/恢复、服务异常/恢复、证书临期；状态翻转才记录，带冷却去重；可选 Webhook 推送 |
 | 操作审计 | 登录、退出、单元启停、快捷命令、打开终端、改密、二次验证、凭据增删改查、文件下载，统一留痕；支持搜索 |
 | 凭据库 | 服务器/云平台/站点/邮箱等账号密码，Fernet 加密存 SQLite；列表默认掩码，支持新增/编辑/删除（编辑时账号密码留空保持原值），查看/复制写审计 |
-| 设置 | 修改密码、TOTP 二次验证（pyotp + segno 二维码）、可选仓库链接 |
+| 设置 | 修改密码、TOTP 二次验证（pyotp + segno 二维码）、事件通知 Webhook 列表（脱敏地址 / 事件 / 启用状态）与一键测试发送、可选仓库链接 |
 | 命令面板 | `Ctrl / Cmd + K` 全局搜索页面、服务器、当前节点标签与刷新操作，支持键盘上下选择与回车打开 |
 | 手机 | 响应式 390px 移动端；WebGL 3D 自动降级为轻量 SVG 资源环与静态背景，保留全部管理功能；支持安装为 PWA；仓库附带 Android WebView 壳工程，可自行签名打 APK |
 
@@ -32,7 +32,9 @@
 - **监控与审计**：监控图新增 72 小时区间；操作审计支持按用户/操作/对象/详情/IP 实时搜索。
 - **Docker 容器**：服务器详情新增「容器」标签，读取 `docker ps -a` 与 `docker stats --no-stream`，支持启动 / 停止 / 重启（确认弹窗 + 写审计）和查看最近 200 行日志；容器标识严格正则校验，不执行任意 shell；被管机未安装 Docker、守护进程未运行或无权限时给出明确提示，不影响其他功能。
 - **3D 观测核心与高清贴图**：three.js r160 本地模块，总览是 6+ 节点刀片阵列、服务器详情是单节点资源环、登录页是观测信标；材质使用仓库内高清贴图（`static/textures/`：天空环境贴图、浅色陶瓷拉丝、香槟金拉丝、穿孔散热面板及对应法线贴图），经 PMREM 环境反射呈现金属与陶瓷质感。节点颜色、CPU 状态、悬停提示与点击跳转都读取真实接口数据；支持拖拽惯性、悬停弹簧抬升与浮尘弹簧回位等物理效果。
-- **全站动态背景**：高清天空层跟随指针缓慢视差平移，2D canvas 绘制观测轨道弧与物理浮尘（指针斥力、阻尼、漂移回卷）；后台标签暂停，`prefers-reduced-motion` 下保持静态帧。
+- **全站动态背景**：高清天空层跟随指针缓慢视差平移，2D canvas 绘制观测轨道弧与物理浮尘（指针斥力、阻尼、漂移回卷）；后台标签暂停，`prefers-reduced-motion` 下保持静态帧；3D 连续慢帧时自动降低像素比保交互流畅。
+- **服务器巡检（只读）**：服务器详情新增「巡检」标签，一次只读脚本采集并解析 `ss -tulpnH` 监听端口、`ps` Top 20 进程与 `df -hP` 磁盘分区，展示协议、状态、PID/进程、CPU/内存/RSS、使用率进度条；不执行任何写操作。
+- **通知测试**：设置页新增「事件通知 Webhook」卡片，展示 inventory 中已配置通道的脱敏地址、订阅事件、鉴权头标记与启用状态；「测试」按钮发送一条 `kind=test` 的示例通知并记录操作审计，发送失败在界面提示具体原因。
 
 ## 快速开始（本地）
 
@@ -165,7 +167,7 @@ servers:
 ## 项目结构
 
 ```
-backend/        FastAPI 应用（app.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / notify.py / vault.py / vault_import.py）
+backend/        FastAPI 应用（app.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / notify.py / vault.py / vault_import.py）
 static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、three.module.min.js + 许可证）
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
@@ -224,11 +226,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.11.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.12.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11100` / `versionName 1.11.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11200` / `versionName 1.12.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
@@ -253,6 +255,9 @@ ECJ_JAR=/path/to/ecj.jar \
 | GET | `/api/servers/{id}/containers` | Docker 容器列表 + 瞬时 CPU / 内存统计（无 Docker 时 `available:false` + 原因） |
 | POST | `/api/servers/{id}/containers/{cid}/action` | `{action: start\|stop\|restart}`，容器标识正则校验，写审计 |
 | GET | `/api/servers/{id}/containers/{cid}/logs?tail=200` | 容器最近 50–500 行日志（ANSI 清理、最多 96 KB），写审计 |
+| GET | `/api/servers/{id}/diagnostics` | 只读巡检：监听端口、Top 20 进程、磁盘分区快照 |
+| GET | `/api/notifications` | 事件 Webhook 通知列表（地址脱敏，不返回鉴权头内容） |
+| POST | `/api/notifications/{id}/test` | 向指定 Webhook 发送 `kind=test` 测试通知（需 CSRF，写审计） |
 | POST | `/api/servers/{id}/units/action` | `{unit, scope, action: restart\|start\|stop}`，白名单校验 |
 | POST | `/api/servers/{id}/run` | `{index}` 执行 inventory 里的快捷命令 |
 | GET | `/api/services` | 全部服务健康 + 24h 可用率 |
@@ -286,7 +291,7 @@ OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privac
 ## 测试与检查
 
 ```bash
-.venv/bin/python -m pytest -q      # 19 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory 校验与容错 / 凭据库 CRUD / 文件浏览 / 容器解析与命令 / Webhook / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
+.venv/bin/python -m pytest -q      # 22 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory 校验与容错 / 凭据库 CRUD / 文件浏览 / 容器解析与命令 / 巡检解析 / Webhook 列表与测试 / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
 node --check static/app.js && node --check static/opsfx.js && node --check static/ops3d.js   # 前端语法
 python3 scripts/check_privacy.py    # 公开仓隐私/密钥扫描
 ```
@@ -300,5 +305,6 @@ python3 scripts/check_privacy.py    # 公开仓隐私/密钥扫描
 - **更改域名/版本**：同步改 inventory 的 `site.public_url`、Nginx 模板域名、Android 构建时的 `OPSHUB_SITE_URL/HOST`；发版时同步更新 `backend/app.py` 的 `VERSION`、`static/index.html` 的 `?v=`、`static/sw.js` 的缓存名与 `AndroidManifest.xml` 的版本号。
 - **容器标签显示「未启用」**：确认被管机已安装 Docker 且 SSH 用户属于 `docker` 组（或具备权限）；容器操作只接受 `start / stop / restart`，不会执行任意命令。
 - **3D 核心未出现**：桌面端需浏览器支持 WebGL；移动端（<760px）或 `prefers-reduced-motion` 会自动使用轻量 SVG 资源环与静态背景，不影响数据与操作。
+- **测试 Webhook 失败**：检查入口机到目标 URL 的网络与 TLS、URL 路径以及 `headers` 鉴权配置；设置页显示的是脱敏地址（保留 host/path，隐藏 query 内容与 userinfo），不代表真实请求地址缺参数。
 
 MIT License.

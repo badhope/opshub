@@ -54,7 +54,8 @@ const S = {
   terminal: null, pollTimer: null, lastUpdated: 0, _polling: false,
   fileServerId: '', filePath: '/', fileSeq: 0, filePreviewSeq: 0,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '', auditQuery: '',
-  containers: null, containerServerId: '', containerSeq: 0,
+  containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
+  notifications: null,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   site: { name: 'OpsHub' },
 };
@@ -420,7 +421,7 @@ function parseRoute() {
   const seg = p.split('/').filter(Boolean);
   const name = seg[0] || 'dashboard';
   let tab = params.get('tab') || 'overview';
-  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'files', 'terminal', 'audit'].includes(tab)) tab = 'overview';
+  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'files', 'diagnostics', 'terminal', 'audit'].includes(tab)) tab = 'overview';
   return { name, id: seg[1] || '', tab, params, raw: p };
 }
 
@@ -434,6 +435,7 @@ function cleanupPage() {
   if (S.paletteOpen) closePalette();
   S.fileSeq += 1;
   S.containerSeq += 1;
+  S.diagSeq += 1;
   S.vaultSecrets = {};
 }
 
@@ -519,6 +521,9 @@ async function onRoute() {
       initVaultPage();
       updateNav(r);
     } else if (r.name === 'settings') {
+      try { const nt = await api('/api/notifications'); if (!alive()) return; S.notifications = nt.notifications || []; }
+      catch (e) { if (!alive()) return; S.notifications = S.notifications || []; }
+      if (!alive()) return;
       page.innerHTML = settingsPageHtml();
       initSettingsPage();
       updateNav(r);
@@ -829,6 +834,7 @@ async function renderServerPage(r, alive = () => true) {
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
   if (r.tab === 'containers') initContainersPage(d);
   if (r.tab === 'files') initFilesPage(d);
+  if (r.tab === 'diagnostics') initDiagnosticsPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 
@@ -843,10 +849,10 @@ function initServer3D(d) {
 
 function serverDetailHtml(d, tab, auditItems) {
   const online = d.online;
-  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['terminal', '终端'], ['audit', '操作记录']];
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['terminal', '终端'], ['audit', '操作记录']];
   const tabHtml = {
     overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d), containers: containersTabHtml(d),
-    files: filesTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
+    files: filesTabHtml(d), diagnostics: diagnosticsTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
   }[tab] || overviewTabHtml(d);
   return `
   <div class="crumb"><a href="#/servers">云服务器</a>${icon('chevron', 11)}<b>${esc(d.name)}</b></div>
@@ -1153,6 +1159,77 @@ async function loadContainers(d, silent) {
   if (seq !== S.containerSeq || !document.body.contains(listEl)) return;
   S.containers = data;
   renderContainers(data);
+}
+
+function diagnosticsTabHtml(d) {
+  return `<div class="card diag-card">
+    <div class="ctr-bar">
+      <div><div class="ctr-title">${icon('cpu', 16)} 服务器巡检</div><div class="ctr-sub">只读快照：监听端口、CPU 占用最高的进程与磁盘分区 · ${esc(d.name)}</div></div>
+      <div class="ctr-summary" id="diag-summary"><span class="chip">读取中…</span></div>
+      <button type="button" class="btn sm" data-action="diag-refresh">${icon('refresh', 13)} 刷新</button>
+    </div>
+    <div id="diag-body"><div class="loading-wrap"><div class="spinner"></div></div></div>
+    <div class="text-note ctr-note">数据来自 <span class="mono">ss -tulpnH</span> / <span class="mono">ps</span> / <span class="mono">df -hP</span> 的只读快照，不会修改服务器；过长进程命令行会截断显示。<span class="diag-mobile-hint">小屏可左右滑动表格查看完整列。</span></div>
+  </div>`;
+}
+
+function initDiagnosticsPage(d) {
+  loadDiagnostics(d, false);
+}
+
+function renderDiagnostics(data) {
+  const sum = $('#diag-summary'), body = $('#diag-body');
+  if (!body) return;
+  const ports = data.ports || [], procs = data.processes || [], disks = data.disks || [];
+  if (sum) sum.innerHTML = `<span class="chip">端口 ${ports.length}${data.ports_truncated ? '+' : ''}</span><span class="chip">进程 ${procs.length}</span><span class="chip">分区 ${disks.length}</span><span class="chip">${fmtClock(data.ts)}</span>`;
+  const portRows = ports.length ? ports.map(p => `<tr>
+      <td><span class="proto ${p.proto === 'tcp' ? 'tcp' : 'udp'}">${esc(String(p.proto || '').toUpperCase())}</span></td>
+      <td class="mono diag-addr">${esc(p.local)}</td>
+      <td>${p.state === 'LISTEN' ? '<span class="pill ok"><span class="dot ok"></span>LISTEN</span>' : `<span class="pill neutral">${esc(p.state || '—')}</span>`}</td>
+      <td class="mono">${p.pid == null ? '—' : p.pid}</td>
+      <td>${esc(p.process || '—')}</td>
+    </tr>`).join('') : `<tr><td colspan="5"><div class="mini-empty">没有读取到监听端口（可能需要更高权限，或服务器缺少 ss / netstat）</div></td></tr>`;
+  const procRows = procs.length ? procs.map(p => `<tr>
+      <td class="mono">${p.pid}</td><td>${esc(p.user)}</td><td class="mono"><b>${p.cpu}%</b></td><td class="mono">${p.mem}%</td><td class="mono">${fmtKB(p.rss_kb)}</td>
+      <td><div class="diag-proc"><b>${esc(p.comm)}</b><span class="mono" title="${esc(p.args || '')}">${esc(p.args || '')}</span></div></td>
+    </tr>`).join('') : `<tr><td colspan="6"><div class="mini-empty">没有读取到进程信息</div></td></tr>`;
+  const diskRows = disks.length ? disks.map(x => `<tr>
+      <td class="mono"><b>${esc(x.mount)}</b></td><td class="mono diag-fs">${esc(x.filesystem)}</td>
+      <td class="mono">${esc(x.size)}</td><td class="mono">${esc(x.used)}</td><td class="mono">${esc(x.avail)}</td>
+      <td><div class="diag-use"><div class="progress ${x.use_pct >= 88 ? 'bad' : x.use_pct >= 72 ? 'warn' : ''}"><i style="width:${Math.max(0, Math.min(100, x.use_pct || 0))}%"></i></div><span class="mono">${x.use_pct == null ? '—' : x.use_pct + '%'}</span></div></td>
+    </tr>`).join('') : `<tr><td colspan="6"><div class="mini-empty">没有读取到磁盘分区</div></td></tr>`;
+  body.innerHTML = `<div class="diag-grid">
+    <section class="diag-panel">
+      <div class="diag-head"><h4>${icon('lock', 13)} 监听端口</h4><span class="meta">${ports.length} 条${data.ports_truncated ? '（仅显示前 80 条）' : ''}</span></div>
+      <div class="diag-scroll"><table class="diag-table"><thead><tr><th>协议</th><th>本地地址</th><th>状态</th><th>PID</th><th>进程</th></tr></thead><tbody>${portRows}</tbody></table></div>
+    </section>
+    <section class="diag-panel">
+      <div class="diag-head"><h4>${icon('cpu', 13)} Top 进程</h4><span class="meta">按 CPU 倒序 · ${procs.length} 个</span></div>
+      <div class="diag-scroll"><table class="diag-table diag-table-proc"><thead><tr><th>PID</th><th>用户</th><th>CPU</th><th>内存</th><th>RSS</th><th>命令</th></tr></thead><tbody>${procRows}</tbody></table></div>
+    </section>
+    <section class="diag-panel diag-panel-wide">
+      <div class="diag-head"><h4>${icon('disk', 13)} 磁盘分区</h4><span class="meta">${disks.length} 个挂载点</span></div>
+      <div class="diag-scroll"><table class="diag-table"><thead><tr><th>挂载点</th><th>文件系统</th><th>容量</th><th>已用</th><th>可用</th><th>使用率</th></tr></thead><tbody>${diskRows}</tbody></table></div>
+    </section>
+  </div>`;
+}
+
+async function loadDiagnostics(d, silent) {
+  const seq = ++S.diagSeq;
+  const body = $('#diag-body');
+  if (!body) return;
+  if (!silent) body.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  let data;
+  try { data = await api(`/api/servers/${encodeURIComponent(d.id)}/diagnostics`); }
+  catch (e) {
+    if (seq === S.diagSeq && document.body.contains(body)) {
+      const sum = $('#diag-summary'); if (sum) sum.innerHTML = `<span class="pill bad"><span class="dot bad"></span>读取失败</span>`;
+      body.innerHTML = `<div class="empty"><b>读取巡检数据失败</b>${esc(e.message)}</div>`;
+    }
+    return;
+  }
+  if (seq !== S.diagSeq || !document.body.contains(body)) return;
+  renderDiagnostics(data);
 }
 
 function terminalTabHtml(d) {
@@ -1639,6 +1716,16 @@ function settingsPageHtml() {
         </div>
       </div>
       <div class="card set-card">
+        <h3>${icon('bell', 17)} 事件通知 Webhook</h3>
+        <p class="set-sub">服务器离线、服务异常或证书临期时推送；测试会发送一条 <span class="mono">kind=test</span> 的示例通知。</p>
+        <div class="hook-list">${(S.notifications || []).length ? (S.notifications || []).map(h => `<div class="hook-row">
+          <div class="hook-main"><div class="hook-id"><span class="dot ${h.enabled ? 'ok' : ''}"></span><b>${esc(h.id)}</b><span class="pill ${h.enabled ? 'ok' : 'neutral'}">${h.enabled ? '启用' : '停用'}</span></div>
+            <div class="hook-target mono" title="${esc(h.target)}">${esc(h.target)}</div>
+            <div class="hook-events">${(h.events && h.events.length ? h.events : ['全部事件']).map(e => `<span class="chip">${esc(e)}</span>`).join('')}${h.has_headers ? '<span class="chip">已配置鉴权头</span>' : ''}</div></div>
+          <button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>
+        </div>`).join('') : '<div class="mini-empty">尚未在 inventory.yml 的 notifications 中配置 Webhook；配置后可在这里查看并发送测试。</div>'}</div>
+      </div>
+      <div class="card set-card">
         <h3>${icon('lock', 17)} 安全与存储</h3>
         <div class="kv-list">
           <div class="kv"><span>密码哈希</span><b>Argon2id</b></div>
@@ -1702,10 +1789,10 @@ function paletteItems(q) {
     items.push({ label: s.name, sub: `${s.host} · ${s.online ? '在线 · CPU ' + pct(s.cpu) + ' · 内存 ' + pct(s.mem_pct) : '离线'}`, href: serverHref(s.id), icon: 'server', tag: s.online ? 'ONLINE' : 'OFFLINE' });
   });
   if (S.detail) {
-    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['terminal', '终端'], ['audit', '操作记录']];
+    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['terminal', '终端'], ['audit', '操作记录']];
     tabs.forEach(t => items.push({
       label: `${S.detail.name} · ${t[1]}`, sub: `当前节点 · 打开${t[1]}`, href: serverHref(S.detail.id, t[0]),
-      icon: t[0] === 'terminal' ? 'terminal' : t[0] === 'containers' ? 'container' : t[0] === 'files' ? 'folder' : 'server', tag: 'NODE',
+      icon: t[0] === 'terminal' ? 'terminal' : t[0] === 'containers' ? 'container' : t[0] === 'files' ? 'folder' : t[0] === 'diagnostics' ? 'cpu' : 'server', tag: 'NODE',
     }));
   }
   items.push({ label: '刷新全部数据', sub: '重新读取服务器总览', action: 'refresh', icon: 'refresh', tag: 'ACTION' });
@@ -1881,6 +1968,17 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'file-refresh') { if (S.detail) loadFiles(S.detail, S.filePath); return; }
+  if (act === 'diag-refresh') { if (S.detail) loadDiagnostics(S.detail, false); return; }
+  if (act === 'notify-test') {
+    const id = t.dataset.id || '';
+    t.disabled = true;
+    try {
+      const res = await api(`/api/notifications/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} });
+      toast(`测试通知已发送（${res.detail || '成功'}）`, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
   if (act === 'ctr-refresh') { if (S.detail) loadContainers(S.detail, false); return; }
   if (act === 'ctr-action') {
     if (!S.detail) return;
@@ -2051,6 +2149,7 @@ async function rerenderDetail() {
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
   if (r.tab === 'containers') initContainersPage(d);
   if (r.tab === 'files') initFilesPage(d);
+  if (r.tab === 'diagnostics') initDiagnosticsPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 
@@ -2061,6 +2160,7 @@ function cleanupPageKeepDom() {
   }
   disposeMonitorChart();
   S.containerSeq += 1;
+  S.diagSeq += 1;
 }
 
 if ('serviceWorker' in navigator) {
