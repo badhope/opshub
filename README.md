@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 服务、收告警、管加密凭据。
 
-- 版本：**v1.9.0**
+- 版本：**v1.10.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -15,13 +15,20 @@
 |---|---|
 | 总览 | 服务器在线数 / 服务健康数 / 24h 事件 / 最早证书到期；服务器星座图、资源仪表卡、服务健康与最近事件 |
 | 云服务器 | 列表（搜索 / 状态筛选）、CPU / 内存 / 磁盘 / 负载 / 运行时长 / 采集延迟 |
-| 服务器详情 | 概览、监控曲线（1h / 6h / 24h，ECharts 本地渲染）、systemd 服务启停、Web 终端、操作记录 |
+| 服务器详情 | 概览、监控曲线（1h / 6h / 24h / 72h，ECharts 本地渲染）、systemd 服务启停、只读文件浏览/预览/下载、Web 终端、操作记录 |
 | 服务状态 | 所有声明了 `health_url` 的应用服务健康检查、24h 可用率与响应延迟 |
-| 事件告警 | 服务器离线/恢复、服务异常/恢复、证书临期；状态翻转才记录，带冷却去重 |
-| 操作审计 | 登录、退出、单元启停、快捷命令、打开终端、改密、二次验证、查看凭据，统一留痕 |
-| 凭据库 | 服务器/云平台/站点/邮箱等账号密码，Fernet 加密存 SQLite；列表默认掩码，查看/复制写审计 |
+| 事件告警 | 服务器离线/恢复、服务异常/恢复、证书临期；状态翻转才记录，带冷却去重；可选 Webhook 推送 |
+| 操作审计 | 登录、退出、单元启停、快捷命令、打开终端、改密、二次验证、凭据增删改查、文件下载，统一留痕；支持搜索 |
+| 凭据库 | 服务器/云平台/站点/邮箱等账号密码，Fernet 加密存 SQLite；列表默认掩码，支持新增/编辑/删除（编辑时账号密码留空保持原值），查看/复制写审计 |
 | 设置 | 修改密码、TOTP 二次验证（pyotp + segno 二维码）、可选仓库链接 |
 | 手机 | 响应式 390px 移动端；支持安装为 PWA；仓库附带 Android WebView 壳工程，可自行签名打 APK |
+
+## 模块能力与补充说明
+
+- **凭据库**：除列表/查看/复制外，网页端可直接新增、编辑、删除凭据；编辑时账号和密码留空会保留原有密文，不会覆盖成空；所有变更写操作审计。
+- **服务器文件（只读）**：服务器详情新增「文件」标签，可沿路径浏览目录、预览 UTF-8 文本（≤ 192 KB）、下载文件（≤ 5 MB，记审计）；本机服务器直接读取，远端服务器走 SSH SFTP；文件修改仍走 Web 终端，避免网页误操作写坏配置。
+- **事件 Webhook**：在 `inventory.yml` 的 `notifications` 里配置 Webhook 地址与订阅事件；事件触发时异步 POST JSON（`{source, site, event}`），支持自定义请求头鉴权，失败只记日志不影响采集；敏感 URL/Token 只放私有 `inventory.yml`。
+- **监控与审计**：监控图新增 72 小时区间；操作审计支持按用户/操作/对象/详情/IP 实时搜索。
 
 ## 快速开始（本地）
 
@@ -107,6 +114,13 @@ site:
 
 certificates: [app.example.com, status.example.com]   # 检查 443 证书到期时间的域名
 
+notifications:                                   # 可选：事件 Webhook 通知
+  - id: ops-webhook
+    url: https://hooks.example.com/opshub        # 仅支持 http(s)；敏感 token 只放私有 inventory.yml
+    events: [server_down, server_up, service_down, service_up, cert_expiring]  # 留空 = 订阅全部
+    headers: { Authorization: "Bearer <token>" } # 可选：自定义请求头
+    enabled: true
+
 servers:
   - id: app-1                        # 唯一标识，出现在 URL 中
     name: 应用服务器 01               # 展示名
@@ -147,7 +161,7 @@ servers:
 ## 项目结构
 
 ```
-backend/        FastAPI 应用（app.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / vault.py / vault_import.py）
+backend/        FastAPI 应用（app.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / notify.py / vault.py / vault_import.py）
 static/         index.html / app.css / app.js / sw.js / manifest.webmanifest / vendor（xterm.js、xterm-addon-fit、echarts.min.js + 许可证）
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
@@ -205,11 +219,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.9.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.10.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 10900` / `versionName 1.9.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11000` / `versionName 1.10.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
@@ -228,6 +242,9 @@ ECJ_JAR=/path/to/ecj.jar \
 | GET | `/api/servers`、`/api/servers/{id}` | 服务器列表 / 详情（含单元状态、事件） |
 | GET | `/api/servers/{id}/metrics?hours=1` | 监控曲线（1–72 小时，自动分桶） |
 | POST | `/api/servers/{id}/refresh` | 立即重新采集 |
+| GET | `/api/servers/{id}/files?path=/` | 只读浏览服务器目录（本地直读 / 远端 SFTP，最多 500 项） |
+| GET | `/api/servers/{id}/files/preview?path=` | 文本文件预览（≤ 192 KB，二进制标记） |
+| GET | `/api/servers/{id}/files/download?path=` | 下载文件（≤ 5 MB，写审计） |
 | POST | `/api/servers/{id}/units/action` | `{unit, scope, action: restart\|start\|stop}`，白名单校验 |
 | POST | `/api/servers/{id}/run` | `{index}` 执行 inventory 里的快捷命令 |
 | GET | `/api/services` | 全部服务健康 + 24h 可用率 |
@@ -235,6 +252,9 @@ ECJ_JAR=/path/to/ecj.jar \
 | GET | `/api/audit?server_id=` | 操作审计 |
 | WS | `/api/servers/{id}/terminal` | Web 终端（JSON：input / resize / data / exit） |
 | GET | `/api/vault` | 凭据库列表（只返回标题、分类、备注等元信息） |
+| POST | `/api/vault` | 新增凭据（需 CSRF，加密存库，记审计） |
+| PUT | `/api/vault/{id}` | 编辑凭据（账号/密码留空保持原值，需 CSRF，记审计） |
+| DELETE | `/api/vault/{id}` | 删除凭据（需 CSRF，记审计） |
 | POST | `/api/vault/{id}/reveal` | 解密查看单条凭据的账号 / 密码（需 CSRF，记审计） |
 | POST | `/api/settings/password` | 修改密码（改后全部会话失效） |
 | POST | `/api/settings/2fa/init\|enable\|disable` | TOTP 二次验证 |
@@ -258,7 +278,7 @@ OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privac
 ## 测试与检查
 
 ```bash
-.venv/bin/python -m pytest -q      # 14 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory 校验与容错 / 凭据库 / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
+.venv/bin/python -m pytest -q      # 17 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory 校验与容错 / 凭据库 CRUD / 文件浏览 / Webhook / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
 node --check static/app.js          # 前端语法
 python3 scripts/check_privacy.py    # 公开仓隐私/密钥扫描
 ```

@@ -41,7 +41,7 @@ def _key_path(server: dict) -> str:
     return server.get("key") or os.path.expanduser("~/.ssh/id_ed25519")
 
 
-async def _connect(server: dict) -> asyncssh.SSHClientConnection:
+async def connect(server: dict) -> asyncssh.SSHClientConnection:
     """按 inventory 里的 host / ssh_host、port / ssh_port、user、key 建立 SSH 连接。"""
     return await asyncssh.connect(
         host=server.get("ssh_host") or server["host"],
@@ -97,7 +97,7 @@ async def run_script(server: dict, script: str, timeout: float = 25.0) -> RunRes
 
     conn = None
     try:
-        conn = await asyncio.wait_for(_connect(server), timeout=min(10.0, timeout))
+        conn = await asyncio.wait_for(connect(server), timeout=min(10.0, timeout))
         res = await asyncio.wait_for(conn.run("bash -s", input=script, check=False), timeout=timeout)
         ms = int((time.monotonic() - t0) * 1000)
         rc = res.exit_status if res.exit_status is not None else -1
@@ -231,7 +231,7 @@ async def open_terminal(server: dict, cols: int = 80, rows: int = 24) -> Termina
     """建立一个交互式终端会话。"""
     if server.get("transport") == "local":
         return LocalTerminal(cols=cols, rows=rows)
-    conn = await asyncio.wait_for(_connect(server), timeout=12)
+    conn = await asyncio.wait_for(connect(server), timeout=12)
     try:
         proc = await conn.create_process(term_type="xterm-256color", term_size=(cols, rows), encoding=None)
     except Exception:

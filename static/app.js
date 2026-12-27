@@ -32,6 +32,8 @@ const ICON_PATHS = {
   zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
 };
 
 function icon(name, size = 18, extra = '') {
@@ -48,7 +50,8 @@ const S = {
   me: null, overview: null, route: null, detail: null, audit: null, services: null, events: null,
   srvFilter: 'all', srvQuery: '', metricHours: 1, eventFilter: '', twofaPending: null,
   terminal: null, pollTimer: null, lastUpdated: 0, _polling: false,
-  vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '',
+  fileServerId: '', filePath: '/', fileSeq: 0, filePreviewSeq: 0,
+  vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '', auditQuery: '',
   site: { name: 'OpsHub' },
 };
 function siteName() { return (S.site && S.site.name) || 'OpsHub'; }
@@ -105,6 +108,12 @@ function fmtKB(kb) {
   return kb + ' KB';
 }
 function pct(v) { return v == null ? '—' : (Math.round(v * 10) / 10) + '%'; }
+function fmtBytes(n) {
+  if (n == null) return '—';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1).replace(/\.0$/, '') + ' KB';
+  return (n / 1024 / 1024).toFixed(1).replace(/\.0$/, '') + ' MB';
+}
 function barCls(v) { return v == null ? '' : v >= 88 ? 'bad' : v >= 72 ? 'warn' : ''; }
 function bar(v) { const w = Math.max(0, Math.min(100, v || 0)); return `<div class="progress ${barCls(v)}"><i style="width:${w}%"></i></div>`; }
 function truncate(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
@@ -198,7 +207,7 @@ function toast(msg, type = '') {
   setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 320); }, 3200);
 }
 
-function closeModal() { $('#modal-root').innerHTML = ''; if (S._modalResolve) { S._modalResolve(false); S._modalResolve = null; } }
+function closeModal() { S.filePreviewSeq += 1; $('#modal-root').innerHTML = ''; if (S._modalResolve) { S._modalResolve(false); S._modalResolve = null; } }
 
 function openModal({ title = '', html = '', foot = '', wide = false }) {
   $('#modal-root').innerHTML = `<div class="modal-mask" data-modal-mask>
@@ -408,7 +417,7 @@ function parseRoute() {
   const seg = p.split('/').filter(Boolean);
   const name = seg[0] || 'dashboard';
   let tab = params.get('tab') || 'overview';
-  if (name === 'server' && !['overview', 'monitor', 'services', 'terminal', 'audit'].includes(tab)) tab = 'overview';
+  if (name === 'server' && !['overview', 'monitor', 'services', 'files', 'terminal', 'audit'].includes(tab)) tab = 'overview';
   return { name, id: seg[1] || '', tab, params, raw: p };
 }
 
@@ -418,6 +427,7 @@ function cleanupPage() {
     S.terminal = null;
   }
   disposeMonitorChart();
+  S.fileSeq += 1;
   S.vaultSecrets = {};
 }
 
@@ -491,6 +501,7 @@ async function onRoute() {
       if (!alive()) return;
       S.audit = au;
       page.innerHTML = auditPageHtml();
+      initAuditPage();
       updateNav(r);
     } else if (r.name === 'vault') {
       page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
@@ -760,15 +771,16 @@ async function renderServerPage(r, alive = () => true) {
   page.innerHTML = serverDetailHtml(d, r.tab, auditItems);
   updateNav(r);
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
+  if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 
 function serverDetailHtml(d, tab, auditItems) {
   const online = d.online;
-  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['terminal', '终端'], ['audit', '操作记录']];
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['files', '文件'], ['terminal', '终端'], ['audit', '操作记录']];
   const tabHtml = {
     overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d),
-    terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
+    files: filesTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
   }[tab] || overviewTabHtml(d);
   return `
   <div class="crumb"><a href="#/servers">云服务器</a>${icon('chevron', 11)}<b>${esc(d.name)}</b></div>
@@ -838,7 +850,7 @@ function overviewTabHtml(d) {
 }
 
 function monitorTabHtml(d) {
-  const ranges = [['1', '1 小时'], ['6', '6 小时'], ['24', '24 小时']];
+  const ranges = [['1', '1 小时'], ['6', '6 小时'], ['24', '24 小时'], ['72', '72 小时']];
   return `<div class="card chart-card">
     <div class="chart-head">
       <div><div style="font-size:14px;font-weight:650">资源使用率</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">每 20 秒采集一次，按时间桶取平均</div></div>
@@ -981,6 +993,94 @@ function terminalTabHtml(d) {
   <div style="margin-top:10px;font-size:12px;color:var(--faint);line-height:1.6">提示：终端由浏览器直连本机 WebSocket，经 ${esc(siteName())} 转发到 SSH。移动端建议横屏使用；点按终端可唤起键盘。</div>`;
 }
 
+function fileCrumbsHtml(path) {
+  const parts = String(path || '/').split('/').filter(Boolean);
+  let acc = '';
+  const out = ['<button type="button" class="file-crumb" data-action="file-open" data-dir="1" data-path="/">/</button>'];
+  parts.forEach(p => {
+    acc += '/' + p;
+    out.push(`<span class="file-sep">/</span><button type="button" class="file-crumb" data-action="file-open" data-dir="1" data-path="${esc(acc)}">${esc(p)}</button>`);
+  });
+  return out.join('');
+}
+
+function filesTabHtml(d) {
+  return `<div class="card file-card">
+    <div class="file-bar">
+      <button type="button" class="btn sm" id="file-up" data-action="file-up">↑ 上级</button>
+      <div class="file-crumbs" id="file-crumbs"><button type="button" class="file-crumb" data-action="file-open" data-dir="1" data-path="/">/</button></div>
+      <form id="file-goto-form" class="file-goto">
+        <input id="file-goto" type="text" placeholder="/etc/nginx" autocomplete="off" aria-label="跳转到路径">
+        <button class="btn sm" type="submit">前往</button>
+      </form>
+      <button type="button" class="btn sm" data-action="file-refresh">${icon('refresh', 13)} 刷新</button>
+    </div>
+    <div id="file-list"><div class="loading-wrap"><div class="spinner"></div></div></div>
+    <div class="text-note file-note">只读文件浏览：点击目录进入，点击文件预览文本（≤ 192 KB）或下载（≤ 5 MB）；修改文件请使用 Web 终端。</div>
+  </div>`;
+}
+
+function initFilesPage(d) {
+  if (S.fileServerId !== d.id) { S.fileServerId = d.id; S.filePath = '/'; }
+  const form = $('#file-goto-form');
+  if (form) form.addEventListener('submit', ev => {
+    ev.preventDefault();
+    const raw = ($('#file-goto').value || '').trim();
+    if (!raw) return;
+    const p = raw.startsWith('/') ? raw : (S.filePath.replace(/\/$/, '') + '/' + raw);
+    loadFiles(d, p);
+  });
+  loadFiles(d, S.filePath);
+}
+
+async function loadFiles(d, path) {
+  const seq = ++S.fileSeq;
+  const listEl = $('#file-list');
+  if (!listEl) return;
+  listEl.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  let data;
+  try { data = await api(`/api/servers/${encodeURIComponent(d.id)}/files?path=${encodeURIComponent(path)}`); }
+  catch (e) {
+    if (seq === S.fileSeq && document.body.contains(listEl)) {
+      listEl.innerHTML = `<div class="empty"><b>无法打开目录</b>${esc(e.message)}</div>`;
+    }
+    return;
+  }
+  if (seq !== S.fileSeq || !document.body.contains(listEl)) return;
+  S.filePath = data.path;
+  const crumbs = $('#file-crumbs'); if (crumbs) crumbs.innerHTML = fileCrumbsHtml(data.path);
+  const up = $('#file-up'); if (up) up.disabled = data.path === '/';
+  const input = $('#file-goto'); if (input) input.value = data.path;
+  if (!data.entries.length) { listEl.innerHTML = `<div class="empty">空目录</div>`; return; }
+  const rows = data.entries.map(e => `<div class="file-row">
+    <button type="button" class="file-name ${e.is_dir ? 'dir' : ''}" data-action="file-open" data-dir="${e.is_dir ? '1' : '0'}" data-path="${esc(e.path)}">${icon(e.is_dir ? 'folder' : 'file', 15)}<span>${esc(e.name)}</span>${e.is_link ? '<span class="chip">链接</span>' : ''}</button>
+    <span class="file-size">${e.is_dir ? '—' : fmtBytes(e.size)}</span>
+    <span class="file-time">${fmtTime(e.mtime)}</span>
+    <span class="file-mode mono">${esc(e.mode || '')}</span>
+  </div>`).join('');
+  listEl.innerHTML = `<div class="file-head"><span>名称</span><span>大小</span><span>修改时间</span><span>权限</span></div>${rows}${data.truncated ? '<div class="text-note" style="padding:10px 14px">目录条目超过 500 个，仅显示前 500 项。</div>' : ''}`;
+}
+
+async function openFilePreview(d, path) {
+  const seq = ++S.filePreviewSeq;
+  openModal({ title: '文件预览', wide: true, html: `<div class="loading-wrap"><div class="spinner"></div></div>` });
+  try {
+    const res = await api(`/api/servers/${encodeURIComponent(d.id)}/files/preview?path=${encodeURIComponent(path)}`);
+    if (seq !== S.filePreviewSeq) return;
+    const dl = `/api/servers/${encodeURIComponent(d.id)}/files/download?path=${encodeURIComponent(path)}`;
+    const body = res.binary
+      ? `<div class="empty"><b>二进制文件</b>无法在网页中预览，请下载后查看</div>`
+      : `<pre class="output-block file-preview">${esc(res.content || '（空文件）')}</pre>`;
+    openModal({ title: res.name, wide: true,
+      html: `<div class="file-preview-meta"><span class="chip mono">${esc(res.path)}</span><span class="chip">${fmtBytes(res.size)}</span>${res.truncated ? '<span class="chip">仅预览前 192 KB</span>' : ''}${res.binary ? '<span class="chip">二进制</span>' : ''}</div>${body}`,
+      foot: `<button class="btn" data-action="close-modal">关闭</button><a class="btn primary" href="${dl}" download>${icon('arrow', 14)} 下载文件</a>`,
+    });
+  } catch (e) {
+    if (seq !== S.filePreviewSeq) return;
+    openModal({ title: '文件预览', html: `<div class="empty"><b>无法预览</b>${esc(e.message)}</div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
+  }
+}
+
 function auditTabHtml(d, items) {
   if (!items) return `<div class="loading-wrap"><div class="spinner"></div></div>`;
   if (!items.length) return `<div class="card"><div class="empty"><b>还没有操作记录</b>登录、重启、命令、终端会话都会记在这里</div></div>`;
@@ -1117,16 +1217,47 @@ function eventsPageHtml() {
 // ==========================================================================
 // 操作审计
 // ==========================================================================
-function auditPageHtml() {
-  const items = (S.audit && S.audit.items) || [];
-  return `<div class="page-head">
-      <div><div class="eyebrow">AUDIT · 留痕</div><h1>操作审计</h1><p class="sub">登录、重启服务、执行命令、打开终端，每一次动手都留痕。</p></div>
-      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
-    </div>
-    ${items.length ? `<div class="table-wrap"><table class="data-table">
+function auditFiltered() {
+  const all = (S.audit && S.audit.items) || [];
+  const q = S.auditQuery.trim().toLowerCase();
+  if (!q) return all;
+  return all.filter(a => [a.username, a.action, a.target, a.detail, a.ip].join(' ').toLowerCase().includes(q));
+}
+
+function auditListHtml(items, total, hasQuery) {
+  if (!total) return `<div class="card"><div class="empty"><b>还没有操作记录</b>登录、重启、命令、终端会话都会记在这里</div></div>`;
+  if (!items.length) return `<div class="card"><div class="empty"><b>没有匹配的操作记录</b>${hasQuery ? '换个关键词试试' : ''}</div></div>`;
+  return `<div class="table-wrap"><table class="data-table">
       <thead><tr><th>时间</th><th>用户</th><th>操作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
       <tbody>${items.map(a => `<tr><td class="nowrap" style="color:var(--muted);font-size:12px">${fmtTime(a.ts)}</td><td>${esc(a.username || '—')}</td><td><span class="pill neutral">${esc(a.action)}</span></td><td style="font-size:12.5px">${esc(truncate(a.target || '', 44))}</td><td class="audit-detail">${esc(truncate(a.detail || '—', 130))}</td><td class="mono" style="color:var(--muted)">${esc(a.ip || '—')}</td></tr>`).join('')}</tbody>
-    </table></div>` : `<div class="card"><div class="empty"><b>还没有操作记录</b></div></div>`}`;
+    </table></div>`;
+}
+
+function auditPageHtml() {
+  const all = (S.audit && S.audit.items) || [];
+  const items = auditFiltered();
+  const hasQuery = !!S.auditQuery.trim();
+  return `<div class="page-head">
+      <div><div class="eyebrow">AUDIT · 留痕</div><h1>操作审计</h1><p class="sub">登录、重启服务、执行命令、打开终端，每一次动手都留痕 · 最近 ${all.length} 条。</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="toolbar">
+      <div class="search-box">${icon('search', 15)}<input id="audit-search" type="search" placeholder="搜索用户、操作、对象、详情、IP…" value="${esc(S.auditQuery)}" autocomplete="off"></div>
+      <div class="toolbar-right" id="audit-count">显示 ${items.length} / ${all.length} 条</div>
+    </div>
+    <div id="audit-list">${auditListHtml(items, all.length, hasQuery)}</div>`;
+}
+
+function initAuditPage() {
+  const input = $('#audit-search');
+  if (!input) return;
+  input.addEventListener('input', () => {
+    S.auditQuery = input.value;
+    const all = (S.audit && S.audit.items) || [];
+    const items = auditFiltered();
+    const list = $('#audit-list'); if (list) list.innerHTML = auditListHtml(items, all.length, !!S.auditQuery.trim());
+    const count = $('#audit-count'); if (count) count.textContent = `显示 ${items.length} / ${all.length} 条`;
+  });
 }
 
 // ==========================================================================
@@ -1166,7 +1297,13 @@ function vaultCardHtml(it) {
     : `<div class="cred-field"><span class="cf-k">密码</span><span class="cf-v" data-has="0">未记录（密钥登录）</span></div>`;
   const url = safeHttpUrl(it.url);
   return `<div class="cred-card" data-id="${it.id}">
-    <div class="cred-head"><div class="cred-title">${esc(it.title)}</div><button class="btn sm" data-action="vault-reveal" data-id="${it.id}">${btnText}</button></div>
+    <div class="cred-head"><div class="cred-title">${esc(it.title)}</div>
+      <div class="cred-actions">
+        <button class="btn sm" data-action="vault-edit" data-id="${it.id}">编辑</button>
+        <button class="btn sm" data-action="vault-reveal" data-id="${it.id}">${btnText}</button>
+        <button class="btn sm danger" data-action="vault-delete" data-id="${it.id}">删除</button>
+      </div>
+    </div>
     ${it.note ? `<div class="cred-note">${esc(it.note)}</div>` : ''}
     <div class="cred-fields">${u}${p}</div>
     ${url ? `<a class="cred-url" href="${esc(url)}" target="_blank" rel="noopener">${icon('external', 12)} ${esc(url)}</a>` : ''}
@@ -1188,7 +1325,7 @@ function vaultPageHtml() {
   const list = vaultFiltered();
   return `<div class="page-head">
       <div><div class="eyebrow">VAULT · 加密凭据</div><h1>凭据库</h1><p class="sub">服务器登录、云平台、站点后台的账号密码 · 共 ${items.length} 条 / ${cats.length} 个分类 · 默认隐藏，查看与复制都会记入操作审计</p></div>
-      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+      <div class="head-actions"><button class="btn primary" data-action="vault-new">＋ 新增凭据</button><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
     </div>
     <div class="toolbar">
       <div class="search-box">${icon('search', 15)}<input id="vault-search" type="search" placeholder="搜索标题、备注、分类…" value="${esc(S.vaultQuery)}" autocomplete="off"></div>
@@ -1213,6 +1350,52 @@ function refreshVaultList() {
   const n = vaultFiltered().length;
   const tr = document.querySelector('.toolbar-right');
   if (tr) tr.textContent = '显示 ' + n + ' 条';
+}
+
+async function reloadVault() {
+  try {
+    S.vault = await api('/api/vault');
+    S.vaultSecrets = {};
+    if (S.route && S.route.name === 'vault') {
+      const page = $('#page'); if (page) page.innerHTML = vaultPageHtml();
+      initVaultPage();
+    }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function openVaultForm(item) {
+  const isEdit = !!item;
+  const cats = ((S.vault && S.vault.categories) || []).map(c => `<option value="${esc(c)}"></option>`).join('');
+  openModal({
+    title: isEdit ? '编辑凭据' : '新增凭据',
+    html: `<form id="vault-form" class="set-form" autocomplete="off">
+      <div class="field"><label for="vf-title">名称</label><input id="vf-title" maxlength="120" required value="${esc(isEdit ? item.title : '')}"></div>
+      <div class="field"><label for="vf-category">分类</label><input id="vf-category" list="vf-cats" maxlength="60" placeholder="默认：其他" value="${esc(isEdit ? item.category : '')}"><datalist id="vf-cats">${cats}</datalist></div>
+      <div class="field"><label for="vf-username">账号</label><input id="vf-username" maxlength="300" placeholder="${isEdit && item.has_username ? '留空则保持原账号不变' : '可选'}"></div>
+      <div class="field"><label for="vf-password">密码</label><input id="vf-password" type="password" maxlength="1000" autocomplete="new-password" placeholder="${isEdit && item.has_password ? '留空则保持原密码不变' : '可选'}"></div>
+      <div class="field"><label for="vf-url">链接</label><input id="vf-url" type="url" maxlength="500" placeholder="https://..." value="${esc(isEdit ? item.url : '')}"></div>
+      <div class="field"><label for="vf-note">备注</label><input id="vf-note" maxlength="300" value="${esc(isEdit ? item.note : '')}"></div>
+    </form>`,
+    foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit" form="vault-form">${isEdit ? '保存修改' : '新增凭据'}</button>`,
+  });
+  $('#vf-title').focus();
+  $('#vault-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const payload = {
+      title: $('#vf-title').value.trim(), category: $('#vf-category').value.trim(),
+      username: $('#vf-username').value, password: $('#vf-password').value,
+      url: $('#vf-url').value.trim(), note: $('#vf-note').value.trim(),
+    };
+    try {
+      if (isEdit) await api(`/api/vault/${item.id}`, { method: 'PUT', body: payload });
+      else await api('/api/vault', { method: 'POST', body: payload });
+      closeModal();
+      toast(isEdit ? '凭据已更新' : '凭据已新增', 'ok');
+      if (isEdit) delete S.vaultSecrets[item.id];
+      else { S.vaultFilter = 'all'; S.vaultQuery = ''; }
+      await reloadVault();
+    } catch (e) { toast(e.message, 'err'); }
+  });
 }
 
 // ==========================================================================
@@ -1428,6 +1611,44 @@ document.addEventListener('click', async ev => {
     if (S.terminal && S.terminal.term) S.terminal.term.clear();
     return;
   }
+  if (act === 'file-open') {
+    if (!S.detail || !S.detail.id) return;
+    const path = t.dataset.path || '/';
+    if (t.dataset.dir === '1') loadFiles(S.detail, path);
+    else openFilePreview(S.detail, path);
+    return;
+  }
+  if (act === 'file-up') {
+    if (!S.detail || S.filePath === '/') return;
+    const parts = S.filePath.split('/').filter(Boolean); parts.pop();
+    loadFiles(S.detail, '/' + parts.join('/'));
+    return;
+  }
+  if (act === 'file-refresh') { if (S.detail) loadFiles(S.detail, S.filePath); return; }
+  if (act === 'vault-new') { openVaultForm(null); return; }
+  if (act === 'vault-edit') {
+    const it = ((S.vault && S.vault.items) || []).find(x => x.id === Number(t.dataset.id));
+    if (it) openVaultForm(it);
+    return;
+  }
+  if (act === 'vault-delete') {
+    const id = Number(t.dataset.id);
+    const it = ((S.vault && S.vault.items) || []).find(x => x.id === id);
+    if (!it) return;
+    const ok = await confirmDialog({
+      title: '删除凭据？',
+      message: `将永久删除 <b>${esc(it.category)} / ${esc(it.title)}</b>，并记入审计日志。`,
+      okText: '确认删除', danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/vault/${id}`, { method: 'DELETE' });
+      delete S.vaultSecrets[id];
+      toast('凭据已删除', 'ok');
+      await reloadVault();
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
   if (act === 'vault-filter') {
     S.vaultFilter = t.dataset.cat || 'all';
     refreshVaultList();
@@ -1519,6 +1740,7 @@ async function rerenderDetail() {
   $('#page').innerHTML = serverDetailHtml(d, r.tab, auditItems);
   updateNav(r);
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
+  if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 

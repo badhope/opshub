@@ -14,6 +14,15 @@ certificates:
   - app.example.com
   - status.example.com
 
+# 可选：事件 Webhook 通知。事件类型：server_down / server_up / service_down / service_up / cert_expiring
+# events 留空表示订阅全部事件；headers 可放鉴权头（敏感值只写在私有 inventory.yml，不要提交）
+notifications:
+  - id: ops-webhook
+    url: https://hooks.example.com/opshub
+    events: [server_down, server_up, service_down, service_up, cert_expiring]
+    # headers:
+    #   Authorization: "Bearer <仅放私有 inventory.yml>"
+
 servers:
   # ---------------------------------------------------------------- 1. 本机（部署 OpsHub 的入口机）
   - id: edge

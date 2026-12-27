@@ -175,10 +175,10 @@ def kv_set(key: str, value: str) -> None:
 
 
 def add_event(level: str, kind: str, message: str, server_id: str | None = None,
-              service_key: str | None = None) -> None:
+              service_key: str | None = None, ts: int | None = None) -> None:
     ex(
         "INSERT INTO events(ts, level, kind, server_id, service_key, message) VALUES(?,?,?,?,?,?)",
-        (int(time.time()), level, kind, server_id, service_key, message),
+        (int(time.time()) if ts is None else ts, level, kind, server_id, service_key, message),
     )
 
 

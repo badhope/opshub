@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -9,8 +10,10 @@ import pytest
 
 import auth
 import db
+import files
 import inventory
 import metrics
+import notify
 import sshutil
 import vault
 
@@ -112,6 +115,27 @@ def test_vault_roundtrip_and_masking(fresh_db):
     assert full["username"] == "alice" and full["password"] == "p@ss!"
 
 
+def test_vault_crud_keeps_secret_on_blank_update(fresh_db):
+    vid = vault.create_item({"category": "CRUD测试", "title": "demo", "username": "alice",
+                             "password": "p@ss!", "url": "https://example.com", "note": "n1"})
+    with pytest.raises(ValueError):
+        vault.create_item({"category": "CRUD测试", "title": "demo"})
+    assert vault.update_item(vid, {"title": "demo2", "category": "CRUD测试", "username": "",
+                                   "password": "", "url": "https://new.example.com", "note": "n2"}) is True
+    full = vault.reveal(vid)
+    assert full["username"] == "alice" and full["password"] == "p@ss!"
+    assert full["url"] == "https://new.example.com" and full["note"] == "n2"
+    assert vault.update_item(vid, {"title": "demo2", "username": "bob", "password": "new-pass"}) is True
+    full = vault.reveal(vid)
+    assert full["username"] == "bob" and full["password"] == "new-pass"
+    other = vault.create_item({"category": "CRUD测试", "title": "other"})
+    with pytest.raises(ValueError):
+        vault.update_item(other, {"title": "demo2"})
+    assert vault.delete_item(vid) is True
+    assert vault.reveal(vid) is None
+    assert vault.delete_item(999999) is False
+
+
 def test_backup_db_once_per_day(fresh_db, tmp_path):
     db.ex("INSERT INTO kv(key, value) VALUES(?, ?)", ("backup-test", "1"))
     first = db.backup_db()
@@ -144,6 +168,7 @@ def test_example_inventory_loads():
     assert inv.server("edge")["short"] == "ED"
     assert inv.cert_hosts() == ["app.example.com", "status.example.com"]
     assert len(inv.services()) == 4
+    assert [n["id"] for n in inv.data["notifications"]] == ["ops-webhook"]
 
 
 def test_inventory_bad_reload_keeps_previous(tmp_path):
@@ -204,3 +229,76 @@ def test_db_wal_persists_after_init(fresh_db):
         assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
     finally:
         con.close()
+
+
+def test_files_local_browse_preview_download(tmp_path):
+    (tmp_path / "b.txt").write_text("hello 文件\n", encoding="utf-8")
+    (tmp_path / "a_dir").mkdir()
+    (tmp_path / "bin.dat").write_bytes(b"\x00\x01\x02")
+    os.symlink(tmp_path / "b.txt", tmp_path / "link.txt")
+    srv = {"transport": "local"}
+    res = asyncio.run(files.list_dir(srv, str(tmp_path)))
+    names = [e["name"] for e in res["entries"]]
+    assert names[0] == "a_dir" and "b.txt" in names and "link.txt" in names
+    assert res["entries"][names.index("link.txt")]["is_link"] is True
+    pv = asyncio.run(files.preview_file(srv, str(tmp_path / "b.txt")))
+    assert pv["binary"] is False and "hello 文件" in pv["content"] and pv["name"] == "b.txt"
+    bv = asyncio.run(files.preview_file(srv, str(tmp_path / "bin.dat")))
+    assert bv["binary"] is True
+    name, data = asyncio.run(files.download_file(srv, str(tmp_path / "b.txt")))
+    assert name == "b.txt" and "hello".encode() in data
+    with pytest.raises(files.FileError) as err:
+        asyncio.run(files.list_dir(srv, str(tmp_path / "missing")))
+    assert err.value.status == 404
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (files.MAX_DOWNLOAD + 1))
+    with pytest.raises(files.FileError) as err2:
+        asyncio.run(files.download_file(srv, str(big)))
+    assert err2.value.status == 413
+    assert files.normalize_path("/../etc//passwd") == "/etc/passwd"
+    assert files.normalize_path("etc/hosts") == "/etc/hosts"
+
+
+def test_notify_filters_and_send_webhook():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    inv_data = {"notifications": [
+        {"id": "a", "url": "http://127.0.0.1:1/x", "events": ["server_down"], "enabled": True},
+        {"id": "b", "url": "http://127.0.0.1:1/y", "events": [], "enabled": False},
+    ]}
+    hooks = notify.matching_hooks(inv_data, "server_down")
+    assert [h["id"] for h in hooks] == ["a"]
+    assert notify.matching_hooks(inv_data, "service_down") == []
+    payload = notify.build_payload("站点", {"ts": 1, "level": "critical", "kind": "server_down",
+                                          "message": "m", "server_id": "x", "service_key": None})
+    got = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            got["body"] = json.loads(self.rfile.read(length))
+            got["auth"] = self.headers.get("Authorization")
+            got["path"] = self.path
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_port}/hook"
+
+        async def go():
+            import httpx
+            async with httpx.AsyncClient() as client:
+                return await notify.send_webhook(client, {"id": "a", "url": url,
+                                                          "headers": {"Authorization": "Bearer test"}}, payload)
+
+        assert asyncio.run(go()) is True
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert got["body"] == payload and got["auth"] == "Bearer test" and got["path"] == "/hook"

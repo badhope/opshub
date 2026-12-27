@@ -13,6 +13,7 @@ import httpx
 import db
 import inventory
 import metrics
+import notify
 import sshutil
 
 METRICS_INTERVAL = 20
@@ -32,6 +33,7 @@ class Collector:
         self.certs: dict[str, dict] = {}
         self._client: httpx.AsyncClient | None = None
         self._tasks: list[asyncio.Task] = []
+        self._notify_tasks: set[asyncio.Task] = set()
         self._load_persisted()
 
     # ---------- 启动时恢复上一轮状态 ----------
@@ -69,7 +71,24 @@ class Collector:
         )
         if row:
             return
-        db.add_event(level, kind, message, server_id=server_id, service_key=service_key)
+        ts = int(time.time())
+        event = {"ts": ts, "level": level, "kind": kind, "message": message,
+                 "server_id": server_id, "service_key": service_key}
+        db.add_event(level, kind, message, server_id=server_id, service_key=service_key, ts=ts)
+        self._dispatch_notifications(event)
+
+    def _dispatch_notifications(self, event: dict) -> None:
+        if self._client is None:
+            return
+        hooks = notify.matching_hooks(self.inv.data, event["kind"])
+        if not hooks:
+            return
+        site_name = (self.inv.data.get("site") or {}).get("name", "OpsHub")
+        payload = notify.build_payload(site_name, event)
+        for hook in hooks:
+            task = asyncio.create_task(notify.send_webhook(self._client, hook, payload))
+            self._notify_tasks.add(task)
+            task.add_done_callback(self._notify_tasks.discard)
 
     # ---------- 服务器指标 ----------
     async def collect_server(self, server: dict) -> None:
@@ -271,8 +290,12 @@ class Collector:
         self._tasks = []
         for t in tasks:
             t.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        notify_tasks = list(self._notify_tasks)
+        for t in notify_tasks:
+            t.cancel()
+        if tasks or notify_tasks:
+            await asyncio.gather(*tasks, *notify_tasks, return_exceptions=True)
+        self._notify_tasks.clear()
         if self._client:
             try:
                 await asyncio.wait_for(self._client.aclose(), timeout=3)

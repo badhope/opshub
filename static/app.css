@@ -392,6 +392,32 @@ svg { display: block; }
 .term-quick button:hover { border-color: rgba(242, 180, 68, .55); color: #ffd580; }
 .term-fallback { padding: 40px 20px; text-align: center; color: #cfe0e7; font-size: 12px; }
 
+/* ============ 服务器文件（只读） ============ */
+.file-card { padding: 0; overflow: hidden; }
+.file-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); background: rgba(12, 29, 40, .02); }
+.file-crumbs { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 200px; overflow-x: auto; font-family: var(--mono); font-size: 11px; white-space: nowrap; padding: 2px 0; }
+.file-crumb { border: 0; background: transparent; color: var(--gold); padding: 3px 5px; border-radius: 5px; font-family: inherit; font-size: inherit; }
+.file-crumb:hover { background: var(--gold-soft); }
+.file-sep { color: var(--faint); }
+.file-goto { display: flex; align-items: center; gap: 5px; }
+.file-goto input { width: 190px; height: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line-2); background: #fff; font-family: var(--mono); font-size: 10.5px; outline: 0; }
+.file-goto input:focus { border-color: rgba(199, 134, 25, .65); box-shadow: 0 0 0 3px rgba(227, 161, 38, .12); }
+.file-head, .file-row { display: grid; grid-template-columns: minmax(0, 1fr) 86px 128px 96px; align-items: center; column-gap: 10px; }
+.file-head { height: 34px; padding: 0 16px; border-bottom: 1px solid var(--line); background: rgba(12, 29, 40, .025); font-family: var(--mono); font-size: 9px; letter-spacing: .1em; color: var(--faint); text-transform: uppercase; }
+.file-row { min-height: 42px; padding: 0 16px; border-bottom: 1px solid rgba(12, 29, 40, .06); }
+.file-row:last-child { border-bottom: 0; }
+.file-row:hover { background: rgba(15, 157, 130, .025); }
+.file-name { display: flex; align-items: center; gap: 8px; min-width: 0; border: 0; background: transparent; padding: 6px 0; text-align: left; color: var(--ink-2); font-size: 12px; }
+.file-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-name svg { flex: none; color: var(--faint); width: 15px; height: 15px; }
+.file-name.dir { color: var(--ink); font-weight: 600; }
+.file-name.dir svg { color: var(--gold); }
+.file-name:hover span { color: var(--gold); text-decoration: underline; }
+.file-size, .file-time, .file-mode { font-family: var(--mono); font-size: 10px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-note { padding: 10px 14px; border-top: 1px solid var(--line); }
+.file-preview-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.file-preview { max-height: 52vh; font-size: 11px; }
+
 /* ============ 服务状态 / 事件 / 审计 ============ */
 .group-label { display: flex; align-items: center; gap: 8px; margin: 18px 0 10px; font-family: var(--serif); font-size: 16px; font-weight: 700; color: var(--ink); }
 .group-label:first-of-type { margin-top: 0; }
@@ -419,6 +445,7 @@ svg { display: block; }
 .cred-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .cred-card { display: flex; flex-direction: column; min-height: 238px; padding: 17px 18px 13px; border-radius: 16px; border: 1px solid var(--line); background: linear-gradient(158deg, #fff, #fbfcfc); box-shadow: var(--shadow-soft); }
 .cred-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.cred-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; flex-wrap: wrap; }
 .cred-title { font-family: var(--serif); font-size: 17px; font-weight: 700; line-height: 1.3; color: var(--ink); }
 .cred-note { margin-top: 5px; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cred-fields { margin-top: auto; padding-top: 12px; display: flex; flex-direction: column; gap: 7px; }
@@ -552,6 +579,11 @@ svg { display: block; }
   #terminal { height: 360px; }
   #toasts { left: 14px; right: 14px; bottom: 14px; align-items: stretch; }
   .modal-foot .btn { flex: 1; }
+  .file-head, .file-row { grid-template-columns: minmax(0, 1fr) 72px; }
+  .file-head span:nth-child(3), .file-head span:nth-child(4), .file-time, .file-mode { display: none; }
+  .file-crumbs { order: 4; flex-basis: 100%; min-width: 100%; }
+  .file-goto { flex: 1; }
+  .file-goto input { width: 100%; flex: 1; }
 }
 @media (max-width: 420px) {
   .stat-row { grid-template-columns: minmax(0, 1fr); }

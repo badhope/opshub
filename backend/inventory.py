@@ -40,6 +40,41 @@ def _norm_units(raw_units, where: str) -> list[dict]:
     return out
 
 
+def _norm_notifications(raw) -> list[dict]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("notifications 必须是列表")
+    out: list[dict] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise ValueError("notifications 条目必须是映射")
+        hid = str(item.get("id") or f"hook-{idx}").strip()
+        if not ID_RE.match(hid):
+            raise ValueError(f"notifications id 非法：{hid!r}")
+        if hid in seen:
+            raise ValueError(f"notifications id 重复：{hid}")
+        seen.add(hid)
+        url = str(item.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"notification {hid}: url 必须是 http(s) 地址")
+        events = item.get("events") or []
+        if not isinstance(events, list) or any(not isinstance(e, str) for e in events):
+            raise ValueError(f"notification {hid}: events 必须是字符串列表")
+        headers = item.get("headers") or {}
+        if not isinstance(headers, dict):
+            raise ValueError(f"notification {hid}: headers 必须是映射")
+        out.append({
+            "id": hid,
+            "url": url,
+            "events": [e.strip() for e in events if e.strip()],
+            "headers": {str(k): str(v) for k, v in headers.items()},
+            "enabled": bool(item.get("enabled", True)),
+        })
+    return out
+
+
 def _norm_server(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("servers 条目必须是映射")
@@ -156,6 +191,7 @@ class Inventory:
         if not isinstance(certs, list) or any(not isinstance(c, str) or not c.strip() for c in certs):
             raise ValueError("inventory.certificates 必须是域名（字符串）列表")
         data["certificates"] = [c.strip() for c in certs]
+        data["notifications"] = _norm_notifications(data.get("notifications"))
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)

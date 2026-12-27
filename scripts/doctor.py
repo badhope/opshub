@@ -195,6 +195,10 @@ def main() -> int:
     for cert in [c if isinstance(c, str) else (c or {}).get("host", "") for c in (data.get("certificates") or [])]:
         if any(w in str(cert).lower() for w in ("example.com", "example.org")):
             r.err(f"certificates 里仍有示例域名 {cert}，请换成自己的域名")
+    for hook in data.get("notifications") or []:
+        url = str(hook.get("url", "")).lower()
+        if any(w in url for w in ("example.com", "example.org")):
+            r.err(f"notifications[{hook.get('id')}] 仍是示例地址，请换成自己的 Webhook URL 或删除")
     if inv_path.is_file() and servers and not any(e.startswith("servers[") for e in r.errors):
         r.ok(f"服务器 {len(servers)} 台，id 唯一，字段基本合法")
 

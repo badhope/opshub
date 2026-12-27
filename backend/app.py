@@ -10,7 +10,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
@@ -21,11 +21,12 @@ import segno
 import auth
 import collector as collector_mod
 import db
+import files
 import inventory
 import sshutil
 import vault
 
-VERSION = "1.9.0"
+VERSION = "1.10.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -388,6 +389,53 @@ async def api_server_refresh(sid: str, request: Request):
     return server_detail(s)
 
 
+# ---------------- 只读文件浏览 / 预览 / 下载 ----------------
+
+@app.get("/api/servers/{sid}/files")
+async def api_files_list(sid: str, request: Request, path: str = "/"):
+    require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    try:
+        return await files.list_dir(s, path)
+    except files.FileError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@app.get("/api/servers/{sid}/files/preview")
+async def api_file_preview(sid: str, request: Request, path: str = ""):
+    require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    if not path:
+        raise HTTPException(status_code=400, detail="缺少 path 参数")
+    try:
+        return await files.preview_file(s, path)
+    except files.FileError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@app.get("/api/servers/{sid}/files/download")
+async def api_file_download(sid: str, request: Request, path: str = ""):
+    ses = require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    if not path:
+        raise HTTPException(status_code=400, detail="缺少 path 参数")
+    try:
+        name, data = await files.download_file(s, path)
+    except files.FileError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    db.add_audit(ses["username"], "下载文件", f"{s['name']} / {name}", path[:300], client_ip(request), sid)
+    return Response(content=data, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+        "Cache-Control": "no-store",
+    })
+
+
 @app.get("/api/services")
 async def api_services(request: Request):
     require_session(request)
@@ -524,6 +572,50 @@ async def api_vault_list(request: Request):
         if it["category"] not in cats:
             cats.append(it["category"])
     return {"items": items, "categories": cats}
+
+
+@app.post("/api/vault")
+async def api_vault_create(request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    body = await read_json(request)
+    try:
+        item_id = vault.create_item(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    meta = vault.get_meta(item_id) or {}
+    db.add_audit(ses["username"], "新增凭据", f"{meta.get('category', '其他')} / {meta.get('title', '')}",
+                 "", client_ip(request))
+    return {"ok": True, "id": item_id}
+
+
+@app.put("/api/vault/{item_id}")
+async def api_vault_update(item_id: int, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    body = await read_json(request)
+    try:
+        ok = vault.update_item(item_id, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=404, detail="凭据不存在")
+    meta = vault.get_meta(item_id) or {}
+    db.add_audit(ses["username"], "编辑凭据", f"{meta.get('category', '其他')} / {meta.get('title', '')}",
+                 "", client_ip(request))
+    return {"ok": True}
+
+
+@app.delete("/api/vault/{item_id}")
+async def api_vault_delete(item_id: int, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    meta = vault.get_meta(item_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="凭据不存在")
+    vault.delete_item(item_id)
+    db.add_audit(ses["username"], "删除凭据", f"{meta['category']} / {meta['title']}", "", client_ip(request))
+    return {"ok": True}
 
 
 @app.post("/api/vault/{item_id}/reveal")
