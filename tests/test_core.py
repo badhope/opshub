@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -59,6 +60,7 @@ def test_metrics_parse():
 def test_valid_unit():
     assert sshutil.valid_unit("nginx.service")
     assert sshutil.valid_unit("app-worker@1.service")
+    assert sshutil.valid_unit("worker@1:2.service")
     assert not sshutil.valid_unit("nginx.service; rm -rf /")
     assert not sshutil.valid_unit("")
 
@@ -141,3 +143,25 @@ def test_example_inventory_loads():
     assert inv.server("edge")["short"] == "ED"
     assert inv.cert_hosts() == ["app.example.com", "status.example.com"]
     assert len(inv.services()) == 4
+
+
+def test_inventory_bad_reload_keeps_previous(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text("servers:\n  - id: a\n    name: A\n    host: 203.0.113.5\n", encoding="utf-8")
+    inv = inventory.Inventory(p)
+    assert inv.server("a")["transport"] == "ssh"
+    p.write_text("servers: [broken", encoding="utf-8")
+    st = p.stat()
+    os.utime(p, (st.st_atime, st.st_mtime + 10))
+    inv.maybe_reload()
+    assert inv.server("a")["id"] == "a"
+
+
+def test_inventory_rejects_bad_transport(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "servers:\n  - id: a\n    name: A\n    host: 203.0.113.5\n    transport: telnet\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        inventory.Inventory(p)

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import abc
 import asyncio
 import os
 import re
@@ -14,7 +15,7 @@ import time
 import asyncssh
 import ptyprocess
 
-UNIT_RE = re.compile(r"^[A-Za-z0-9@_.\-]+$")
+UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\-]+$")
 
 
 class RunResult:
@@ -59,9 +60,9 @@ async def _connect(server: dict) -> asyncssh.SSHClientConnection:
 def _err_text(e: BaseException) -> str:
     if isinstance(e, asyncio.TimeoutError):
         return "连接超时"
-    if isinstance(e, getattr(asyncssh, "PermissionDenied", ())):
+    if isinstance(e, asyncssh.PermissionDenied):
         return "Permission denied（密钥未授权）"
-    if isinstance(e, getattr(asyncssh, "HostKeyNotVerifiable", ())):
+    if isinstance(e, asyncssh.HostKeyNotVerifiable):
         return "主机密钥校验失败"
     msg = str(e).strip() or type(e).__name__
     return f"{type(e).__name__}: {msg}"[:200]
@@ -89,7 +90,8 @@ async def run_script(server: dict, script: str, timeout: float = 25.0) -> RunRes
         except asyncio.TimeoutError:
             try:
                 proc.kill()
-            except ProcessLookupError:
+                await asyncio.wait_for(proc.wait(), timeout=2)
+            except (ProcessLookupError, asyncio.TimeoutError):
                 pass
             return RunResult(-1, "", "timeout", int((time.monotonic() - t0) * 1000), True)
 
@@ -117,23 +119,23 @@ async def run_script(server: dict, script: str, timeout: float = 25.0) -> RunRes
 # 交互式终端（WebSocket ↔ PTY）
 # ==========================================================================
 
-class TerminalSession:
+class TerminalSession(abc.ABC):
     """统一终端会话接口：read()/write()/resize()/wait()/close()。"""
 
-    async def read(self, n: int = 65536) -> bytes:  # pragma: no cover - interface
-        raise NotImplementedError
+    @abc.abstractmethod
+    async def read(self, n: int = 65536) -> bytes: ...
 
-    async def write(self, data: str) -> None:  # pragma: no cover
-        raise NotImplementedError
+    @abc.abstractmethod
+    async def write(self, data: str) -> None: ...
 
-    def resize(self, cols: int, rows: int) -> None:  # pragma: no cover
-        raise NotImplementedError
+    @abc.abstractmethod
+    def resize(self, cols: int, rows: int) -> None: ...
 
-    async def wait(self) -> int:  # pragma: no cover
-        raise NotImplementedError
+    @abc.abstractmethod
+    async def wait(self) -> int: ...
 
-    async def close(self) -> None:  # pragma: no cover
-        raise NotImplementedError
+    @abc.abstractmethod
+    async def close(self) -> None: ...
 
 
 class LocalTerminal(TerminalSession):
@@ -234,5 +236,9 @@ async def open_terminal(server: dict, cols: int = 80, rows: int = 24) -> Termina
         proc = await conn.create_process(term_type="xterm-256color", term_size=(cols, rows), encoding=None)
     except Exception:
         conn.close()
+        try:
+            await asyncio.wait_for(conn.wait_closed(), timeout=2)
+        except Exception:
+            pass
         raise
     return SSHTerminal(conn, proc)

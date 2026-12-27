@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         startUrl = getString(R.string.site_url);
+        if (!startUrl.endsWith("/")) startUrl += "/";
         siteHost = getString(R.string.site_host);
 
         Window window = getWindow();
@@ -141,7 +142,8 @@ public class MainActivity extends Activity {
             return false;
         }
         if ("http".equalsIgnoreCase(scheme) && siteHost.equalsIgnoreCase(host)) {
-            webView.loadUrl("https://" + siteHost + "/");
+            Uri https = uri.buildUpon().scheme("https").encodedAuthority(siteHost).build();
+            webView.loadUrl(https.toString());
             return true;
         }
         openExternal(uri);

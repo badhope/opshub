@@ -116,9 +116,11 @@ def main() -> int:
         sid = str(s.get("id", "")).strip()
         where = f"servers[{idx}]" + (f"({sid})" if sid else "")
         if not sid:
-            r.err(f"{where}: 缺少 id"); continue
+            r.err(f"{where}: 缺少 id")
+            continue
         if sid in seen_ids:
-            r.err(f"{where}: id 重复"); continue
+            r.err(f"{where}: id 重复")
+            continue
         seen_ids.add(sid)
         if not s.get("name"):
             r.warn(f"{where}: 缺少 name（展示名）")
@@ -135,12 +137,16 @@ def main() -> int:
         if transport not in ("ssh", "local"):
             r.err(f"{where}: transport 只能是 ssh 或 local")
         try:
-            port = int(s.get("port", 22)); assert 1 <= port <= 65535
+            port = int(s.get("port", 22))
+            if not 1 <= port <= 65535:
+                raise ValueError
         except Exception:
             r.err(f"{where}: port 非法")
         if s.get("ssh_port") is not None:
             try:
-                sp = int(s["ssh_port"]); assert 1 <= sp <= 65535
+                sp = int(s["ssh_port"])
+                if not 1 <= sp <= 65535:
+                    raise ValueError
             except Exception:
                 r.err(f"{where}: ssh_port 非法")
         key = str(s.get("key", "")).strip()
@@ -161,7 +167,8 @@ def main() -> int:
             elif isinstance(u, dict):
                 uname, scope = u.get("name", ""), u.get("scope", "system")
             else:
-                r.err(f"{where}: units 条目格式错误"); continue
+                r.err(f"{where}: units 条目格式错误")
+                continue
             check_unit_name(uname, r, where)
             if scope not in ("system", "user"):
                 r.err(f"{where}: 单元 {uname} 的 scope 只能是 system/user")
@@ -172,7 +179,8 @@ def main() -> int:
         for svc in s.get("services") or []:
             svcid = str(svc.get("id", "")).strip()
             if not svcid:
-                r.err(f"{where}: service 缺少 id"); continue
+                r.err(f"{where}: service 缺少 id")
+                continue
             if svcid in svc_ids:
                 r.err(f"{where}: service id 重复：{svcid}")
             svc_ids.add(svcid)

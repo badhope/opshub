@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inventory
+import sshutil
 
 SCRIPT_TEMPLATE = r"""
 export LC_ALL=C
@@ -35,7 +36,6 @@ fi
 
 
 def _safe_units(names: list[str]) -> str:
-    import sshutil
     return " ".join(u for u in names if sshutil.valid_unit(u))
 
 

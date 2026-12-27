@@ -106,7 +106,3 @@ def upsert(item: dict) -> int:
         "VALUES(?,?,?,?,?,?,?,?)",
         (category, title, username_enc, password_enc, url, note, sort, now),
     )
-
-
-def delete_by_key(category: str, title: str) -> int:
-    return db.ex("DELETE FROM vault_items WHERE category=? AND title=?", (category, title))

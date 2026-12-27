@@ -17,7 +17,6 @@ const ICON_PATHS = {
   memory: '<rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7v10M11 7v10M15 7v10"/>',
   disk: '<path d="M22 12H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
@@ -41,7 +40,6 @@ function icon(name, size = 18, extra = '') {
 }
 
 const LOGO_MARK = `<svg class="logo-mark" viewBox="0 0 64 64" aria-hidden="true"><rect x="3" y="3" width="58" height="58" rx="15" fill="#0c1a29"/><rect x="3" y="3" width="58" height="58" rx="15" fill="none" stroke="rgba(240,168,58,.55)" stroke-width="1.5"/><circle cx="32" cy="38" r="4.8" fill="#f6e8cf"/><path d="M22.5 31.5a13 13 0 0 1 19 0" fill="none" stroke="#f0a83a" stroke-width="3.6" stroke-linecap="round"/><path d="M16.5 25a21.5 21.5 0 0 1 31 0" fill="none" stroke="#f0a83a" stroke-width="3.6" stroke-linecap="round" opacity=".6"/><path d="M25.5 46h13" stroke="#3fb8a4" stroke-width="3.6" stroke-linecap="round"/></svg>`;
-const LOGO = LOGO_MARK;
 
 // ==========================================================================
 // 状态与工具
@@ -49,7 +47,7 @@ const LOGO = LOGO_MARK;
 const S = {
   me: null, overview: null, route: null, detail: null, audit: null, services: null, events: null,
   srvFilter: 'all', srvQuery: '', metricHours: 1, eventFilter: '', twofaPending: null,
-  terminal: null, pollTimer: null, lastUpdated: 0, loginMsg: '',
+  terminal: null, pollTimer: null, lastUpdated: 0,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '',
   site: { name: 'OpsHub' },
 };
@@ -238,7 +236,7 @@ function renderLogin(msg) {
     <section class="login-art">
       <div class="login-sky">${loginSkySvg()}</div>
       <div class="login-beam"></div>
-      <div class="login-brand">${LOGO}<b id="login-brand-name">${esc(siteName())}</b><em>夜间观测站 · NIGHT OBSERVATORY</em></div>
+      <div class="login-brand">${LOGO_MARK}<b id="login-brand-name">${esc(siteName())}</b><em>夜间观测站 · NIGHT OBSERVATORY</em></div>
       <div class="login-copy">
         <div class="eyebrow">NIGHT OBSERVATORY / EST. 2026</div>
         <h1>让每一台机器，<br>都有<em>一盏灯</em>照着。</h1>
@@ -252,7 +250,7 @@ function renderLogin(msg) {
       <div class="login-feats">
         ${features.map((f, i) => `<div class="login-feat"><div class="n">0${i + 1}</div><b>${f[1]}</b><span>${f[2]}</span></div>`).join('')}
       </div>
-      <div class="login-foot">OPSHUB · UNIFIED SERVER OBSERVATORY · 仅授权管理员可访问</div>
+      <div class="login-foot">${esc(siteName().toUpperCase())} · UNIFIED SERVER OBSERVATORY · 仅授权管理员可访问</div>
     </section>
     <section class="login-panel">
       <div class="login-card">
@@ -336,7 +334,7 @@ function renderShell() {
   const initial = (S.me.username || 'A').slice(0, 1).toUpperCase();
   $('#app').innerHTML = `<div class="shell">
     <aside class="sidebar" id="sidebar">
-      <div class="side-brand">${LOGO}<div class="brand-text"><b>${esc(siteName())}</b><span>NIGHT OBSERVATORY</span></div></div>
+      <div class="side-brand">${LOGO_MARK}<div class="brand-text"><b>${esc(siteName())}</b><span>NIGHT OBSERVATORY</span></div></div>
       <div class="side-label">CONSOLE · 控制台</div>
       <nav class="side-nav">
         ${NAV_ITEMS.map(n => `<a class="side-link" data-nav="${n.key}" href="${n.href}">${icon(n.icon, 17)}<span>${n.label}</span><span class="n">${n.n}</span></a>`).join('')}
@@ -383,7 +381,7 @@ function updateTopbar() {
 }
 
 function updateNav(r) {
-  const activeKey = r.name === 'server' ? 'servers' : (r.name === 'dashboard' ? 'dashboard' : r.name);
+  const activeKey = r.name === 'server' ? 'servers' : r.name;
   $$('.side-link').forEach(a => a.classList.toggle('active', a.dataset.nav === activeKey));
   const crumb = $('#top-crumb');
   if (!crumb) return;
@@ -397,7 +395,10 @@ function parseRoute() {
   const [p, q = ''] = raw.split('?');
   const params = new URLSearchParams(q);
   const seg = p.split('/').filter(Boolean);
-  return { name: seg[0] || 'dashboard', id: seg[1] || '', tab: params.get('tab') || 'overview', params, raw: p };
+  const name = seg[0] || 'dashboard';
+  let tab = params.get('tab') || 'overview';
+  if (name === 'server' && !['overview', 'monitor', 'services', 'terminal', 'audit'].includes(tab)) tab = 'overview';
+  return { name, id: seg[1] || '', tab, params, raw: p };
 }
 
 function cleanupPage() {
@@ -1001,23 +1002,31 @@ function initTerminalPage(d) {
   let exited = false;
   const setState = (text, cls) => { if (stateEl) stateEl.textContent = text; if (dot) dot.className = 'dot ' + (cls || ''); };
   const connect = () => {
+    if (ws) {
+      const old = ws; ws = null;
+      old.onopen = old.onmessage = old.onclose = old.onerror = null;
+      try { old.close(); } catch (e) {}
+    }
     closedByUs = false;
     exited = false;
     setState('正在连接…', 'warn');
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    ws = new WebSocket(proto + location.host + `/api/servers/${encodeURIComponent(d.id)}/terminal`);
-    ws.onopen = () => {
+    const sock = new WebSocket(proto + location.host + `/api/servers/${encodeURIComponent(d.id)}/terminal`);
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
       setState('已连接', 'ok');
       try { fit.fit(); } catch (e) {}
-      ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      sock.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
     };
-    ws.onmessage = ev => {
+    sock.onmessage = ev => {
+      if (ws !== sock) return;
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (m.type === 'data') term.write(m.data);
       else if (m.type === 'exit') { exited = true; setState(`会话已结束（退出码 ${m.code}）`, m.code === 0 ? '' : 'bad'); }
     };
-    ws.onclose = () => { if (!closedByUs && !exited) setState('连接已断开，可点「重新连接」', 'bad'); };
-    ws.onerror = () => { setState('连接出错', 'bad'); };
+    sock.onclose = () => { if (ws === sock && !closedByUs && !exited) setState('连接已断开，可点「重新连接」', 'bad'); };
+    sock.onerror = () => { if (ws === sock) setState('连接出错', 'bad'); };
   };
   const onData = term.onData(data => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'input', data })); });
   const onResize = term.onResize(size => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'resize', cols: size.cols, rows: size.rows })); });
@@ -1027,12 +1036,16 @@ function initTerminalPage(d) {
   term.focus();
   S.terminal = {
     term, fit, wsRef: () => ws, onData, onResize, onResizeWin: onWinResize,
-    reconnect: () => {
+    reconnect: () => { closedByUs = true; term.reset(); connect(); term.focus(); },
+    dispose: () => {
       closedByUs = true;
-      try { ws && ws.close(); } catch (e) {}
-      term.reset(); connect(); term.focus();
+      const old = ws; ws = null;
+      if (old) { old.onopen = old.onmessage = old.onclose = old.onerror = null; try { old.close(); } catch (e) {} }
+      try { onData.dispose(); } catch (e) {}
+      try { onResize.dispose(); } catch (e) {}
+      window.removeEventListener('resize', onWinResize);
+      try { term.dispose(); } catch (e) {}
     },
-    dispose: () => { closedByUs = true; try { ws && ws.close(); } catch (e) {} try { onData.dispose(); } catch (e) {} try { onResize.dispose(); } catch (e) {} window.removeEventListener('resize', onWinResize); try { term.dispose(); } catch (e) {} },
   };
 }
 
@@ -1314,14 +1327,13 @@ document.addEventListener('click', async ev => {
   if (act === 'modal-ok') {
     const r = S._modalResolve; S._modalResolve = null; closeModal(); if (r) r(true); return;
   }
-  if (t.matches('[data-modal-mask]')) { closeModal(); return; }
   if (act === 'toggle-sidebar') { $('#sidebar').classList.add('open'); $('#sidebar-mask').hidden = false; return; }
   if (act === 'close-sidebar') { $('#sidebar').classList.remove('open'); $('#sidebar-mask').hidden = true; return; }
   if (act === 'logout') {
     try { await api('/api/logout', { method: 'POST' }); } catch (e) {}
     S.me = null; renderLogin('已安全退出'); return;
   }
-  if (act === 'refresh-all' || act === 'refresh-overview') {
+  if (act === 'refresh-all') {
     const btn = t; btn.classList.add('spin');
     try {
       S.overview = await api('/api/overview'); S.lastUpdated = Math.floor(Date.now() / 1000);
@@ -1420,8 +1432,7 @@ document.addEventListener('click', async ev => {
     const id = Number(t.dataset.id);
     const field = t.dataset.field === 'username' ? 'username' : 'password';
     try {
-      let sec = S.vaultSecrets[id];
-      if (!sec) { sec = await api(`/api/vault/${id}/reveal`, { method: 'POST', body: {} }); S.vaultSecrets[id] = sec; refreshVaultList(); }
+      const sec = S.vaultSecrets[id] || await api(`/api/vault/${id}/reveal`, { method: 'POST', body: {} });
       const val = sec[field] || '';
       if (!val) { toast('这一项没有记录内容', 'err'); return; }
       const ok = await copyText(val);
@@ -1446,7 +1457,6 @@ document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && document.querySelector('.modal-mask')) closeModal();
 });
 
-// 点击遮罩关闭弹窗（事件委托在 click 里已处理 data-modal-mask，但点 modal 内部不应关闭：closest 命中的是按钮等，不触发）
 
 // ==========================================================================
 // 启动

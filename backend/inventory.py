@@ -22,19 +22,17 @@ def _norm_server(raw: dict) -> dict:
             s["ssh_port"] = int(s["ssh_port"])
         except (TypeError, ValueError):
             s.pop("ssh_port", None)
-    s.setdefault("user", "root")
-    s.setdefault("transport", "local" if s.get("local") else "ssh")
-    s.setdefault("sudo", False)
-    s.setdefault("tags", [])
-    s.setdefault("units", [])
-    s.setdefault("services", [])
-    s.setdefault("quick_commands", [])
-    s.setdefault("enabled", True)
-    s.setdefault("os_hint", "")
-    s.setdefault("spec", "")
-    s.setdefault("short", "")
-    s.setdefault("provider", "")
-    s.setdefault("desc", "")
+    s["user"] = str(s.get("user") or "root")
+    s["transport"] = str(s.get("transport") or "ssh")
+    if s["transport"] not in ("ssh", "local"):
+        raise ValueError(f"server {s.get('id', '?')}: transport 只能是 ssh 或 local")
+    s["sudo"] = bool(s.get("sudo", False))
+    s["enabled"] = bool(s.get("enabled", True))
+    for key in ("tags", "units", "services", "quick_commands"):
+        if not isinstance(s.get(key), list):
+            s[key] = []
+    for key in ("os_hint", "spec", "short", "provider", "desc"):
+        s[key] = str(s.get(key) or "")
     for svc in s["services"]:
         es = svc.get("expect_status")
         if isinstance(es, int):
@@ -58,19 +56,31 @@ class Inventory:
     def reload(self) -> None:
         with open(self.path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
-        servers = [_norm_server(s) for s in (data.get("servers") or [])]
+        if not isinstance(data, dict):
+            raise ValueError("inventory 顶层必须是 YAML 映射")
+        raw_servers = data.get("servers") or []
+        if not isinstance(raw_servers, list):
+            raise ValueError("inventory.servers 必须是列表")
+        servers = [_norm_server(s) for s in raw_servers if isinstance(s, dict)]
         data["servers"] = servers
-        data.setdefault("certificates", [])
+        if not isinstance(data.get("certificates"), list):
+            data["certificates"] = []
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)
 
     def maybe_reload(self) -> None:
         try:
-            if os.path.getmtime(self.path) != self._mtime:
-                self.reload()
+            mtime = os.path.getmtime(self.path)
         except OSError:
-            pass
+            return
+        if mtime == self._mtime:
+            return
+        try:
+            self.reload()
+        except Exception as e:  # 编辑错误时保留上一份有效清单，避免正在运行的控制台 500
+            self._mtime = mtime
+            print(f"[opshub] inventory 重载失败，继续使用上一份有效清单：{e}", flush=True)
 
     @property
     def data(self) -> dict:
@@ -92,15 +102,6 @@ class Inventory:
             for svc in s.get("services", []):
                 out.append((s, svc))
         return out
-
-    def service(self, server_id: str, svc_id: str) -> tuple[dict, dict] | tuple[None, None]:
-        s = self.server(server_id)
-        if not s:
-            return None, None
-        for svc in s.get("services", []):
-            if svc.get("id") == svc_id:
-                return s, svc
-        return None, None
 
     @staticmethod
     def service_key(server_id: str, svc_id: str) -> str:
@@ -137,9 +138,8 @@ class Inventory:
         return list(seen.values())
 
     def cert_hosts(self) -> list[str]:
-        hosts = []
-        for c in self.data.get("certificates", []):
-            h = c if isinstance(c, str) else c.get("host")
-            if h and h not in hosts:
+        hosts: list[str] = []
+        for h in self.data.get("certificates", []):
+            if isinstance(h, str) and h and h not in hosts:
                 hosts.append(h)
         return hosts

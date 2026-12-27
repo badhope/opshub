@@ -25,7 +25,7 @@ import inventory
 import sshutil
 import vault
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -203,7 +203,6 @@ def service_item(s: dict, svc: dict) -> dict:
 
 
 def server_detail(s: dict) -> dict:
-    c = get_coll()
     sid = s["id"]
     base = server_summary(s)
     states = {
@@ -317,7 +316,8 @@ async def api_overview(request: Request):
     servers = [server_summary(s) for s in get_inv().servers()]
     services = [service_item(s, svc) for s, svc in get_inv().services() if svc.get("health_url")]
     now = int(time.time())
-    events_24h = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))["c"]
+    ev_row = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))
+    events_24h = int(ev_row["c"]) if ev_row else 0
     certs = sorted([v for v in c.certs.values()], key=lambda x: (x.get("days_left") is None, x.get("days_left") or 9999))
     recent_events = db.q("SELECT id, ts, level, kind, server_id, service_key, message FROM events ORDER BY id DESC LIMIT 8")
     return {
@@ -389,7 +389,6 @@ async def api_server_refresh(sid: str, request: Request):
 @app.get("/api/services")
 async def api_services(request: Request):
     require_session(request)
-    c = get_coll()
     now = int(time.time())
     out = []
     for s, svc in get_inv().services():
@@ -400,8 +399,9 @@ async def api_services(request: Request):
             "SELECT COUNT(*) AS total, COALESCE(SUM(ok),0) AS ok FROM service_checks WHERE service_key=? AND ts>=?",
             (item["key"], now - 86400),
         )
-        total = row["total"] if row else 0
-        item["uptime_24h"] = round(row["ok"] * 100.0 / total, 1) if total else None
+        total = int(row["total"]) if row else 0
+        ok_count = int(row["ok"]) if row else 0
+        item["uptime_24h"] = round(ok_count * 100.0 / total, 1) if total else None
         item["checks_24h"] = total
         out.append(item)
     return {"services": out, "ts": now}
@@ -499,11 +499,11 @@ async def api_quick_run(sid: str, request: Request):
     if not s:
         raise HTTPException(status_code=404, detail="服务器不存在")
     body = await read_json(request)
-    try:
-        idx = int(body.get("index"))
-        qc = s["quick_commands"][idx]
-    except Exception:
+    idx = body.get("index")
+    quick = s.get("quick_commands") or []
+    if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < len(quick)):
         raise HTTPException(status_code=400, detail="快捷命令不存在")
+    qc = quick[idx]
     res = await sshutil.run_script(s, qc["cmd"], timeout=30)
     output = (res.out + ("\n" + res.err if res.err.strip() else "")).strip()
     db.add_audit(ses["username"], "执行快捷命令", f"{s['name']} / {qc.get('label', '快捷命令')}",
@@ -542,7 +542,7 @@ async def api_change_password(request: Request):
     ses = require_session(request)
     check_csrf(request, ses)
     body = await read_json(request)
-    ok, msg = auth.changepassword(ses["username"], str(body.get("old", "")), str(body.get("new", "")))
+    ok, msg = auth.change_password(ses["username"], str(body.get("old", "")), str(body.get("new", "")))
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     db.add_audit(ses["username"], "修改密码", "账号安全", "改密后全部会话失效", client_ip(request))
@@ -559,7 +559,7 @@ async def api_2fa_init(request: Request):
         raise HTTPException(status_code=400, detail="二次验证已开启")
     secret = auth.new_totp_secret()
     db.kv_set(f"totp_pending:{ses['user_id']}", secret)
-    uri = auth.totp_uri(ses["username"], secret)
+    uri = auth.totp_uri(ses["username"], secret, issuer=site_info()["name"])
     qr = segno.make(uri, error="m")
     qr_svg = qr.svg_inline(scale=4, border=2, dark="#0c1a29", light="#fffdf8")
     return {"secret": secret, "uri": uri, "qr_svg": qr_svg}
@@ -590,6 +590,7 @@ async def api_2fa_disable(request: Request):
     if not user or not auth.verify_password(str(body.get("password", "")), user["password_hash"]):
         raise HTTPException(status_code=400, detail="密码不正确")
     db.ex("UPDATE users SET totp_enabled=0, totp_secret=NULL WHERE id=?", (ses["user_id"],))
+    db.ex("DELETE FROM kv WHERE key=?", (f"totp_pending:{ses['user_id']}",))
     db.add_audit(ses["username"], "关闭二次验证", "账号安全", "", client_ip(request))
     return {"ok": True}
 
@@ -706,11 +707,6 @@ async def index_head():
 
 @app.get("/favicon.svg")
 async def favicon():
-    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
-
-
-@app.get("/favicon.ico")
-async def favicon_ico():
     return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
 
 

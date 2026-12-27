@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 服务、收告警、管加密凭据。
 
-- 版本：**v1.7.0**
+- 版本：**v1.8.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -205,11 +205,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.7.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.8.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 10700` / `versionName 1.7.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET` 与 `ACCESS_NETWORK_STATE`；
+- `versionCode 10800` / `versionName 1.8.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
@@ -258,7 +258,7 @@ OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privac
 ## 测试与检查
 
 ```bash
-.venv/bin/python -m pytest -q      # 9 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory / 凭据库 / 备份 / PWA / 示例清单
+.venv/bin/python -m pytest -q      # 11 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory / 清单容错 / 凭据库 / 备份 / PWA / 示例清单
 node --check static/app.js          # 前端语法
 python3 scripts/check_privacy.py    # 公开仓隐私/密钥扫描
 ```

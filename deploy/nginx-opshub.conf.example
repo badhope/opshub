@@ -1,5 +1,11 @@
 # Nginx 站点模板：把 ops.example.com 换成自己的域名后，
 # 复制到 /etc/nginx/sites-available/ops 并做软链；证书路径按 certbot 实际签发域名调整。
+# sites-enabled 被 nginx 的 http 块包含，因此这里可以直接声明 WebSocket 升级映射。
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 80;
     listen [::]:80;

@@ -23,7 +23,6 @@ CLEANUP_INTERVAL = 6 * 3600
 class Collector:
     def __init__(self, inv: inventory.Inventory):
         self.inv = inv
-        self.started_at = int(time.time())
         self.online: dict[str, bool] = {}
         self.last_error: dict[str, str] = {}
         self.latest: dict[str, dict] = {}
@@ -35,19 +34,19 @@ class Collector:
 
     # ---------- 启动时恢复上一轮状态 ----------
     def _load_persisted(self) -> None:
-        for row in db.q("SELECT key, value FROM kv WHERE key LIKE 'online:%'"):
-            self.online[row["key"].split(":", 1)[1]] = row["value"] == "1"
+        for kv_row in db.q("SELECT key, value FROM kv WHERE key LIKE 'online:%'"):
+            self.online[kv_row["key"].split(":", 1)[1]] = kv_row["value"] == "1"
         for s in self.inv.servers():
-            row = db.q1("SELECT * FROM metrics WHERE server_id=? ORDER BY ts DESC LIMIT 1", (s["id"],))
-            if row:
-                self.latest[s["id"]] = row
+            latest_row = db.q1("SELECT * FROM metrics WHERE server_id=? ORDER BY ts DESC LIMIT 1", (s["id"],))
+            if latest_row is not None:
+                self.latest[s["id"]] = latest_row
         for srv, svc in self.inv.services():
             key = self.inv.service_key(srv["id"], svc["id"])
-            row = db.q1("SELECT * FROM service_checks WHERE service_key=? ORDER BY ts DESC LIMIT 1", (key,))
-            if row:
+            check_row = db.q1("SELECT * FROM service_checks WHERE service_key=? ORDER BY ts DESC LIMIT 1", (key,))
+            if check_row is not None:
                 self.health[key] = {
-                    "ok": bool(row["ok"]), "status_code": row["status_code"],
-                    "latency_ms": row["latency_ms"], "detail": row["detail"], "ts": row["ts"],
+                    "ok": bool(check_row["ok"]), "status_code": check_row["status_code"],
+                    "latency_ms": check_row["latency_ms"], "detail": check_row["detail"], "ts": check_row["ts"],
                 }
         raw = db.kv_get("certs")
         if raw:
@@ -113,7 +112,8 @@ class Collector:
         prev = self.online.get(sid)
         self.online[sid] = ok
         self.last_error[sid] = err
-        db.kv_set(f"online:{sid}", "1" if ok else "0")
+        if prev != ok:
+            db.kv_set(f"online:{sid}", "1" if ok else "0")
         if prev is True and not ok:
             self.emit("critical", "server_down", f"服务器失联：{server['name']}（{err}）", server_id=sid)
         elif prev is False and ok:
@@ -132,8 +132,9 @@ class Collector:
         server = self.inv.server(sid)
         if server:
             await self.collect_server(server)
-            for _, svc in [(s, x) for s, x in self.inv.services() if s["id"] == sid]:
-                await self.check_service(server, svc)
+            for srv, svc in self.inv.services():
+                if srv["id"] == sid and svc.get("health_url"):
+                    await self.check_service(server, svc)
 
     # ---------- 服务健康检查 ----------
     async def check_service(self, server: dict, svc: dict) -> None:
@@ -182,7 +183,7 @@ class Collector:
     async def check_health(self) -> None:
         if self._client is None:
             return
-        pairs = self.inv.services()
+        pairs = [(s, svc) for s, svc in self.inv.services() if svc.get("health_url")]
         await asyncio.gather(*(self.check_service(s, svc) for s, svc in pairs), return_exceptions=True)
 
     # ---------- 证书 ----------
@@ -192,8 +193,11 @@ class Collector:
         with socket.create_connection((host, 443), timeout=8) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 cert = ssock.getpeercert()
-        not_after = ssl.cert_time_to_seconds(cert["notAfter"])
-        return {"host": host, "not_after_ts": int(not_after), "not_after": cert["notAfter"],
+        if not cert:
+            raise ValueError("empty peer certificate")
+        not_after_raw = str(cert["notAfter"])
+        not_after = ssl.cert_time_to_seconds(not_after_raw)
+        return {"host": host, "not_after_ts": int(not_after), "not_after": not_after_raw,
                 "days_left": int((not_after - time.time()) // 86400), "ok": True, "error": ""}
 
     async def _fetch_cert_info(self, host: str) -> dict:
@@ -251,7 +255,7 @@ class Collector:
 
     async def start(self) -> None:
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0), follow_redirects=False,
-                                         headers={"User-Agent": "OpsHub-Health/1.0"})
+                                         headers={"User-Agent": "OpsHub-Health"})
         # 后台循环进入后立即跑第一轮，不在 lifespan 中阻塞启动（避免慢证书检查拖慢服务就绪）
         self._tasks = [
             asyncio.create_task(self._metrics_loop()),

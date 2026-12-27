@@ -66,10 +66,6 @@ def new_totp_secret() -> str:
     return pyotp.random_base32()
 
 
-def totp_code(secret: str, ts: float | None = None, step: int = 30) -> str:
-    return pyotp.TOTP(secret, interval=step).at(int(ts if ts is not None else time.time()))
-
-
 def verify_totp(secret: str, code: str) -> bool:
     code = (code or "").strip().replace(" ", "")
     if len(code) != 6 or not code.isdigit():
@@ -120,7 +116,7 @@ def destroy_session(token: str | None) -> None:
         db.ex("DELETE FROM sessions WHERE token_hash=?", (_hash_token(token),))
 
 
-def changepassword(username: str, old: str, new: str) -> tuple[bool, str]:
+def change_password(username: str, old: str, new: str) -> tuple[bool, str]:
     row = db.q1("SELECT id, password_hash FROM users WHERE username=?", (username,))
     if not row:
         return False, "用户不存在"
