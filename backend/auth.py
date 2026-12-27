@@ -42,18 +42,32 @@ def needs_rehash(encoded: str) -> bool:
         return False
 
 
+def _prune_login_failures(now: float) -> None:
+    stale = [ip for ip, ts in _login_failures.items() if not ts or now - ts[-1] >= 600]
+    for ip in stale:
+        _login_failures.pop(ip, None)
+
+
 def login_rate_limited(ip: str) -> int:
     """连续失败 5 次锁定 10 分钟，返回剩余秒数（0 表示未锁定）。"""
     now = time.time()
     fails = [t for t in _login_failures.get(ip, []) if now - t < 600]
-    _login_failures[ip] = fails
+    if fails:
+        _login_failures[ip] = fails
+    else:
+        _login_failures.pop(ip, None)
     if len(fails) >= 5:
         return int(600 - (now - fails[0])) + 1
     return 0
 
 
 def record_login_failure(ip: str) -> None:
-    _login_failures.setdefault(ip, []).append(time.time())
+    now = time.time()
+    if len(_login_failures) >= 512:
+        _prune_login_failures(now)
+        if len(_login_failures) >= 2048:  # 大量伪造来源 IP 时仍限制内存上限
+            _login_failures.pop(next(iter(_login_failures)))
+    _login_failures.setdefault(ip, []).append(now)
 
 
 def clear_login_failures(ip: str) -> None:

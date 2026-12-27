@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import socket
 import ssl
 import time
@@ -18,6 +19,7 @@ METRICS_INTERVAL = 20
 HEALTH_INTERVAL = 40
 CERT_INTERVAL = 6 * 3600
 CLEANUP_INTERVAL = 6 * 3600
+logger = logging.getLogger("opshub.collector")
 
 
 class Collector:
@@ -224,24 +226,24 @@ class Collector:
         while True:
             try:
                 await self.collect_servers()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("metrics loop: %s", e)
             await asyncio.sleep(METRICS_INTERVAL)
 
     async def _health_loop(self) -> None:
         while True:
             try:
                 await self.check_health()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("health loop: %s", e)
             await asyncio.sleep(HEALTH_INTERVAL)
 
     async def _cert_loop(self) -> None:
         while True:
             try:
                 await self.check_certs()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("cert loop: %s", e)
             await asyncio.sleep(CERT_INTERVAL)
 
     async def _cleanup_loop(self) -> None:
@@ -249,8 +251,8 @@ class Collector:
             try:
                 db.cleanup_old()
                 db.backup_db()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("cleanup loop: %s", e)
             await asyncio.sleep(CLEANUP_INTERVAL)
 
     async def start(self) -> None:

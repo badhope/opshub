@@ -25,7 +25,7 @@ import inventory
 import sshutil
 import vault
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -249,7 +249,7 @@ async def api_login(request: Request):
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
     code = str(body.get("code", "")).strip()
-    remember = bool(body.get("remember"))
+    remember = body.get("remember") is True
     user = db.q1("SELECT * FROM users WHERE username=?", (username,))
     if not user or not auth.verify_password(password, user["password_hash"]):
         auth.record_login_failure(ip)
@@ -355,6 +355,8 @@ async def api_server_detail(sid: str, request: Request):
 @app.get("/api/servers/{sid}/metrics")
 async def api_server_metrics(sid: str, request: Request, hours: float = 1):
     require_session(request)
+    if not get_inv().server(sid):
+        raise HTTPException(status_code=404, detail="服务器不存在")
     hours = max(0.25, min(hours, 72))
     c = get_coll()
     since = int(time.time() - hours * 3600)

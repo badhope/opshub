@@ -47,7 +47,7 @@ const LOGO_MARK = `<svg class="logo-mark" viewBox="0 0 64 64" aria-hidden="true"
 const S = {
   me: null, overview: null, route: null, detail: null, audit: null, services: null, events: null,
   srvFilter: 'all', srvQuery: '', metricHours: 1, eventFilter: '', twofaPending: null,
-  terminal: null, pollTimer: null, lastUpdated: 0,
+  terminal: null, pollTimer: null, lastUpdated: 0, _polling: false,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '',
   site: { name: 'OpsHub' },
 };
@@ -58,6 +58,17 @@ function applySiteMeta() {
 
 function esc(v) {
   return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function safeHttpUrl(v) {
+  const raw = String(v || '').trim();
+  if (!/^https?:\/\//i.test(raw)) return '';
+  try {
+    const u = new URL(raw);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? raw : '';
+  } catch (e) { return ''; }
+}
+function serverHref(id, tab) {
+  return '#/server/' + encodeURIComponent(id) + (tab ? '?tab=' + encodeURIComponent(tab) : '');
 }
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
 function fmtTime(ts) {
@@ -502,36 +513,41 @@ async function onRoute() {
 }
 
 async function pollTick() {
-  if (!S.me || document.hidden) return;
-  let ov;
-  try { ov = await api('/api/overview'); } catch (e) { return; }
-  S.overview = ov; S.lastUpdated = Math.floor(Date.now() / 1000); updateTopbar();
-  const r = S.route;
-  if (!r) return;
-  if (document.querySelector('.modal-mask')) return;
-  const ae = document.activeElement;
-  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
-  if (r.name === 'dashboard' || r.name === 'servers') {
-    const page = $('#page');
-    if (!page) return;
-    const y = window.scrollY;
-    page.innerHTML = r.name === 'dashboard' ? dashboardHtml() : serversPageHtml();
-    if (r.name === 'servers') initServersPage();
-    window.scrollTo(0, y);
-  } else if (r.name === 'server' && r.tab === 'overview' && S.detail && S.detail.id === r.id) {
-    try {
-      const d = await api(`/api/servers/${encodeURIComponent(r.id)}`);
-      if (S.route !== r || !S.detail || S.detail.id !== r.id) return;
-      if (JSON.stringify(d) === JSON.stringify(S.detail)) return;
-      S.detail = d;
+  if (!S.me || document.hidden || S._polling) return;
+  S._polling = true;
+  try {
+    let ov;
+    try { ov = await api('/api/overview'); } catch (e) { return; }
+    S.overview = ov; S.lastUpdated = Math.floor(Date.now() / 1000); updateTopbar();
+    const r = S.route;
+    if (!r) return;
+    if (document.querySelector('.modal-mask')) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    if (r.name === 'dashboard' || r.name === 'servers') {
       const page = $('#page');
       if (!page) return;
       const y = window.scrollY;
-      cleanupPageKeepDom();
-      page.innerHTML = serverDetailHtml(d, 'overview', null);
-      updateNav(r);
+      page.innerHTML = r.name === 'dashboard' ? dashboardHtml() : serversPageHtml();
+      if (r.name === 'servers') initServersPage();
       window.scrollTo(0, y);
-    } catch (e) {}
+    } else if (r.name === 'server' && r.tab === 'overview' && S.detail && S.detail.id === r.id) {
+      try {
+        const d = await api(`/api/servers/${encodeURIComponent(r.id)}`);
+        if (S.route !== r || !S.detail || S.detail.id !== r.id) return;
+        if (JSON.stringify(d) === JSON.stringify(S.detail)) return;
+        S.detail = d;
+        const page = $('#page');
+        if (!page) return;
+        const y = window.scrollY;
+        cleanupPageKeepDom();
+        page.innerHTML = serverDetailHtml(d, 'overview', null);
+        updateNav(r);
+        window.scrollTo(0, y);
+      } catch (e) {}
+    }
+  } finally {
+    S._polling = false;
   }
 }
 
@@ -551,7 +567,7 @@ function serverCard(s) {
     <div class="srv-foot"><span>运行 ${fmtUptime(s.uptime_s)}</span><span class="lat mono">${s.services_total ? `服务 ${s.services_ok}/${s.services_total}` : ''}${s.latency_ms != null ? ` · ${s.latency_ms} ms` : ''}</span></div>`
     : `<div class="srv-err">${esc(truncate(s.error || '无法连接服务器', 64))}</div>
        <div class="srv-foot"><span>最后数据 ${s.ts ? timeAgo(s.ts) : '无'}</span><span class="lat">离线</span></div>`;
-  return `<a class="srv-card ${online ? '' : 'offline'}" href="#/server/${s.id}">
+  return `<a class="srv-card ${online ? '' : 'offline'}" href="${serverHref(s.id)}">
     <div class="srv-top">
       <div class="srv-name"><span class="dot ${online ? 'ok' : 'bad'}"></span>${esc(s.name)}</div>
       <span class="srv-region">${esc(region)}</span>
@@ -646,7 +662,7 @@ function filteredServers() {
 function serversTableView(list) {
   if (!list.length) return `<div class="card"><div class="empty"><b>没有匹配的服务器</b>换个关键词或筛选条件试试</div></div>`;
   const rows = list.map(s => `<tr>
-    <td><div class="cell-instance"><span class="dot ${s.online ? 'ok' : 'bad'}"></span><div><a class="inst-name" href="#/server/${s.id}">${esc(s.name)}</a><div class="inst-host">${esc(s.hostname || s.host)}</div></div></div></td>
+    <td><div class="cell-instance"><span class="dot ${s.online ? 'ok' : 'bad'}"></span><div><a class="inst-name" href="${serverHref(s.id)}">${esc(s.name)}</a><div class="inst-host">${esc(s.hostname || s.host)}</div></div></div></td>
     <td><span class="chip">${esc(s.provider || '')}${s.region ? ' · ' + esc(s.region) : ''}</span></td>
     <td class="ip-cell">${esc(s.host)}${s.port && s.port !== 22 ? ':' + s.port : ''}</td>
     <td>${s.online ? '<span class="pill ok"><span class="dot ok"></span>运行中</span>' : '<span class="pill bad"><span class="dot bad"></span>离线</span>'}</td>
@@ -654,7 +670,7 @@ function serversTableView(list) {
     <td><div class="metric-cell">${s.online ? bar(s.mem_pct) + `<span>${pct(s.mem_pct)}</span>` : '<span style="color:var(--faint)">—</span>'}</div></td>
     <td><div class="metric-cell">${s.online ? bar(s.disk_pct) + `<span>${pct(s.disk_pct)}</span>` : '<span style="color:var(--faint)">—</span>'}</div></td>
     <td class="nowrap" style="color:var(--muted);font-size:12px">${s.online ? fmtUptime(s.uptime_s) : '—'}</td>
-    <td><div class="ops-cell"><a class="btn sm" href="#/server/${s.id}">详情</a><a class="btn sm primary" href="#/server/${s.id}?tab=terminal">${icon('terminal', 13)} 终端</a></div></td>
+    <td><div class="ops-cell"><a class="btn sm" href="${serverHref(s.id)}">详情</a><a class="btn sm primary" href="${serverHref(s.id, 'terminal')}">${icon('terminal', 13)} 终端</a></div></td>
   </tr>`).join('');
   return `<div class="table-wrap desk-only"><table class="data-table">
     <thead><tr><th>实例</th><th>机房</th><th>公网 IP</th><th>状态</th><th>CPU</th><th>内存</th><th>磁盘</th><th>运行时长</th><th>操作</th></tr></thead>
@@ -771,10 +787,10 @@ function serverDetailHtml(d, tab, auditItems) {
     </div>
     <div class="hero-actions">
       <button class="btn" data-action="refresh-server">${icon('refresh', 15)} 刷新</button>
-      <a class="btn primary" href="#/server/${d.id}?tab=terminal">${icon('terminal', 15)} 打开终端</a>
+      <a class="btn primary" href="${serverHref(d.id, 'terminal')}">${icon('terminal', 15)} 打开终端</a>
     </div>
   </div>
-  <div class="tabs">${tabs.map(t => `<a class="tab-link ${t[0] === tab ? 'active' : ''}" href="#/server/${d.id}?tab=${t[0]}">${t[1]}</a>`).join('')}</div>
+  <div class="tabs">${tabs.map(t => `<a class="tab-link ${t[0] === tab ? 'active' : ''}" href="${serverHref(d.id, t[0])}">${t[1]}</a>`).join('')}</div>
   <div id="detail-tab">${tabHtml}</div>`;
 }
 
@@ -793,7 +809,7 @@ function overviewTabHtml(d) {
   ];
   const svcRows = (d.services || []).map(s => `<div class="svc-row">
       <span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>
-      <div class="s-info"><div class="s-name">${esc(s.name)} ${s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">访问 ↗</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}</div></div>
+      <div class="s-info"><div class="s-name">${esc(s.name)} ${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ↗</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}</div></div>
       <div>${healthPill(s)}</div>
     </div>`).join('');
   const quick = (d.quick_commands || []).map((q, i) => `<button class="btn sm" data-action="quick-run" data-index="${i}">${esc(q.label)}</button>`).join('');
@@ -810,7 +826,7 @@ function overviewTabHtml(d) {
           <div class="info-grid">${info.map(r => `<div class="info-row"><dt>${r[0]}</dt><dd>${esc(r[1])}</dd></div>`).join('')}</div>
         </div>
         <div class="card">
-          <div class="card-head"><h3>${icon('service', 15)} 运行的服务</h3><a class="more" href="#/server/${d.id}?tab=services">管理服务 →</a></div>
+          <div class="card-head"><h3>${icon('service', 15)} 运行的服务</h3><a class="more" href="${serverHref(d.id, 'services')}">管理服务 →</a></div>
           <div class="svc-list">${svcRows || '<div class="mini-empty">未配置应用服务</div>'}</div>
         </div>
       </div>
@@ -929,7 +945,7 @@ function servicesTabHtml(d) {
   const svcRows = (d.services || []).map(s => {
     const unit = (d.units || []).find(u => u.name === s.unit && u.scope === (s.unit_scope || 'system'));
     return `<div class="svc-row">
-      <div class="s-info"><div class="s-name">${esc(s.name)} ${s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener" style="font-weight:500;font-size:11.5px">${icon('external', 11)} 打开</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}${s.unit ? ` · <span class="mono">${esc(s.unit)}</span>` : ''}</div></div>
+      <div class="s-info"><div class="s-name">${esc(s.name)} ${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener" style="font-weight:500;font-size:11.5px">${icon('external', 11)} 打开</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}${s.unit ? ` · <span class="mono">${esc(s.unit)}</span>` : ''}</div></div>
       <div>${healthPill(s)}</div>
       ${unit ? `<div>${statePill(unit.state)}</div><div class="s-actions">${unitButtons(d, unit)}</div>` : ''}
     </div>`;
@@ -1068,7 +1084,7 @@ function servicesPageHtml() {
         <div class="sc-metric"><div class="k">LATENCY</div><div class="v">${s.latency_ms != null ? s.latency_ms + '<small style="font-family:var(--mono);font-size:9px;color:var(--muted);font-weight:400">ms</small>' : '—'}</div></div>
         <div class="sc-metric"><div class="k">CHECK</div><div class="v" style="font-size:12px;font-family:var(--mono);padding-top:4px">${esc(s.detail || '待检查')}</div></div>
       </div>
-      <div class="sc-foot"><span>每 40 秒探测一次 · ${timeAgo(s.ts)}</span>${s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
+      <div class="sc-foot"><span>每 40 秒探测一次 · ${timeAgo(s.ts)}</span>${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
     </div>`).join('');
   return `<div class="page-head">
       <div><div class="eyebrow">SERVICES · 健康巡检</div><h1>服务状态</h1><p class="sub">共 ${svcs.length} 个服务 · ${okN} 个正常${badN ? ` · <span style="color:var(--coral);font-weight:600">${badN} 个异常</span>` : ''} · 每 40 秒探测一次</p></div>
@@ -1148,11 +1164,12 @@ function vaultCardHtml(it) {
   const p = it.has_password
     ? `<div class="cred-field"><span class="cf-k">密码</span><span class="cf-v ${sec ? '' : 'masked'}" data-field="password">${sec ? esc(sec.password || '（空）') : '••••••••'}</span><button class="cf-btn" data-action="vault-copy" data-id="${it.id}" data-field="password">复制</button></div>`
     : `<div class="cred-field"><span class="cf-k">密码</span><span class="cf-v" data-has="0">未记录（密钥登录）</span></div>`;
+  const url = safeHttpUrl(it.url);
   return `<div class="cred-card" data-id="${it.id}">
     <div class="cred-head"><div class="cred-title">${esc(it.title)}</div><button class="btn sm" data-action="vault-reveal" data-id="${it.id}">${btnText}</button></div>
     ${it.note ? `<div class="cred-note">${esc(it.note)}</div>` : ''}
     <div class="cred-fields">${u}${p}</div>
-    ${it.url ? `<a class="cred-url" href="${esc(it.url)}" target="_blank" rel="noopener">${icon('external', 12)} ${esc(it.url)}</a>` : ''}
+    ${url ? `<a class="cred-url" href="${esc(url)}" target="_blank" rel="noopener">${icon('external', 12)} ${esc(url)}</a>` : ''}
   </div>`;
 }
 
@@ -1229,7 +1246,7 @@ function settingsPageHtml() {
       <p class="set-sub" style="margin-bottom:12px">开启后，登录时除密码外还需要输入手机验证器上的 6 位动态验证码，多一层保险。</p>
       <button class="btn primary" data-action="tfa-init">开启二次验证</button>`;
   }
-  const repoUrl = (S.me.site && S.me.site.repo_url) || '';
+  const repoUrl = safeHttpUrl(S.me.site && S.me.site.repo_url);
   return `<div class="page-head"><div><div class="eyebrow">SETTINGS · 账号与安全</div><h1>设置</h1><p class="sub">账号安全、二次验证与控制台信息。</p></div></div>
   <div class="settings-grid">
     <div style="display:flex;flex-direction:column;gap:14px">

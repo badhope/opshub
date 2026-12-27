@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 服务、收告警、管加密凭据。
 
-- 版本：**v1.8.0**
+- 版本：**v1.9.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -50,7 +50,7 @@ OPSHUB_INSECURE_COOKIE=1 \
 1. **服务器清单**：复制 `config/inventory.example.yml` → `config/inventory.yml`，按自己的机器改 `site`（`name` 会显示在登录页/侧栏/浏览器标题，`repo_url` 可选）、`certificates`、`servers`。采集器检测文件 mtime，保存后下一轮自动重载，无需重启。
 2. **SSH 密钥**：在部署机上生成一把专用 `ed25519` 密钥（建议 `/opt/opshub/.ssh/id_ed25519`，`0600`），把公钥追加到各被管机对应用户的 `~/.ssh/authorized_keys`；`inventory` 里 `key` 指向它，`known_hosts` 可省略（默认 `~/.ssh/known_hosts`，也可在服务器条目里用 `known_hosts` 指定）。
 3. **环境变量**：按 `deploy/opshub.env.example` 生成 `/etc/opshub.env`（`0600`），至少设置 `OPSHUB_DATA`、`OPSHUB_INVENTORY`、强随机 `OPSHUB_ADMIN_PASSWORD`；凭据库密钥可放 `OPSHUB_VAULT_KEY` 或让程序生成 `$OPSHUB_DATA/vault.key`（**务必备份**）。
-4. **反向代理与 HTTPS**：把 `deploy/nginx-opshub.conf.example` 里的 `ops.example.com` 换成自己的域名，复制到 `/etc/nginx/sites-available/ops`；用 certbot 签发证书；uvicorn 只监听 `127.0.0.1:17800`。
+4. **反向代理与 HTTPS**：把 `deploy/nginx-opshub.conf.example` 里的 `ops.example.com` 换成自己的域名，复制到 `/etc/nginx/sites-available/ops`；用 certbot 签发证书；uvicorn 只监听 `127.0.0.1:17800`。模板使用 `http2 on`，需要 **Nginx 1.25.1+**（Debian 13 / Ubuntu 25.04+ 自带版本满足；更早系统请自行升级 Nginx）。
 5. **可选项**：在仓库 `Settings → Secrets and variables → Actions → Variables` 设置 `OPSHUB_URL`，启用 `.github/workflows/uptime.yml` 的外部拨测；设置 `inventory.yml` 里的 `site.repo_url` 让「设置 → 关于」显示你的仓库链接。
 
 ### 部署到一台 Linux 入口机（systemd + Nginx）
@@ -205,11 +205,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.8.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.9.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 10800` / `versionName 1.8.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 10900` / `versionName 1.9.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
@@ -258,7 +258,7 @@ OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privac
 ## 测试与检查
 
 ```bash
-.venv/bin/python -m pytest -q      # 11 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory / 清单容错 / 凭据库 / 备份 / PWA / 示例清单
+.venv/bin/python -m pytest -q      # 14 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / inventory 校验与容错 / 凭据库 / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
 node --check static/app.js          # 前端语法
 python3 scripts/check_privacy.py    # 公开仓隐私/密钥扫描
 ```

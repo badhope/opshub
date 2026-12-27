@@ -15,7 +15,6 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), timeout=20)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=20000")
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     return conn
 
@@ -131,6 +130,8 @@ CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
 def init_db() -> None:
     conn = connect()
     try:
+        # WAL 是数据库级持久设置，只在初始化时切换一次，避免每个请求连接都抢写锁
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
         conn.commit()
     finally:

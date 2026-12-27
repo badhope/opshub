@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -165,3 +166,41 @@ def test_inventory_rejects_bad_transport(tmp_path):
     )
     with pytest.raises(ValueError):
         inventory.Inventory(p)
+
+
+def test_version_consistency():
+    root = Path(__file__).resolve().parents[1]
+    backend = (root / "backend" / "app.py").read_text(encoding="utf-8")
+    version = re.search(r'^VERSION = "([0-9.]+)"', backend, re.M).group(1)
+    index = (root / "static" / "index.html").read_text(encoding="utf-8")
+    sw = (root / "static" / "sw.js").read_text(encoding="utf-8")
+    manifest = (root / "android" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert f"app.js?v={version}" in index and f"app.css?v={version}" in index
+    assert f"opshub-shell-v{version}" in sw and f"app.js?v={version}" in sw
+    assert f'android:versionName="{version}"' in manifest
+    major, minor, patch = (int(x) for x in version.split("."))
+    assert f'android:versionCode="{major * 10000 + minor * 100 + patch:05d}"' in manifest
+
+
+def test_inventory_validation_rejects_duplicates_and_bad_unit(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "servers:\n  - id: a\n    host: 203.0.113.5\n  - id: a\n    host: 203.0.113.6\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="重复"):
+        inventory.Inventory(p)
+    p.write_text("servers:\n  - id: a\n    host: 203.0.113.5\n    units: [bad unit; rm]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="非法 systemd 单元名"):
+        inventory.Inventory(p)
+    p.write_text("servers:\n  - id: a\n    host: 203.0.113.5\n    quick_commands: [{}]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="quick_commands"):
+        inventory.Inventory(p)
+
+
+def test_db_wal_persists_after_init(fresh_db):
+    con = db.connect()
+    try:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    finally:
+        con.close()
