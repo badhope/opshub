@@ -2,14 +2,14 @@
 # OpsHub Android WebView 壳 APK 构建脚本（零第三方依赖，仅用 Android SDK build-tools 35.0.0 + JDK 11）
 # 用法：OPSHUB_KS=/path/opshub-android.keystore OPSHUB_KS_PASS=*** \
 #       [OPSHUB_SITE_URL=https://ops.example.com/ OPSHUB_SITE_HOST=ops.example.com] \
-#       ./build_apk.sh [/path/to/OpsHub-v1.10.0.apk]
+#       ./build_apk.sh [/path/to/OpsHub-v1.11.0.apk]
 set -euo pipefail
 cd "$(dirname "$0")"
 
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
 BT="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-35/android.jar"
-OUT="${1:-$PWD/../OpsHub-v1.10.0.apk}"
+OUT="${1:-$PWD/../OpsHub-v1.11.0.apk}"
 
 if [ -z "${OPSHUB_KS:-}" ] || [ -z "${OPSHUB_KS_PASS:-}" ]; then
   echo "需要设置 OPSHUB_KS（签名 keystore 路径）与 OPSHUB_KS_PASS（签名密码）；别名可选用 OPSHUB_KS_ALIAS（默认 opshub）" >&2

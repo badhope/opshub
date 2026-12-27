@@ -34,6 +34,8 @@ const ICON_PATHS = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  container: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
+  command: '<path d="M9 6l6 6-6 6"/><circle cx="5" cy="12" r="2"/><path d="M7 12h2"/>',
 };
 
 function icon(name, size = 18, extra = '') {
@@ -52,6 +54,8 @@ const S = {
   terminal: null, pollTimer: null, lastUpdated: 0, _polling: false,
   fileServerId: '', filePath: '/', fileSeq: 0, filePreviewSeq: 0,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '', auditQuery: '',
+  containers: null, containerServerId: '', containerSeq: 0,
+  paletteOpen: false, paletteItems: [], paletteIndex: 0,
   site: { name: 'OpsHub' },
 };
 function siteName() { return (S.site && S.site.name) || 'OpsHub'; }
@@ -144,10 +148,6 @@ function loginSkySvg() {
     <g fill="#0f9d82"><circle cx="764" cy="304" r="4"/><circle cx="502" cy="338" r="3.2"/></g>
     <g fill="#d2921f"><circle cx="806" cy="522" r="3"/><circle cx="478" cy="562" r="2.6"/></g>
     <g fill="#35525f" opacity=".7"><circle cx="724" cy="624" r="2.2"/><circle cx="530" cy="236" r="2"/></g>
-    <g font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" fill="#3f5d6a" opacity=".9">
-      <text x="750" y="296" text-anchor="end">NODE 01 · 1.7%</text><text x="440" y="334" text-anchor="end">NODE 02 · 1.7%</text>
-      <text x="792" y="520" text-anchor="end">NODE 03 · 6.5%</text><text x="466" y="566" text-anchor="end">NODE 04 · 50.8%</text>
-    </g>
   </svg>`;
 }
 function orbitSvg(servers) {
@@ -253,9 +253,10 @@ function renderLogin(msg) {
     ['bell', '事件警灯', '服务失联、证书临期自动亮灯记录'],
   ];
   $('#app').innerHTML = `<div class="login-wrap">
-    <section class="login-art">
+    <section class="login-art ops3d-host">
       <div class="login-sky">${loginSkySvg()}</div>
       <div class="login-beam"></div>
+      <div class="login-3d" id="login-3d"></div>
       <div class="login-brand">${LOGO_MARK}<b id="login-brand-name">${esc(siteName())}</b><em>夜间观测站 · NIGHT OBSERVATORY</em></div>
       <div class="login-copy">
         <div class="eyebrow">NIGHT OBSERVATORY / EST. 2026</div>
@@ -291,6 +292,7 @@ function renderLogin(msg) {
     </section>
   </div>`;
   $('#login-form').addEventListener('submit', onLoginSubmit);
+  if (window.Ops3D && window.innerWidth >= 1360) window.Ops3D.mountBeacon($('#login-3d'));
   fetch('/api/site').then(r => r.json()).then(j => {
     if (j && j.name) {
       S.site = Object.assign({}, S.site, { name: j.name });
@@ -372,6 +374,7 @@ function renderShell() {
         <div class="top-right">
           <span class="top-status" id="top-status"><span class="dot ok"></span><span id="top-status-text">加载中…</span></span>
           <span class="top-updated" id="top-updated"></span>
+          <button class="icon-btn palette-btn" data-action="open-palette" title="搜索与跳转（Ctrl+K）" aria-label="搜索与跳转">${icon('search', 15)}<span class="palette-label">搜索</span><span class="kbd-hint">Ctrl K</span></button>
           <button class="icon-btn" data-action="refresh-all" title="刷新数据" aria-label="刷新数据">${icon('refresh', 16)}</button>
         </div>
       </header>
@@ -417,7 +420,7 @@ function parseRoute() {
   const seg = p.split('/').filter(Boolean);
   const name = seg[0] || 'dashboard';
   let tab = params.get('tab') || 'overview';
-  if (name === 'server' && !['overview', 'monitor', 'services', 'files', 'terminal', 'audit'].includes(tab)) tab = 'overview';
+  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'files', 'terminal', 'audit'].includes(tab)) tab = 'overview';
   return { name, id: seg[1] || '', tab, params, raw: p };
 }
 
@@ -427,7 +430,10 @@ function cleanupPage() {
     S.terminal = null;
   }
   disposeMonitorChart();
+  if (window.Ops3D) { try { window.Ops3D.unmountAll(); } catch (e) {} }
+  if (S.paletteOpen) closePalette();
   S.fileSeq += 1;
+  S.containerSeq += 1;
   S.vaultSecrets = {};
 }
 
@@ -473,6 +479,7 @@ async function onRoute() {
       if (!S.overview) { const ov = await api('/api/overview'); if (!alive()) return; S.overview = ov; }
       S.lastUpdated = Math.floor(Date.now() / 1000);
       page.innerHTML = dashboardHtml();
+      initDashboard3D();
       updateTopbar();
     } else if (r.name === 'servers') {
       if (!S.overview) { const ov = await api('/api/overview'); if (!alive()) return; S.overview = ov; }
@@ -535,12 +542,17 @@ async function pollTick() {
     if (document.querySelector('.modal-mask')) return;
     const ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
-    if (r.name === 'dashboard' || r.name === 'servers') {
+    if (r.name === 'dashboard') {
+      if (!updateDashboardLive()) {
+        const page = $('#page'); if (!page) return;
+        page.innerHTML = dashboardHtml(); initDashboard3D();
+      }
+    } else if (r.name === 'servers') {
       const page = $('#page');
       if (!page) return;
       const y = window.scrollY;
-      page.innerHTML = r.name === 'dashboard' ? dashboardHtml() : serversPageHtml();
-      if (r.name === 'servers') initServersPage();
+      page.innerHTML = serversPageHtml();
+      initServersPage();
       window.scrollTo(0, y);
     } else if (r.name === 'server' && r.tab === 'overview' && S.detail && S.detail.id === r.id) {
       try {
@@ -553,6 +565,7 @@ async function pollTick() {
         const y = window.scrollY;
         cleanupPageKeepDom();
         page.innerHTML = serverDetailHtml(d, 'overview', null);
+        initServer3D(d);
         updateNav(r);
         window.scrollTo(0, y);
       } catch (e) {}
@@ -604,18 +617,33 @@ function certItem(c) {
 
 function eventDot(level) { return level === 'critical' ? 'bad' : level === 'warning' ? 'warn' : 'ok'; }
 
+function heroTitleHtml(sm) {
+  const offline = sm.servers_total - sm.servers_online;
+  return offline === 0
+    ? `灯火通明，<br><em>${cnNum(sm.servers_total)}台机器</em>都在岗。`
+    : `还有 <em>${offline} 台</em>，<br>需要被照看。`;
+}
+function heroKpisHtml(sm) {
+  return `<div class="hero-kpi"><b>${sm.servers_online}<small>/${sm.servers_total}</small></b><span>服务器在线</span></div>
+    <div class="hero-kpi mint"><b>${sm.services_ok}<small>/${sm.services_total}</small></b><span>服务健康</span></div>
+    <div class="hero-kpi gold"><b>${sm.cert_min_days == null ? '—' : sm.cert_min_days}<small>天</small></b><span>证书最早到期</span></div>`;
+}
+function dashServicesHtml(ov) {
+  const sm = ov.summary;
+  const svcs = (ov.services || []).slice().sort((a, b) => (b.ok === false ? 1 : 0) - (a.ok === false ? 1 : 0));
+  return { meta: `${sm.services_ok} / ${sm.services_total} 正常`, list: svcs.length ? svcs.map(healthItem).join('') : '<div class="mini-empty">还没有配置健康检查</div>' };
+}
+function dashCertHtml(ov) {
+  const certs = ov.certs || [];
+  return { meta: `${certs.length} 个域名`, list: certs.length ? certs.map(certItem).join('') : '<div class="mini-empty">证书检查中…</div>' };
+}
 function dashboardHtml() {
   const ov = S.overview;
   if (!ov) return `<div class="loading-wrap"><div class="spinner"></div></div>`;
   const sm = ov.summary;
-  const offline = sm.servers_total - sm.servers_online;
-  const certs = ov.certs || [];
-  const svcs = (ov.services || []).slice().sort((a, b) => (b.ok === false ? 1 : 0) - (a.ok === false ? 1 : 0));
   const servers = ov.servers || [];
   const latestTs = servers.reduce((m, x) => Math.max(m, x.ts || 0), 0);
-  const title = offline === 0
-    ? `灯火通明，<br><em>${cnNum(sm.servers_total)}台机器</em>都在岗。`
-    : `还有 <em>${offline} 台</em>，<br>需要被照看。`;
+  const svc = dashServicesHtml(ov), cert = dashCertHtml(ov);
   return `
   <div class="page-head">
     <div><div class="eyebrow">OVERVIEW · 实时值守</div><h1>总览</h1><p class="sub">整座机房的呼吸，一屏之内。每 10 秒自动刷新。</p></div>
@@ -623,36 +651,63 @@ function dashboardHtml() {
   </div>
   <div class="dash-top">
     <div class="dash-left">
-      <section class="card hero">
+      <section class="card hero ops3d-host">
         <div class="hero-left">
           <div class="eyebrow">NETWORK PULSE · 实时</div>
-          <div class="hero-title">${title}</div>
-          <div class="hero-sub">${latestTs ? `最后采集于 ${fmtClock(latestTs)}` : '等待首次采集'} · 每 20 秒一轮 · 自动刷新</div>
-          <div class="hero-kpis">
-            <div class="hero-kpi"><b>${sm.servers_online}<small>/${sm.servers_total}</small></b><span>服务器在线</span></div>
-            <div class="hero-kpi mint"><b>${sm.services_ok}<small>/${sm.services_total}</small></b><span>服务健康</span></div>
-            <div class="hero-kpi gold"><b>${sm.cert_min_days == null ? '—' : sm.cert_min_days}<small>天</small></b><span>证书最早到期</span></div>
-          </div>
+          <div class="hero-title" id="hero-title">${heroTitleHtml(sm)}</div>
+          <div class="hero-sub" id="hero-sub">${latestTs ? `最后采集于 ${fmtClock(latestTs)}` : '等待首次采集'} · 每 20 秒一轮 · 自动刷新</div>
+          <div class="hero-kpis" id="hero-kpis">${heroKpisHtml(sm)}</div>
         </div>
+        <div class="hero-3d" id="fleet-3d"><span class="hero-3d-cap">3D OBSERVATORY · 拖拽旋转 · 点击节点进入</span></div>
         <div class="orbit">${orbitSvg(servers)}</div>
         <a class="more hero-foot-link" href="#/servers">查看观测网络 →</a>
       </section>
       <div class="servers-section">
         <div class="sec-head"><h2>云服务器 <small>${sm.servers_online} / ${sm.servers_total} ONLINE</small></h2><a class="more" href="#/servers">查看全部 →</a></div>
-        <div class="srv-grid">${servers.map(serverCard).join('')}</div>
+        <div class="srv-grid" id="dash-srv-grid">${servers.map(serverCard).join('')}</div>
       </div>
     </div>
     <aside class="dash-side">
       <div class="card side-card svc-card">
-        <div class="card-head"><h3>${icon('service', 15)} 服务健康</h3><span class="meta">${sm.services_ok} / ${sm.services_total} 正常</span></div>
-        <div class="h-list">${svcs.length ? svcs.map(healthItem).join('') : '<div class="mini-empty">还没有配置健康检查</div>'}</div>
+        <div class="card-head"><h3>${icon('service', 15)} 服务健康</h3><span class="meta" id="dash-svc-meta">${svc.meta}</span></div>
+        <div class="h-list" id="dash-svc-list">${svc.list}</div>
       </div>
       <div class="card side-card cert-card">
-        <div class="card-head"><h3>${icon('lock', 15)} 证书有效期</h3><span class="meta">${certs.length} 个域名</span></div>
-        <div>${certs.length ? certs.map(certItem).join('') : '<div class="mini-empty">证书检查中…</div>'}</div>
+        <div class="card-head"><h3>${icon('lock', 15)} 证书有效期</h3><span class="meta" id="dash-cert-meta">${cert.meta}</span></div>
+        <div id="dash-cert-list">${cert.list}</div>
       </div>
     </aside>
   </div>`;
+}
+
+function initDashboard3D() {
+  const el = $('#fleet-3d');
+  if (!el || !window.Ops3D) return;
+  const servers = (S.overview && S.overview.servers) || [];
+  const opts = { onSelect: s => { location.hash = serverHref(s.id); } };
+  window.Ops3D.mountFleet(el, servers, opts).then(ok => {
+    const host = el.closest('.ops3d-host');
+    if (host) host.classList.toggle('has-3d', !!ok);
+  }).catch(() => {});
+}
+
+function updateDashboardLive() {
+  const ov = S.overview;
+  if (!ov || !$('#dash-srv-grid')) return false;
+  const sm = ov.summary;
+  const servers = ov.servers || [];
+  const latestTs = servers.reduce((m, x) => Math.max(m, x.ts || 0), 0);
+  const ht = $('#hero-title'); if (ht) ht.innerHTML = heroTitleHtml(sm);
+  const hs = $('#hero-sub'); if (hs) hs.textContent = `${latestTs ? `最后采集于 ${fmtClock(latestTs)}` : '等待首次采集'} · 每 20 秒一轮 · 自动刷新`;
+  const hk = $('#hero-kpis'); if (hk) hk.innerHTML = heroKpisHtml(sm);
+  const g = $('#dash-srv-grid'); if (g) g.innerHTML = servers.map(serverCard).join('');
+  const svc = dashServicesHtml(ov), cert = dashCertHtml(ov);
+  const sl = $('#dash-svc-list'); if (sl) sl.innerHTML = svc.list;
+  const sme = $('#dash-svc-meta'); if (sme) sme.textContent = svc.meta;
+  const cl = $('#dash-cert-list'); if (cl) cl.innerHTML = cert.list;
+  const cme = $('#dash-cert-meta'); if (cme) cme.textContent = cert.meta;
+  if (window.Ops3D) window.Ops3D.refreshFleet(servers, { onSelect: s => { location.hash = serverHref(s.id); } });
+  return true;
 }
 
 // ==========================================================================
@@ -770,16 +825,27 @@ async function renderServerPage(r, alive = () => true) {
   }
   page.innerHTML = serverDetailHtml(d, r.tab, auditItems);
   updateNav(r);
+  if (r.tab === 'overview') initServer3D(d);
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
+  if (r.tab === 'containers') initContainersPage(d);
   if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 
+function initServer3D(d) {
+  const el = $('#node-3d');
+  if (!el || !window.Ops3D || !d) return;
+  window.Ops3D.mountNode(el, d, {}).then(ok => {
+    const host = el.closest('.ops3d-host');
+    if (host) host.classList.toggle('has-3d', !!ok);
+  }).catch(() => {});
+}
+
 function serverDetailHtml(d, tab, auditItems) {
   const online = d.online;
-  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['files', '文件'], ['terminal', '终端'], ['audit', '操作记录']];
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['terminal', '终端'], ['audit', '操作记录']];
   const tabHtml = {
-    overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d),
+    overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d), containers: containersTabHtml(d),
     files: filesTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
   }[tab] || overviewTabHtml(d);
   return `
@@ -804,6 +870,24 @@ function serverDetailHtml(d, tab, auditItems) {
   </div>
   <div class="tabs">${tabs.map(t => `<a class="tab-link ${t[0] === tab ? 'active' : ''}" href="${serverHref(d.id, t[0])}">${t[1]}</a>`).join('')}</div>
   <div id="detail-tab">${tabHtml}</div>`;
+}
+
+function nodeFallbackSvg(d) {
+  const val = v => Math.max(0, Math.min(100, Number(v) || 0));
+  const rings = [[val(d.cpu), '#d99a24', 92], [val(d.mem_pct), '#12a98c', 72], [val(d.disk_pct), '#5aa7b8', 52]];
+  const arcs = rings.map(([v, col, r]) => {
+    const C = +(2 * Math.PI * r).toFixed(1);
+    const len = +(C * v / 100).toFixed(1);
+    return `<circle cx="120" cy="120" r="${r}" fill="none" stroke="rgba(12,29,40,.08)" stroke-width="5"/><circle cx="120" cy="120" r="${r}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round" stroke-dasharray="${len} ${C}" transform="rotate(-90 120 120)" opacity="${d.online ? '.92' : '.32'}"/>`;
+  }).join('');
+  const short = esc(String(d.short || d.name || d.id || '').slice(0, 10));
+  return `<svg class="node3d-fallback-svg" viewBox="0 0 240 240" role="img" aria-label="节点资源环">
+    <defs><radialGradient id="ncore" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff2d2"/><stop offset=".55" stop-color="#e8b14a" stop-opacity=".55"/><stop offset="1" stop-color="#e3a126" stop-opacity="0"/></radialGradient></defs>
+    <circle cx="120" cy="120" r="108" fill="none" stroke="rgba(185,123,19,.18)" stroke-dasharray="2 7"/>
+    <circle cx="120" cy="120" r="50" fill="url(#ncore)"/>${arcs}
+    <rect x="102" y="76" width="36" height="88" rx="12" fill="#fbfcfc" stroke="rgba(12,29,40,.18)"/><rect x="111" y="88" width="18" height="42" rx="4" fill="#263a45" opacity=".82"/><rect x="111" y="140" width="18" height="4" rx="2" fill="${d.online ? '#12a98c' : '#d95349'}"/>
+    <text x="120" y="176" text-anchor="middle" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="#5f7581">${short}</text>
+  </svg>`;
 }
 
 function overviewTabHtml(d) {
@@ -843,6 +927,15 @@ function overviewTabHtml(d) {
         </div>
       </div>
       <div class="detail-side">
+        <div class="card node3d-card ops3d-host">
+          <div class="card-head node3d-head"><h3>${icon('cpu', 15)} 节点核心</h3><span class="meta">${d.online ? 'LIVE · ONLINE' : 'OFFLINE'}</span></div>
+          <div class="node3d-stage" id="node-3d"><div class="node3d-fallback">${nodeFallbackSvg(d)}<span>3D 核心 · 实时资源环</span></div></div>
+          <div class="node3d-legend">
+            <div><i style="background:#d99a24"></i><span>CPU</span><b>${pct(d.cpu)}</b></div>
+            <div><i style="background:#12a98c"></i><span>内存</span><b>${pct(d.mem_pct)}</b></div>
+            <div><i style="background:#5aa7b8"></i><span>磁盘</span><b>${pct(d.disk_pct)}</b></div>
+          </div>
+        </div>
         ${quick ? `<div class="card info-card"><h3>${icon('zap', 15)} 快捷命令</h3><div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px">${quick}</div><div class="text-note" style="margin-top:10px">只读诊断命令，点击立即在服务器上执行并展示输出。</div></div>` : ''}
         <div class="card side-card"><div class="card-head"><h3>${icon('bell', 15)} 最近事件</h3><a class="more" href="#/events">全部 →</a></div><div class="ev-list">${events || '<div class="mini-empty">暂无事件</div>'}</div></div>
       </div>
@@ -975,6 +1068,91 @@ function servicesTabHtml(d) {
       <div class="card-head" style="padding-bottom:10px"><h3>${icon('server', 15)} systemd 单元</h3><span class="meta">重启 / 启动 / 停止会先弹出确认</span></div>
       <div class="unit-rows">${unitRows || '<div class="mini-empty">没有登记需要监控的 systemd 单元</div>'}</div>
     </div>`;
+}
+
+function containerState(c) {
+  const st = (c.state || '').toLowerCase();
+  if (st === 'running') return { cls: 'ok', label: '运行中', dot: 'ok' };
+  if (st === 'paused') return { cls: 'warn', label: '已暂停', dot: 'warn' };
+  if (st === 'restarting') return { cls: 'warn', label: '重启中', dot: 'warn' };
+  if (st === 'dead') return { cls: 'bad', label: '异常', dot: 'bad' };
+  return { cls: 'neutral', label: st === 'exited' ? '已停止' : st === 'created' ? '已创建' : (st || '未知'), dot: '' };
+}
+
+function containerCard(c) {
+  const st = containerState(c);
+  const running = c.state === 'running';
+  const actBtn = (act, label, ico, cls = '') => `<button class="btn sm ${cls}" data-action="ctr-action" data-act="${act}" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon(ico, 12)} ${label}</button>`;
+  const stats = (c.cpu != null || c.mem_pct != null)
+    ? `<div class="ctr-stats"><span>CPU <b>${c.cpu != null ? c.cpu + '%' : '—'}</b></span><span>内存 <b>${c.mem_pct != null ? c.mem_pct + '%' : '—'}</b></span>${c.mem_usage ? `<span class="mono ctr-mem">${esc(truncate(c.mem_usage, 24))}</span>` : ''}</div>`
+    : '';
+  return `<div class="ctr-item ${running ? 'running' : ''}">
+    <div class="ctr-top"><span class="dot ${st.dot}"></span><div class="ctr-name"><b title="${esc(c.name)}">${esc(c.name)}</b><span class="mono">${esc(c.short_id || String(c.id || '').slice(0, 12))}</span></div><span class="pill ${st.cls}">${esc(st.label)}</span></div>
+    <div class="ctr-image mono" title="${esc(c.image)}">${esc(c.image || '—')}</div>
+    <div class="ctr-meta"><span>${esc(c.status || '—')}</span>${c.ports ? `<span class="mono ctr-ports" title="${esc(c.ports)}">${esc(truncate(c.ports, 36))}</span>` : ''}</div>
+    ${stats}
+    <div class="ctr-actions">
+      ${running ? actBtn('restart', '重启', 'restart') + actBtn('stop', '停止', 'stop', 'danger') : actBtn('start', '启动', 'play')}
+      <button class="btn sm ctr-log-btn" data-action="ctr-logs" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('terminal', 12)} 日志</button>
+    </div>
+  </div>`;
+}
+
+function containersTabHtml(d) {
+  return `<div class="card ctr-card">
+    <div class="ctr-bar">
+      <div><div class="ctr-title">${icon('container', 16)} Docker 容器</div><div class="ctr-sub">实时读取 ${esc(d.name)} 上的容器状态 · 启停与重启会记入操作审计</div></div>
+      <div class="ctr-summary" id="ctr-summary"><span class="chip">加载中…</span></div>
+      <button type="button" class="btn sm" data-action="ctr-refresh">${icon('refresh', 13)} 刷新</button>
+    </div>
+    <div id="ctr-list"><div class="loading-wrap"><div class="spinner"></div></div></div>
+    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；资源统计为按下按钮时的瞬时值。仅支持启动 / 停止 / 重启与查看最近 200 行日志。</div>
+  </div>`;
+}
+
+function initContainersPage(d) {
+  if (S.containerServerId !== d.id) { S.containerServerId = d.id; S.containers = null; }
+  loadContainers(d, false);
+}
+
+function renderContainers(data) {
+  const listEl = $('#ctr-list');
+  const sumEl = $('#ctr-summary');
+  if (sumEl) {
+    sumEl.innerHTML = data.available
+      ? `<span class="pill ok"><span class="dot ok"></span>${data.counts.running} 运行中</span><span class="chip">共 ${data.counts.total} 个</span>`
+      : `<span class="pill neutral">Docker 未启用</span>`;
+  }
+  if (!listEl) return;
+  if (!data.available) {
+    listEl.innerHTML = `<div class="empty ctr-empty"><div class="ctr-empty-ico">${icon('container', 28)}</div><b>${esc(data.reason || 'Docker 不可用')}</b><span>在服务器安装并启动 Docker 后，这里会自动显示容器；当前可以通过「服务」或「终端」继续管理。</span></div>`;
+    return;
+  }
+  if (!(data.containers || []).length) {
+    listEl.innerHTML = `<div class="empty"><b>这台服务器还没有 Docker 容器</b>使用 docker run 或 compose 启动容器后刷新即可看到。</div>`;
+    return;
+  }
+  listEl.innerHTML = `<div class="ctr-grid">${data.containers.map(containerCard).join('')}</div>`;
+}
+
+async function loadContainers(d, silent) {
+  const seq = ++S.containerSeq;
+  const listEl = $('#ctr-list');
+  if (!listEl) return;
+  if (!silent) listEl.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  const sumEl = $('#ctr-summary');
+  let data;
+  try { data = await api(`/api/servers/${encodeURIComponent(d.id)}/containers`); }
+  catch (e) {
+    if (seq === S.containerSeq && document.body.contains(listEl)) {
+      if (sumEl) sumEl.innerHTML = `<span class="pill bad"><span class="dot bad"></span>读取失败</span>`;
+      listEl.innerHTML = `<div class="empty"><b>读取容器失败</b>${esc(e.message)}</div>`;
+    }
+    return;
+  }
+  if (seq !== S.containerSeq || !document.body.contains(listEl)) return;
+  S.containers = data;
+  renderContainers(data);
 }
 
 function terminalTabHtml(d) {
@@ -1515,6 +1693,81 @@ function initSettingsPage() {
 }
 
 // ==========================================================================
+// 命令面板（Ctrl / Cmd + K）
+// ==========================================================================
+function paletteItems(q) {
+  const items = [];
+  NAV_ITEMS.forEach(n => items.push({ label: n.label, sub: '页面 · 前往' + n.label, href: n.href, icon: n.icon, tag: 'PAGE' }));
+  ((S.overview && S.overview.servers) || []).forEach(s => {
+    items.push({ label: s.name, sub: `${s.host} · ${s.online ? '在线 · CPU ' + pct(s.cpu) + ' · 内存 ' + pct(s.mem_pct) : '离线'}`, href: serverHref(s.id), icon: 'server', tag: s.online ? 'ONLINE' : 'OFFLINE' });
+  });
+  if (S.detail) {
+    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['terminal', '终端'], ['audit', '操作记录']];
+    tabs.forEach(t => items.push({
+      label: `${S.detail.name} · ${t[1]}`, sub: `当前节点 · 打开${t[1]}`, href: serverHref(S.detail.id, t[0]),
+      icon: t[0] === 'terminal' ? 'terminal' : t[0] === 'containers' ? 'container' : t[0] === 'files' ? 'folder' : 'server', tag: 'NODE',
+    }));
+  }
+  items.push({ label: '刷新全部数据', sub: '重新读取服务器总览', action: 'refresh', icon: 'refresh', tag: 'ACTION' });
+  items.push({ label: '重新加载当前页', sub: '刷新当前页面内容', action: 'reload', icon: 'refresh', tag: 'ACTION' });
+  const query = String(q || '').trim().toLowerCase();
+  if (!query) return items;
+  return items.filter(it => [it.label, it.sub, it.tag].join(' ').toLowerCase().includes(query));
+}
+
+function paintPaletteActive(scroll) {
+  $$('.palette-item').forEach((el, i) => el.classList.toggle('active', i === S.paletteIndex));
+  if (scroll) { const a = $('.palette-item.active'); if (a && a.scrollIntoView) a.scrollIntoView({ block: 'nearest' }); }
+}
+
+function updatePaletteList(query) {
+  S.paletteItems = paletteItems(query);
+  if (S.paletteIndex >= S.paletteItems.length) S.paletteIndex = Math.max(0, S.paletteItems.length - 1);
+  const list = $('#palette-list');
+  if (!list) return;
+  if (!S.paletteItems.length) {
+    list.innerHTML = `<div class="palette-empty">没有找到匹配的服务器或页面<br><span>试试搜索主机名、IP、终端、容器、文件或「刷新」</span></div>`;
+    return;
+  }
+  list.innerHTML = S.paletteItems.map((it, i) => `<button type="button" class="palette-item ${i === S.paletteIndex ? 'active' : ''}" data-action="palette-pick" data-palette-idx="${i}">
+    <span class="pi-ico">${icon(it.icon || 'search', 15)}</span>
+    <span class="pi-main"><b>${esc(it.label)}</b><span>${esc(it.sub || '')}</span></span>
+    <span class="pi-tag">${esc(it.tag || '')}</span>
+  </button>`).join('');
+  paintPaletteActive(true);
+}
+
+function openPalette() {
+  if (!S.me) return;
+  S.paletteOpen = true; S.paletteIndex = 0;
+  const root = $('#palette-root'); if (!root) return;
+  root.innerHTML = `<div class="palette-mask" data-action="close-palette">
+    <div class="palette" role="dialog" aria-modal="true" aria-label="搜索与跳转">
+      <div class="palette-top">${icon('search', 16)}<input id="palette-input" type="text" placeholder="搜索服务器、页面、标签或操作…" autocomplete="off" spellcheck="false"><kbd>ESC</kbd></div>
+      <div class="palette-list" id="palette-list"></div>
+      <div class="palette-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span class="mono">COMMAND PALETTE</span></div>
+    </div>
+  </div>`;
+  const input = $('#palette-input');
+  if (input) input.addEventListener('input', () => { S.paletteIndex = 0; updatePaletteList(input.value); });
+  updatePaletteList('');
+  setTimeout(() => { const el = $('#palette-input'); if (el) el.focus(); }, 30);
+}
+
+function closePalette() {
+  S.paletteOpen = false;
+  const root = $('#palette-root'); if (root) root.innerHTML = '';
+}
+
+function runPaletteIndex(idx) {
+  const it = S.paletteItems[idx]; if (!it) return;
+  closePalette();
+  if (it.href) { if (location.hash === it.href) onRoute(); else location.hash = it.href; }
+  else if (it.action === 'refresh') { const b = $('[data-action="refresh-all"]'); if (b) b.click(); }
+  else if (it.action === 'reload') onRoute();
+}
+
+// ==========================================================================
 // 全局事件委托
 // ==========================================================================
 document.addEventListener('click', async ev => {
@@ -1522,6 +1775,9 @@ document.addEventListener('click', async ev => {
   if (!t) return;
   const act = t.dataset.action;
 
+  if (act === 'close-palette') { if (ev.target === t) closePalette(); return; }
+  if (act === 'palette-pick') { runPaletteIndex(Number(t.dataset.paletteIdx)); return; }
+  if (act === 'open-palette') { openPalette(); return; }
   if (act === 'close-modal') { closeModal(); return; }
   if (act === 'modal-cancel') { closeModal(); return; }
   if (act === 'modal-ok') {
@@ -1538,7 +1794,7 @@ document.addEventListener('click', async ev => {
     try {
       S.overview = await api('/api/overview'); S.lastUpdated = Math.floor(Date.now() / 1000);
       updateTopbar();
-      if (S.route && S.route.name === 'dashboard') { const y = window.scrollY; $('#page').innerHTML = dashboardHtml(); window.scrollTo(0, y); }
+      if (S.route && S.route.name === 'dashboard') { if (!updateDashboardLive()) { const page = $('#page'); if (page) { page.innerHTML = dashboardHtml(); initDashboard3D(); } } }
       else if (S.route && S.route.name === 'servers') { const y = window.scrollY; $('#page').innerHTML = serversPageHtml(); initServersPage(); window.scrollTo(0, y); }
       else if (S.route && S.route.name === 'server') { await refreshCurrentDetail(); }
       else if (S.route && ['services', 'events', 'audit', 'vault'].includes(S.route.name)) { await onRoute(); }
@@ -1625,6 +1881,41 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'file-refresh') { if (S.detail) loadFiles(S.detail, S.filePath); return; }
+  if (act === 'ctr-refresh') { if (S.detail) loadContainers(S.detail, false); return; }
+  if (act === 'ctr-action') {
+    if (!S.detail) return;
+    const sid = S.detail.id, cid = t.dataset.cid || '', cname = t.dataset.name || cid, action = t.dataset.act;
+    const actName = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
+    const ok = await confirmDialog({
+      title: `确认${actName}容器？`,
+      message: `将在 <b>${esc(S.detail.name)}</b> 上执行 <span class="mono">docker ${esc(action)} ${esc(cid)}</span>（${esc(cname)}），操作会记入审计日志。`,
+      okText: `确认${actName}`, danger: action === 'stop',
+    });
+    if (!ok) return;
+    t.disabled = true;
+    try {
+      await api(`/api/servers/${encodeURIComponent(sid)}/containers/${encodeURIComponent(cid)}/action`, { method: 'POST', body: { action } });
+      toast(`容器已${actName}`, 'ok');
+      await loadContainers(S.detail, true);
+    } catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'ctr-logs') {
+    if (!S.detail) return;
+    const sid = S.detail.id, cid = t.dataset.cid || '', cname = t.dataset.name || cid;
+    openModal({ title: `容器日志 · ${cname}`, wide: true, html: `<div id="ctr-logs-loading"><div class="loading-wrap"><div class="spinner"></div></div></div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(sid)}/containers/${encodeURIComponent(cid)}/logs?tail=200`);
+      if (!$('#ctr-logs-loading')) return;
+      openModal({ title: `容器日志 · ${cname}`, wide: true,
+        html: `<div class="file-preview-meta"><span class="chip mono">${esc(cid)}</span><span class="chip">tail ${res.tail}</span>${res.truncated ? '<span class="chip">仅显示最近 96 KB</span>' : ''}</div><pre class="output-block ctr-logs">${esc(res.text || '（暂无日志输出）')}</pre>`,
+        foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
+    } catch (e) {
+      if ($('#ctr-logs-loading')) openModal({ title: `容器日志 · ${cname}`, html: `<div class="empty"><b>读取日志失败</b>${esc(e.message)}</div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
+    }
+    return;
+  }
   if (act === 'vault-new') { openVaultForm(null); return; }
   if (act === 'vault-edit') {
     const it = ((S.vault && S.vault.items) || []).find(x => x.id === Number(t.dataset.id));
@@ -1692,6 +1983,23 @@ document.addEventListener('click', ev => {
   if (ev.target && ev.target.matches && ev.target.matches('[data-modal-mask]')) closeModal();
 });
 document.addEventListener('keydown', ev => {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && (ev.key === 'k' || ev.key === 'K')) {
+    if (S.me) { ev.preventDefault(); if (S.paletteOpen) closePalette(); else openPalette(); }
+    return;
+  }
+  if (S.paletteOpen) {
+    if (ev.key === 'Escape') { ev.preventDefault(); closePalette(); return; }
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const n = S.paletteItems.length; if (!n) return;
+      S.paletteIndex = (S.paletteIndex + (ev.key === 'ArrowDown' ? 1 : -1) + n) % n;
+      paintPaletteActive(true);
+      return;
+    }
+    if (ev.key === 'Enter' && !ev.isComposing && document.activeElement && document.activeElement.id === 'palette-input') {
+      ev.preventDefault(); runPaletteIndex(S.paletteIndex); return;
+    }
+  }
   if (ev.key === 'Escape' && document.querySelector('.modal-mask')) closeModal();
 });
 
@@ -1739,7 +2047,9 @@ async function rerenderDetail() {
   cleanupPageKeepDom();
   $('#page').innerHTML = serverDetailHtml(d, r.tab, auditItems);
   updateNav(r);
+  if (r.tab === 'overview') initServer3D(d);
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
+  if (r.tab === 'containers') initContainersPage(d);
   if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
@@ -1750,6 +2060,7 @@ function cleanupPageKeepDom() {
     S.terminal = null;
   }
   disposeMonitorChart();
+  S.containerSeq += 1;
 }
 
 if ('serviceWorker' in navigator) {

@@ -20,13 +20,14 @@ import segno
 
 import auth
 import collector as collector_mod
+import containers
 import db
 import files
 import inventory
 import sshutil
 import vault
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -434,6 +435,56 @@ async def api_file_download(sid: str, request: Request, path: str = ""):
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
         "Cache-Control": "no-store",
     })
+
+
+# ---------------- Docker 容器 ----------------
+
+@app.get("/api/servers/{sid}/containers")
+async def api_containers(sid: str, request: Request):
+    require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    try:
+        return await containers.list_containers(s)
+    except containers.ContainerError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@app.post("/api/servers/{sid}/containers/{cid}/action")
+async def api_container_action(sid: str, cid: str, request: Request):
+    ses = require_session(request)
+    check_csrf(request, ses)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    body = await read_json(request)
+    action = str(body.get("action", ""))
+    if action not in containers.ACTIONS:
+        raise HTTPException(status_code=400, detail="不支持的容器操作")
+    try:
+        res = await containers.container_action(s, cid, action)
+    except containers.ContainerError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    label = {"start": "启动容器", "stop": "停止容器", "restart": "重启容器"}[action]
+    db.add_audit(ses["username"], label, f"{s['name']} / {cid}", (res.get("output") or action)[:400],
+                 client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/containers/{cid}/logs")
+async def api_container_logs(sid: str, cid: str, request: Request, tail: int = 200):
+    ses = require_session(request)
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    try:
+        res = await containers.container_logs(s, cid, tail=tail)
+    except containers.ContainerError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+    db.add_audit(ses["username"], "查看容器日志", f"{s['name']} / {cid}", f"tail={res['tail']}",
+                 client_ip(request), sid)
+    return res
 
 
 @app.get("/api/services")

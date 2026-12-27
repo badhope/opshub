@@ -9,6 +9,7 @@ import pyotp
 import pytest
 
 import auth
+import containers
 import db
 import files
 import inventory
@@ -302,3 +303,61 @@ def test_notify_filters_and_send_webhook():
         httpd.shutdown()
         httpd.server_close()
     assert got["body"] == payload and got["auth"] == "Bearer test" and got["path"] == "/hook"
+
+
+def test_containers_parse_and_stats():
+    out = (
+        '{"ID":"abc123def456","Names":"web","Image":"nginx:latest","State":"running","Status":"Up 2 hours","Ports":"0.0.0.0:80->80/tcp"}\n'
+        '{"ID":"ddd444eee555","Names":"db","Image":"postgres:16","State":"exited","Status":"Exited (0) 3 hours ago","Ports":""}\n'
+    )
+    items = containers.parse_ps_output(out)
+    assert [c["name"] for c in items] == ["web", "db"]
+    assert items[0]["state"] == "running" and items[0]["ports"].endswith("80/tcp")
+    stats = containers.parse_stats_output(
+        '{"ID":"abc123def456","Name":"web","CPUPerc":"1.25%","MemPerc":"3.5%","MemUsage":"50MiB / 1GiB"}\n'
+    )
+    containers.merge_stats(items, stats)
+    assert items[0]["cpu"] == 1.25 and items[0]["mem_pct"] == 3.5
+    assert items[0]["mem_usage"] == "50MiB / 1GiB" and items[1]["cpu"] is None
+    assert containers.valid_ref("abc123def456")
+    assert not containers.valid_ref("../etc")
+    assert not containers.valid_ref("bad id")
+    assert not containers.valid_ref("")
+
+
+def test_containers_commands_and_missing_docker(monkeypatch):
+    calls = []
+
+    async def fake(server, script, timeout=25.0):
+        calls.append(script)
+        if "ps -a" in script:
+            return sshutil.RunResult(0, '{"ID":"aaa111bbb222","Names":"web","Image":"nginx","State":"running","Status":"Up","Ports":"80/tcp"}\n', "", 5)
+        if "stats" in script:
+            return sshutil.RunResult(0, '{"ID":"aaa111bbb222","CPUPerc":"0.5%","MemPerc":"1.2%","MemUsage":"10MiB / 1GiB"}\n', "", 5)
+        if "logs" in script:
+            return sshutil.RunResult(0, "line1\nline2\n", "", 4)
+        return sshutil.RunResult(0, "aaa111bbb222\n", "", 5)
+
+    monkeypatch.setattr(containers.sshutil, "run_script", fake)
+    res = asyncio.run(containers.list_containers({"transport": "local"}))
+    assert res["available"] is True
+    assert res["counts"] == {"total": 1, "running": 1, "stopped": 0}
+    assert res["containers"][0]["cpu"] == 0.5
+    assert calls[0].startswith("docker ps -a --format")
+    out = asyncio.run(containers.container_action({"transport": "local"}, "aaa111bbb222", "restart"))
+    assert out["ok"] is True and "docker restart aaa111bbb222" in calls[-1]
+    logs = asyncio.run(containers.container_logs({"transport": "local"}, "aaa111bbb222", tail=999))
+    assert logs["tail"] == 500 and "line1" in logs["text"]
+    with pytest.raises(containers.ContainerError) as err:
+        asyncio.run(containers.container_action({}, "bad id", "restart"))
+    assert err.value.status == 400
+    with pytest.raises(containers.ContainerError) as err2:
+        asyncio.run(containers.container_action({}, "abc123def456", "rm"))
+    assert err2.value.status == 400
+
+    async def no_docker(server, script, timeout=25.0):
+        return sshutil.RunResult(127, "", "bash: line 1: docker: command not found", 2)
+
+    monkeypatch.setattr(containers.sshutil, "run_script", no_docker)
+    empty = asyncio.run(containers.list_containers({}))
+    assert empty["available"] is False and "未安装" in empty["reason"]

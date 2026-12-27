@@ -90,6 +90,16 @@ def main() -> int:
         r.err("缺少依赖：" + ", ".join(missing) + "（请先 pip install -r requirements.txt）")
     else:
         r.ok("运行依赖齐全")
+    required_static = [
+        "app.js", "app.css", "ops3d.js", "opsfx.js", "vendor/three.module.min.js", "vendor/three.LICENSE.txt",
+        "textures/sky.jpg", "textures/ceramic.jpg", "textures/ceramic-normal.jpg", "textures/gold.jpg",
+        "textures/gold-normal.jpg", "textures/vent.jpg", "textures/vent-normal.jpg",
+    ]
+    missing_static = [name for name in required_static if not (ROOT / "static" / name).is_file()]
+    if missing_static:
+        r.err("静态资源缺失：" + ", ".join(missing_static) + "（请完整部署 static/ 目录）")
+    else:
+        r.ok("静态资源齐全（three.js 与 7 张高清贴图）")
 
     env = read_env_file(Path(args.env_file)) if args.env_file else {}
     env.update({k: v for k, v in os.environ.items() if k.startswith("OPSHUB_")})

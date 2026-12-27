@@ -24,4 +24,4 @@ jobs:
       - name: Backend tests
         run: python -m pytest -q
       - name: Frontend syntax
-        run: node --check static/app.js
+        run: node --check static/app.js && node --check static/opsfx.js && node --check static/ops3d.js
