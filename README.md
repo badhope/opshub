@@ -2,8 +2,8 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 与 Docker 容器、收告警、管加密凭据；总览与节点页带真实数据驱动的 3D 观测核心和高清动态背景。
 
-- 版本：**v1.15.0**
-- 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts、three.js 本地打包），单进程、单文件数据库、无需在被管机安装 agent
+- 版本：**v1.16.0**
+- 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts、Fuse.js、three.js + OrbitControls + Bloom 后处理，全部本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
 
@@ -13,7 +13,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| 总览 | 服务器在线数 / 服务健康数 / 24h 事件 / 最早证书到期；3D 观测核心（真实节点刀片阵列，可拖拽旋转、悬停查看数据、点击进入节点；降级为 SVG 星座图）、资源仪表卡、服务健康与最近事件 |
+| 总览 | 服务器在线数 / 服务健康数 / 24h 事件 / 最早证书到期；3D 观测核心（真实节点刀片阵列，OrbitControls 拖拽/缩放/双击复位，Bloom 辉光后处理，悬停查看数据、点击进入节点；降级为 SVG 星座图）、资源仪表卡、服务健康与最近事件 |
 | 云服务器 | 列表（搜索 / 状态筛选）、CPU / 内存 / 磁盘 / 负载 / 运行时长 / 采集延迟 |
 | 服务器详情 | 概览（含 3D 节点核心，三环实时映射 CPU / 内存 / 磁盘）、监控曲线（1h / 6h / 24h / 72h，ECharts 本地渲染）、systemd 服务启停、Docker 容器（列表 / 启停 / 重启 / ANSI 着色日志）、只读文件浏览/预览（Pygments 语法高亮）/下载、Web 终端、操作记录 |
 | 服务状态 | 所有声明了 `health_url` 的应用服务健康检查、24h 可用率与响应延迟 |
@@ -31,8 +31,8 @@
 - **事件 Webhook**：在 `inventory.yml` 的 `notifications` 里配置 Webhook 地址与订阅事件；事件触发时异步 POST JSON（`{source, site, event}`），支持自定义请求头鉴权，失败只记日志不影响采集；敏感 URL/Token 只放私有 `inventory.yml`。
 - **监控与审计**：监控图新增 72 小时区间；操作审计支持按用户/操作/对象/详情/IP 实时搜索。
 - **Docker 容器**：服务器详情新增「容器」标签，读取 `docker ps -a` 与 `docker stats --no-stream`，支持启动 / 停止 / 重启（确认弹窗 + 写审计）和查看最近 200 行日志；容器标识严格正则校验，不执行任意 shell；被管机未安装 Docker、守护进程未运行或无权限时给出明确提示，不影响其他功能。
-- **3D 观测核心与高清贴图**：three.js r160 本地模块，总览是 6+ 节点刀片阵列、服务器详情是单节点资源环、登录页是观测信标；材质使用仓库内高清贴图（`static/textures/`：天空环境贴图、浅色陶瓷拉丝、香槟金拉丝、穿孔散热面板及对应法线贴图），经 PMREM 环境反射呈现金属与陶瓷质感。节点颜色、CPU 状态、悬停提示与点击跳转都读取真实接口数据；支持拖拽惯性、悬停弹簧抬升与浮尘弹簧回位等物理效果。
-- **全站动态背景**：高清天空层跟随指针缓慢视差平移，2D canvas 绘制观测轨道弧与物理浮尘（指针斥力、阻尼、漂移回卷）；后台标签暂停，`prefers-reduced-motion` 下保持静态帧；3D 连续慢帧时自动降低像素比保交互流畅。
+- **3D 观测核心与高清贴图**：three.js r160 本地模块 + OrbitControls + UnrealBloomPass 后处理，总览是 6+ 节点刀片阵列、服务器详情是单节点资源环、登录页是观测信标；材质使用仓库内高清贴图（`static/textures/`：天空环境贴图、浅色陶瓷拉丝、香槟金拉丝、穿孔散热面板及对应法线贴图），经 PMREM 环境反射呈现金属与陶瓷质感。节点颜色、CPU 状态、悬停提示与点击跳转都读取真实接口数据；支持拖拽旋转、滚轮缩放、双击复位、阻尼巡航、悬停弹簧抬升与浮尘弹簧回位。Emissive / LED 点缀按真实状态着色并以 HDR 驱动 Bloom，经保留透明通道的自定义合成 Pass 叠加（低曝光线性色调映射保留金/青绿饱和度）；连续慢帧先降像素比、仍慢则自动关闭 Bloom 回退直出。
+- **全站动态背景**：高清天空层跟随指针缓慢视差平移，2D canvas 绘制观测轨道弧与物理浮尘（指针斥力、阻尼、漂移回卷）；后台标签暂停，`prefers-reduced-motion` 下保持静态帧；3D 连续慢帧时先降低像素比，仍慢则关闭 Bloom 后处理回退直出保交互流畅。
 - **服务器巡检（只读）**：服务器详情新增「巡检」标签，一次只读脚本采集并解析 `ss -tulpnH` 监听端口、`ps` Top 20 进程与 `df -hP` 磁盘分区，展示协议、状态、PID/进程、CPU/内存/RSS、使用率进度条；不执行任何写操作。
 - **通知测试**：设置页新增「事件通知 Webhook」卡片，展示 inventory 中已配置通道的脱敏地址、订阅事件、鉴权头标记与启用状态；「测试」按钮发送一条 `kind=test` 的示例通知并记录操作审计，发送失败在界面提示具体原因。
 
@@ -168,7 +168,7 @@ servers:
 
 ```
 backend/        FastAPI 应用（app.py / schemas.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / notify.py / vault.py / vault_import.py）
-static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js、OrbitControls.js + 许可证）
+static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js、OrbitControls.js、postprocessing/ + 许可证）
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
 android/        零依赖 Android WebView 壳源码与 build_apk.sh
@@ -191,7 +191,7 @@ SECURITY.md     漏洞报告与部署安全底线
 | 密码哈希 | argon2-cffi | 仅使用 Argon2id |
 | 凭据加密 | cryptography.Fernet | AES-128-CBC + HMAC，密钥独立存放 0600 |
 | 监控图表 | Apache ECharts 5.5.1 | 本地 `static/vendor/echarts.min.js`（Apache-2.0，附 LICENSE） |
-| 3D 观测核心 / 相机 | three.js r160 + OrbitControls | 本地 `three.module.min.js` 与 `OrbitControls.js`（MIT）；PBR 贴图放 `static/textures/`，不请求外部 CDN；总览与节点支持拖拽旋转、滚轮缩放、双击复位与阻尼巡航 |
+| 3D 观测核心 / 相机 | three.js r160 + OrbitControls + Bloom 后处理 | 本地 `three.module.min.js`、`OrbitControls.js` 与 `postprocessing/`（MIT）；PBR 贴图放 `static/textures/`，不请求外部 CDN；总览与节点支持拖拽旋转、滚轮缩放、双击复位与阻尼巡航；隔离 Bloom 纹理 + 保透明合成 Pass + 低曝光线性色调映射，慢帧自动降级 |
 | Web 终端 / 日志前端 | xterm.js 5.3 + fit addon | 本地 vendor，附 `xterm.LICENSE.txt`；终端交互与容器日志只读着色（保留 Docker ANSI 颜色） |
 | 模糊搜索 | Fuse.js 7.1.0 | 本地 `static/vendor/fuse.min.js`（Apache-2.0，附 `fuse.LICENSE.txt`）；服务器、审计、凭据与命令面板支持模糊匹配 |
 | 文件语法高亮 | Pygments | 服务端只读高亮（monokai、仅 ≤64 KB、HTML 转义），未知类型降级纯文本 |
@@ -231,11 +231,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.15.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.16.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11500` / `versionName 1.15.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11600` / `versionName 1.16.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 

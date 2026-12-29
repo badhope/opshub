@@ -160,6 +160,13 @@ def test_pwa_assets():
     sw = (root / "sw.js").read_text(encoding="utf-8")
     assert "addEventListener('fetch'" in sw
     assert "opshub-shell-" in sw
+    for asset in (
+        "vendor/postprocessing/EffectComposer.js", "vendor/postprocessing/RenderPass.js",
+        "vendor/postprocessing/UnrealBloomPass.js", "vendor/postprocessing/AlphaBloomOutputPass.js",
+        "vendor/postprocessing/shaders/CopyShader.js",
+    ):
+        assert (root / asset).is_file(), asset
+        assert asset in sw, asset
 
 
 def test_example_inventory_loads():

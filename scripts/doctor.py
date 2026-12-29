@@ -62,6 +62,9 @@ def check_static(report: Report) -> None:
         "app.js", "app.css", "ops3d.js", "opsfx.js", "sw.js",
         "vendor/xterm.js", "vendor/xterm-addon-fit.js", "vendor/xterm.css",
         "vendor/echarts.min.js", "vendor/fuse.min.js", "vendor/three.module.min.js", "vendor/OrbitControls.js", "vendor/three.LICENSE.txt",
+        "vendor/postprocessing/EffectComposer.js", "vendor/postprocessing/RenderPass.js", "vendor/postprocessing/ShaderPass.js",
+        "vendor/postprocessing/UnrealBloomPass.js", "vendor/postprocessing/AlphaBloomOutputPass.js", "vendor/postprocessing/Pass.js",
+        "vendor/postprocessing/MaskPass.js", "vendor/postprocessing/shaders/CopyShader.js", "vendor/postprocessing/shaders/LuminosityHighPassShader.js",
         "textures/sky.jpg", "textures/ceramic.jpg", "textures/ceramic-normal.jpg",
         "textures/gold.jpg", "textures/gold-normal.jpg", "textures/vent.jpg", "textures/vent-normal.jpg",
     ]
@@ -69,7 +72,7 @@ def check_static(report: Report) -> None:
     if missing_static:
         report.err("静态资源缺失：" + ", ".join(missing_static) + "（请完整部署 static/ 目录）")
     else:
-        report.ok("静态资源齐全（xterm.js / ECharts / Fuse.js / three.js 与 7 张高清贴图）")
+        report.ok("静态资源齐全（xterm.js / ECharts / Fuse.js / three.js + Bloom 后处理与 7 张高清贴图）")
 
 
 def check_server_placeholders(report: Report, servers: list[dict], certs: list[str]) -> None:

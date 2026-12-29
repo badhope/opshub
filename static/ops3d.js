@@ -9,6 +9,8 @@
   let threePromise = null;
   let Orbit = null;
   let orbitPromise = null;
+  let Post = null;
+  let postPromise = null;
   const registry = new Map();
   const pending = new Map();
   const TEX = {
@@ -43,6 +45,28 @@
     const m = await orbitPromise;
     if (m) Orbit = m.OrbitControls || m.default || null;
     return Orbit;
+  }
+  async function loadPost() {
+    if (Post) return Post;
+    if (!postPromise) {
+      postPromise = Promise.all([
+        import('/static/vendor/postprocessing/EffectComposer.js'),
+        import('/static/vendor/postprocessing/RenderPass.js'),
+        import('/static/vendor/postprocessing/UnrealBloomPass.js'),
+        import('/static/vendor/postprocessing/AlphaBloomOutputPass.js'),
+      ]).then(([ec, rp, ub, op]) => ({
+        EffectComposer: ec.EffectComposer, RenderPass: rp.RenderPass,
+        UnrealBloomPass: ub.UnrealBloomPass, AlphaBloomOutputPass: op.AlphaBloomOutputPass,
+      })).catch(() => null);
+    }
+    Post = await postPromise;
+    return Post;
+  }
+
+  function hdrColor(hex, k) {
+    const c = new THREE.Color(hex);
+    if (k && k > 1) c.multiplyScalar(k);
+    return c;
   }
   function hexToRgb(hex) { return { r: (hex >> 16) & 255, g: (hex >> 8) & 255, b: hex & 255 }; }
   function cssHex(hex) { return '#' + hex.toString(16).padStart(6, '0'); }
@@ -195,6 +219,10 @@
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         this.renderer.setSize(w, h, false);
         this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+        if (this.composer) {
+          this.composer.setPixelRatio(this.renderer.getPixelRatio());
+          this.composer.setSize(w, h);
+        }
       },
       bind(target, type, fn, opts) { target.addEventListener(type, fn, opts); this.listeners.push([target, type, fn, opts]); },
       startLoop(fn) {
@@ -209,10 +237,17 @@
           // 连续慢帧（约 90 帧中过半超 45ms）自动降像素比，保交互流畅
           if (!downgraded) {
             frames++; if (raw > 0.045) slow++;
-            if (frames >= 90) {
-              if (slow > 45 && this.renderer.getPixelRatio() > 1.01) {
-                this.renderer.setPixelRatio(1);
-                if (this._w && this._h) this.renderer.setSize(this._w, this._h, false);
+            if (frames >= 40) {
+              if (slow > 22) {
+                if (this.renderer.getPixelRatio() > 1.01) {
+                  this.renderer.setPixelRatio(1);
+                  if (this._w && this._h) {
+                    this.renderer.setSize(this._w, this._h, false);
+                    if (this.composer) { this.composer.setPixelRatio(1); this.composer.setSize(this._w, this._h); }
+                  }
+                } else if (this.composer) {
+                  this.bloomEnabled = false;
+                }
                 downgraded = true;
               }
               frames = 0; slow = 0;
@@ -229,6 +264,7 @@
         if (this.ro) this.ro.disconnect();
         if (this.io) this.io.disconnect();
         if (this.controls) { try { this.controls.dispose(); } catch (e) {} this.controls = null; }
+        if (this.composer) { try { this.composer.dispose(); } catch (e) {} this.composer = null; this.bloomPass = null; }
         this.listeners.forEach(([t, ty, fn, op]) => t.removeEventListener(ty, fn, op));
         this.tip.remove();
         try { this.renderer.dispose(); } catch (e) {}
@@ -260,6 +296,43 @@
     return c;
   }
 
+  function makeComposer(inst, opts) {
+    const P = Post;
+    if (!P) return null;
+    try {
+      const comp = new P.EffectComposer(inst.renderer);
+      comp.setPixelRatio(inst.renderer.getPixelRatio());
+      comp.addPass(new P.RenderPass(inst.scene, inst.camera));
+      const bloom = new P.UnrealBloomPass(
+        new THREE.Vector2(inst._w || 512, inst._h || 512),
+        opts.strength, opts.radius, opts.threshold,
+      );
+      bloom.blendToInput = false;
+      comp.addPass(bloom);
+      const outPass = new P.AlphaBloomOutputPass(bloom);
+      if (opts.opacity != null) outPass.uniforms.bloomOpacity.value = opts.opacity;
+      comp.addPass(outPass);
+      inst.outPass = outPass;
+      inst.composer = comp;
+      inst.bloomPass = bloom;
+      inst.bloomEnabled = true;
+      // Final pass applies tone mapping; low-exposure linear keeps gold/mint accents saturated instead of ACES-desaturated
+      inst.renderer.toneMapping = THREE.LinearToneMapping;
+      inst.renderer.toneMappingExposure = opts.exposure != null ? opts.exposure : 0.82;
+      return comp;
+    } catch (e) {
+      console.warn('Ops3D bloom init failed:', e && e.message ? e.message : e);
+      return null;
+    }
+  }
+
+  function renderScene(inst) {
+    if (inst.composer && inst.bloomEnabled !== false) {
+      try { inst.composer.render(); return; } catch (e) { inst.bloomEnabled = false; }
+    }
+    inst.renderer.render(inst.scene, inst.camera);
+  }
+
   function stateColor(online, value) {
     if (!online) return COLORS.coral;
     if (value != null && value >= 88) return COLORS.coral;
@@ -274,6 +347,7 @@
   async function createFleet(el, servers, opts) {
     await loadThree();
     await loadOrbit();
+    await loadPost();
     const canvas = document.createElement('canvas');
     const renderer = makeRenderer(THREE, canvas);
     const scene = new THREE.Scene();
@@ -289,27 +363,29 @@
       rotateSpeed: 0.6, zoomSpeed: 0.75,
     });
     const root = new THREE.Group(); scene.add(root);
+    makeComposer(inst, { strength: 0.30, radius: 0.42, threshold: 1.85, opacity: 0.5, exposure: 0.82 });
+    const bloomOn = !!inst.composer;
     // 底座
     const base = new THREE.Mesh(latheBaseGeometry(), assets.goldMat); base.position.y = -0.02; root.add(base);
     const baseTop = new THREE.Mesh(new THREE.CylinderGeometry(1.16, 1.28, 0.12, 72), assets.ceramicMat); baseTop.position.y = 0.34; root.add(baseTop);
-    const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.026, 10, 120), new THREE.MeshBasicMaterial({ color: COLORS.cream, transparent: true, opacity: 0.85 }));
+    const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.026, 10, 120), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.cream, bloomOn ? 1.9 : 1), transparent: true, opacity: 0.85 }));
     baseGlow.rotation.x = Math.PI / 2; baseGlow.position.y = 0.405; root.add(baseGlow);
     const orbitRing = new THREE.Mesh(new THREE.TorusGeometry(2.36, 0.017, 8, 180), assets.goldMat);
     orbitRing.rotation.x = Math.PI / 2; orbitRing.scale.y = 0.83; orbitRing.position.y = 0.12; root.add(orbitRing);
-    const orbitRing2 = new THREE.Mesh(new THREE.TorusGeometry(2.72, 0.011, 8, 180), new THREE.MeshBasicMaterial({ color: COLORS.gold, transparent: true, opacity: 0.34 }));
+    const orbitRing2 = new THREE.Mesh(new THREE.TorusGeometry(2.72, 0.011, 8, 180), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.gold, bloomOn ? 3.0 : 1), transparent: true, opacity: 0.34 }));
     orbitRing2.rotation.x = Math.PI / 2; orbitRing2.scale.y = 0.83; orbitRing2.position.y = 0.10; root.add(orbitRing2);
 
     // 中央信标
     const coreGroup = new THREE.Group(); coreGroup.position.y = 1.14; root.add(coreGroup);
-    const coreMat = new THREE.MeshPhysicalMaterial({ color: 0xffe7b5, emissive: 0xffb84a, emissiveIntensity: 1.25, roughness: 0.18, metalness: 0.22, clearcoat: 1, flatShading: true });
+    const coreMat = new THREE.MeshPhysicalMaterial({ color: 0xffe7b5, emissive: 0xffb84a, emissiveIntensity: bloomOn ? 1.7 : 1.25, roughness: 0.18, metalness: 0.22, clearcoat: 1, flatShading: true });
     const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 2), coreMat); coreGroup.add(core);
     const shell = new THREE.Mesh(new THREE.SphereGeometry(0.56, 36, 26), assets.glassMat); coreGroup.add(shell);
     const coreHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: assets.glow.gold, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending }));
     coreHalo.scale.set(2.4, 2.4, 1); coreGroup.add(coreHalo);
     const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.022, 10, 100), assets.goldMat); ring1.rotation.x = 1.1; ring1.rotation.y = 0.3; coreGroup.add(ring1);
-    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.014, 8, 100), new THREE.MeshBasicMaterial({ color: COLORS.mint, transparent: true, opacity: 0.7 })); ring2.rotation.x = 0.5; ring2.rotation.z = 0.7; coreGroup.add(ring2);
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.014, 8, 100), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.mint, bloomOn ? 4.0 : 1), transparent: true, opacity: 0.7 })); ring2.rotation.x = 0.5; ring2.rotation.z = 0.7; coreGroup.add(ring2);
     const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.04, 0.5, 12), assets.goldMat); antenna.position.y = 0.65; coreGroup.add(antenna);
-    const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.075, 18, 14), new THREE.MeshBasicMaterial({ color: 0xfff2cf })); tipBall.position.y = 0.92; coreGroup.add(tipBall);
+    const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.075, 18, 14), new THREE.MeshBasicMaterial({ color: hdrColor(0xfff2cf, bloomOn ? 2.3 : 1) })); tipBall.position.y = 0.92; coreGroup.add(tipBall);
 
     // 节点
     const nodes = [];
@@ -341,10 +417,10 @@
       const panel = new THREE.Mesh(roundedBoxGeometry(0.56, 0.66, 0.028, 0.06), assets.ventMat);
       panel.position.set(0, 0.80, 0.086); panel.userData.nodeIndex = i; g.add(panel); PICK.push(panel);
       // 状态灯条（真实状态/CPU 驱动）
-      const stripMat = new THREE.MeshBasicMaterial({ color: COLORS.mint });
+      const stripMat = new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.mint, bloomOn ? 4.5 : 1) });
       const strip = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.032, 0.022), stripMat);
       strip.position.set(0, 1.12, 0.094); strip.userData.nodeIndex = i; g.add(strip); PICK.push(strip);
-      const ledMat = new THREE.MeshBasicMaterial({ color: COLORS.gold });
+      const ledMat = new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.gold, bloomOn ? 4.2 : 1) });
       [-0.18, 0, 0.18].forEach(x => { const led = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), ledMat); led.position.set(x, 0.38, 0.088); g.add(led); });
       // 光晕
       const haloMat = new THREE.SpriteMaterial({ map: assets.glow.mint, transparent: true, opacity: 0.4, depthWrite: false, blending: THREE.AdditiveBlending });
@@ -360,7 +436,7 @@
       const lineMat = new THREE.LineBasicMaterial({ color: COLORS.gold, transparent: true, opacity: 0.28 });
       const line = new THREE.Line(lineGeo, lineMat); root.add(line);
       const node = { data: s, group: g, baseX, baseY, baseZ, angle, phase: i * 1.37, lift: 0, liftV: 0, hoverTarget: 0, hovered: false,
-        stripMat, haloMat, labelMat, label, panel, body, line, linePos: arr, lineGeo, labelKey: '' };
+        stripMat, haloMat, labelMat, label, panel, body, line, linePos: arr, lineGeo, labelKey: '', colorHex: stateColor(s.online, s.cpu) };
       nodes.push(node);
     }
     function updateNodes(list, rebuild) {
@@ -368,7 +444,8 @@
       nodes.forEach((n, i) => {
         const s = (list || [])[i] || n.data; n.data = s;
         const col = stateColor(s.online, s.cpu);
-        n.stripMat.color.setHex(col);
+        n.stripMat.color.setHex(col); if (bloomOn) n.stripMat.color.multiplyScalar(4.5);
+        n.colorHex = col;
         n.haloMat.color.setHex(col);
         const key = `${s.short || s.name}|${s.online ? Math.round(s.cpu || 0) : 'off'}|${col}`;
         if (key !== n.labelKey) {
@@ -471,7 +548,7 @@
       }
       // 中央信标呼吸
       core.rotation.y += dt * 0.35; core.rotation.x += dt * 0.12;
-      coreMat.emissiveIntensity = 1.15 + Math.sin(t * 1.8) * 0.28;
+      coreMat.emissiveIntensity = bloomOn ? 1.65 + Math.sin(t * 1.8) * 0.3 : 1.15 + Math.sin(t * 1.8) * 0.28;
       coreHalo.material.opacity = 0.62 + Math.sin(t * 1.8) * 0.12;
       ring1.rotation.z += dt * 0.42; ring2.rotation.z -= dt * 0.3;
       baseGlow.material.opacity = 0.65 + Math.sin(t * 1.4) * 0.18;
@@ -526,7 +603,7 @@
         pPos[i * 3 + 2] = Math.sin(a) * r * 0.80;
       }
       pGeo.attributes.position.needsUpdate = true;
-      inst.renderer.render(inst.scene, inst.camera);
+      renderScene(inst);
     });
     inst.dispose = ((orig) => function () {
       orig.call(this);
@@ -538,10 +615,10 @@
       pGeo.dispose();
     })(inst.dispose);
     inst.state = () => ({
-      kind: 'fleet', active: true, blades: nodes.length, servers: nodes.map(n => ({ id: n.data.id, online: !!n.data.online, cpu: n.data.cpu, color: '#' + n.stripMat.color.getHexString() })),
+      kind: 'fleet', active: true, blades: nodes.length, servers: nodes.map(n => ({ id: n.data.id, online: !!n.data.online, cpu: n.data.cpu, color: '#' + (n.colorHex != null ? n.colorHex.toString(16).padStart(6, '0') : n.stripMat.color.getHexString()) })),
       rotation: controls ? controls.getAzimuthalAngle() : 0,
       distance: controls ? inst.camera.position.distanceTo(controls.target) : 0,
-      orbit: !!controls, canvas: [inst.canvas.width, inst.canvas.height],
+      orbit: !!controls, bloom: !!(inst.composer && inst.bloomEnabled !== false), canvas: [inst.canvas.width, inst.canvas.height],
     });
     return inst;
   }
@@ -552,6 +629,7 @@
   async function createNode(el, detail) {
     await loadThree();
     await loadOrbit();
+    await loadPost();
     const canvas = document.createElement('canvas');
     const renderer = makeRenderer(THREE, canvas);
     const scene = new THREE.Scene();
@@ -566,9 +644,11 @@
       rotateSpeed: 0.65, zoomSpeed: 0.75, dampingFactor: 0.085,
     });
     const root = new THREE.Group(); scene.add(root);
+    makeComposer(inst, { strength: 0.28, radius: 0.38, threshold: 1.55, opacity: 0.45, exposure: 0.82 });
+    const bloomOn = !!inst.composer;
     const base = new THREE.Mesh(latheBaseGeometry(), assets.goldMat); base.scale.setScalar(1.02); root.add(base);
     const baseTop = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 1.06, 0.10, 64), assets.ceramicMat); baseTop.position.y = 0.35; root.add(baseTop);
-    const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.024, 8, 100), new THREE.MeshBasicMaterial({ color: COLORS.cream, transparent: true, opacity: 0.8 }));
+    const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.024, 8, 100), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.cream, bloomOn ? 1.9 : 1), transparent: true, opacity: 0.8 }));
     baseGlow.rotation.x = Math.PI / 2; baseGlow.position.y = 0.41; root.add(baseGlow);
     // 中央塔
     const tower = new THREE.Group(); root.add(tower);
@@ -577,14 +657,14 @@
     const capBot = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.055, 0.30), assets.goldMat); capBot.position.y = 0.38; tower.add(capBot);
     const panel = new THREE.Mesh(roundedBoxGeometry(0.72, 1.04, 0.035, 0.08), assets.ventMat); panel.position.set(0, 1.58, 0.158); tower.add(panel);
     const panel2 = new THREE.Mesh(roundedBoxGeometry(0.72, 0.28, 0.03, 0.05), assets.ventMat); panel2.position.set(0, 0.82, 0.158); tower.add(panel2);
-    const stripMat = new THREE.MeshBasicMaterial({ color: COLORS.mint });
+    const stripMat = new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.mint, bloomOn ? 5.0 : 1) });
     const strip = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.04, 0.026), stripMat); strip.position.set(0, 2.24, 0.166); tower.add(strip);
-    const ledMat = new THREE.MeshBasicMaterial({ color: COLORS.gold });
+    const ledMat = new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.gold, bloomOn ? 4.8 : 1) });
     [-0.22, -0.07, 0.08, 0.23].forEach(x => { const led = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), ledMat); led.position.set(x, 0.64, 0.165); tower.add(led); });
     const haloMat = new THREE.SpriteMaterial({ map: assets.glow.mint, transparent: true, opacity: 0.42, depthWrite: false, blending: THREE.AdditiveBlending });
     const halo = new THREE.Sprite(haloMat); halo.scale.set(3.0, 3.6, 1); halo.position.set(0, 1.5, -0.35); tower.add(halo);
     const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.05, 0.48, 12), assets.goldMat); antenna.position.y = 2.78; tower.add(antenna);
-    const tipMat = new THREE.MeshBasicMaterial({ color: 0xfff0cb }); const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.085, 18, 14), tipMat); tipBall.position.y = 3.04; tower.add(tipBall);
+    const tipMat = new THREE.MeshBasicMaterial({ color: hdrColor(0xfff0cb, bloomOn ? 2.4 : 1) }); const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.085, 18, 14), tipMat); tipBall.position.y = 3.04; tower.add(tipBall);
     // 数据环（真实 CPU / 内存 / 磁盘百分比）
     const ringDefs = [
       { key: 'cpu', radius: 1.02, y: 1.10, tube: 0.032, color: COLORS.gold, tilt: 0.18, spin: 0.25 },
@@ -654,11 +734,11 @@
       detail = d || detail; if (!detail) return;
       const online = !!detail.online;
       const col = stateColor(online, detail.cpu);
-      stripMat.color.setHex(col);
+      stripMat.color.setHex(col); if (bloomOn) stripMat.color.multiplyScalar(5.0);
       const key = colorKey(col);
       haloMat.map = assets.glow[key]; haloMat.color.setHex(col); haloMat.needsUpdate = true;
       setRing(rings[0], detail.cpu); setRing(rings[1], detail.mem_pct); setRing(rings[2], detail.disk_pct);
-      ringDefs.forEach((def, i) => { rings[i].arcMat.color.setHex(!online ? 0xa9b7be : def.color); });
+      ringDefs.forEach((def, i) => { rings[i].arcMat.color.setHex(!online ? 0xa9b7be : def.color); if (bloomOn && online) rings[i].arcMat.color.multiplyScalar(i === 0 ? 3.2 : i === 2 ? 3.4 : 3.8); });
     }
     updateDetail(detail);
     inst.update = (d) => { if (!d) return; updateDetail(d); };
@@ -691,9 +771,9 @@
         inst.tip.style.left = tx + 'px';
         inst.tip.style.top = ty + 'px';
       }
-      inst.renderer.render(inst.scene, inst.camera);
+      renderScene(inst);
     });
-    function coreHaloPulse(t) { tipMat.color.setHSL(0.11, 0.8, 0.82 + Math.sin(t * 2) * 0.06); }
+    function coreHaloPulse(t) { tipMat.color.setHSL(0.11, 0.8, 0.82 + Math.sin(t * 2) * 0.06); if (bloomOn) tipMat.color.multiplyScalar(2.4); }
     inst.dispose = ((orig) => function () {
       orig.call(this);
       rings.forEach(r => { r.arc.geometry.dispose(); r.track.geometry.dispose(); r.arcMat.dispose(); r.track.material.dispose(); r.bead.geometry.dispose(); });
@@ -704,7 +784,7 @@
     })(inst.dispose);
     inst.state = () => ({
       kind: 'node', active: true, serverId: detail && detail.id, online: !!(detail && detail.online), cpu: detail && detail.cpu, mem_pct: detail && detail.mem_pct, disk_pct: detail && detail.disk_pct,
-      rotation: controls ? controls.getAzimuthalAngle() : 0, distance: controls ? inst.camera.position.distanceTo(controls.target) : 0, orbit: !!controls, hover: hover,
+      rotation: controls ? controls.getAzimuthalAngle() : 0, distance: controls ? inst.camera.position.distanceTo(controls.target) : 0, orbit: !!controls, bloom: !!(inst.composer && inst.bloomEnabled !== false), hover: hover,
       rings: rings.map(r => ({ key: r.key, pct: Math.round(r.value * 10) / 10 })), canvas: [inst.canvas.width, inst.canvas.height],
     });
     return inst;
@@ -715,6 +795,7 @@
   // =========================================================================
   async function createBeacon(el) {
     await loadThree();
+    await loadPost();
     const canvas = document.createElement('canvas');
     const renderer = makeRenderer(THREE, canvas);
     const scene = new THREE.Scene();
@@ -724,30 +805,32 @@
     scene.environment = assets.env; setupLights(scene);
     const inst = baseInstance('login', el, renderer, scene, camera);
     const root = new THREE.Group(); scene.add(root);
+    makeComposer(inst, { strength: 0.36, radius: 0.46, threshold: 1.4, opacity: 0.5, exposure: 0.82 });
+    const bloomOn = !!inst.composer;
     root.position.set(0, -0.10, 0); root.scale.setScalar(0.9);
     // 底座
     const base = new THREE.Mesh(latheBaseGeometry(), assets.goldMat); base.scale.setScalar(0.95); root.add(base);
     const baseTop = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.02, 0.1, 64), assets.ceramicMat); baseTop.position.y = 0.35; root.add(baseTop);
-    const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.024, 8, 100), new THREE.MeshBasicMaterial({ color: COLORS.cream, transparent: true, opacity: 0.85 }));
+    const baseGlow = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.024, 8, 100), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.cream, bloomOn ? 1.9 : 1), transparent: true, opacity: 0.85 }));
     baseGlow.rotation.x = Math.PI / 2; baseGlow.position.y = 0.41; root.add(baseGlow);
     // 中央信标
     const coreGroup = new THREE.Group(); coreGroup.position.y = 1.55; root.add(coreGroup);
-    const coreMat = new THREE.MeshPhysicalMaterial({ color: 0xffc970, emissive: 0xff9b2e, emissiveIntensity: 1.15, roughness: 0.22, metalness: 0.42, clearcoat: 1, flatShading: true });
+    const coreMat = new THREE.MeshPhysicalMaterial({ color: 0xffc970, emissive: 0xff9b2e, emissiveIntensity: bloomOn ? 1.25 : 1.15, roughness: 0.22, metalness: 0.42, clearcoat: 1, flatShading: true });
     const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.56, 2), coreMat); coreGroup.add(core);
     const shell = new THREE.Mesh(new THREE.SphereGeometry(0.74, 40, 28), assets.glassMat); coreGroup.add(shell);
     const haloMat = new THREE.SpriteMaterial({ map: assets.glow.gold, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending });
     const halo = new THREE.Sprite(haloMat); halo.scale.set(3.2, 3.2, 1); coreGroup.add(halo);
     const gimbal1 = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.034, 12, 120), assets.goldMat); gimbal1.rotation.x = 1.15; gimbal1.rotation.y = 0.2; coreGroup.add(gimbal1);
     const gimbal2 = new THREE.Mesh(new THREE.TorusGeometry(1.30, 0.022, 8, 120), assets.goldMat); gimbal2.rotation.x = 0.45; gimbal2.rotation.z = 0.85; coreGroup.add(gimbal2);
-    const gimbal3 = new THREE.Mesh(new THREE.TorusGeometry(1.52, 0.014, 8, 120), new THREE.MeshBasicMaterial({ color: COLORS.mint, transparent: true, opacity: 0.72 })); gimbal3.rotation.x = 1.5; gimbal3.rotation.z = 0.3; coreGroup.add(gimbal3);
-    const gimbal4 = new THREE.Mesh(new THREE.TorusGeometry(1.76, 0.010, 6, 120), new THREE.MeshBasicMaterial({ color: COLORS.gold, transparent: true, opacity: 0.35 })); gimbal4.rotation.x = 0.25; gimbal4.rotation.y = 0.7; coreGroup.add(gimbal4);
+    const gimbal3 = new THREE.Mesh(new THREE.TorusGeometry(1.52, 0.014, 8, 120), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.mint, bloomOn ? 3.5 : 1), transparent: true, opacity: 0.72 })); gimbal3.rotation.x = 1.5; gimbal3.rotation.z = 0.3; coreGroup.add(gimbal3);
+    const gimbal4 = new THREE.Mesh(new THREE.TorusGeometry(1.76, 0.010, 6, 120), new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.gold, bloomOn ? 2.8 : 1), transparent: true, opacity: 0.35 })); gimbal4.rotation.x = 0.25; gimbal4.rotation.y = 0.7; coreGroup.add(gimbal4);
     // 垂直陶瓷立柱
     const pillar = new THREE.Mesh(roundedBoxGeometry(0.44, 1.58, 0.2, 0.1), assets.ceramicMat); pillar.position.y = 0.95; root.add(pillar);
     const pillarPanel = new THREE.Mesh(roundedBoxGeometry(0.26, 0.66, 0.025, 0.045), assets.ventMat); pillarPanel.position.set(0, 1.02, 0.115); root.add(pillarPanel);
-    const stripMat = new THREE.MeshBasicMaterial({ color: COLORS.mint });
+    const stripMat = new THREE.MeshBasicMaterial({ color: hdrColor(COLORS.mint, bloomOn ? 4.0 : 1) });
     const strip = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.03, 0.02), stripMat); strip.position.set(0, 1.8, 0.13); root.add(strip);
     const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.055, 0.58, 12), assets.goldMat); antenna.position.y = 2.8; root.add(antenna);
-    const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.095, 18, 14), new THREE.MeshBasicMaterial({ color: 0xfff2cf })); tipBall.position.y = 3.12; root.add(tipBall);
+    const tipBall = new THREE.Mesh(new THREE.SphereGeometry(0.095, 18, 14), new THREE.MeshBasicMaterial({ color: hdrColor(0xfff2cf, bloomOn ? 2.2 : 1) })); tipBall.position.y = 3.12; root.add(tipBall);
     const tipHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: assets.glow.gold, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending })); tipHalo.scale.set(1.2, 1.2, 1); tipHalo.position.y = 3.12; root.add(tipHalo);
 
     // 轨道粒子
@@ -771,11 +854,11 @@
       root.rotation.y = Math.sin(t * 0.22) * 0.26 + px * 0.18;
       root.rotation.x = Math.sin(t * 0.17) * 0.05 + py * 0.09;
       core.rotation.y += dt * 0.32; core.rotation.x += dt * 0.10;
-      coreMat.emissiveIntensity = 1.32 + Math.sin(t * 1.7) * 0.3;
+      coreMat.emissiveIntensity = bloomOn ? 1.3 + Math.sin(t * 1.7) * 0.32 : 1.32 + Math.sin(t * 1.7) * 0.3;
       haloMat.opacity = 0.68 + Math.sin(t * 1.7) * 0.12;
       gimbal1.rotation.z += dt * 0.38; gimbal2.rotation.z -= dt * 0.26; gimbal3.rotation.z += dt * 0.16; gimbal4.rotation.z -= dt * 0.1;
       baseGlow.material.opacity = 0.66 + Math.sin(t * 1.4) * 0.17;
-      stripMat.color.setHSL(0.46, 0.72, 0.42 + Math.sin(t * 1.5) * 0.06);
+      stripMat.color.setHSL(0.46, 0.72, 0.42 + Math.sin(t * 1.5) * 0.06); if (bloomOn) stripMat.color.multiplyScalar(4.0);
       tipHalo.material.opacity = 0.55 + Math.sin(t * 2.1) * 0.2;
       for (let i = 0; i < PCOUNT; i++) {
         const p = parts[i]; p.vy += (p.y0 - p.y) * 1.2 * dt - p.vy * 2.0 * dt; p.y += p.vy * dt;
@@ -783,7 +866,7 @@
         pPos[i * 3] = Math.cos(a) * rr; pPos[i * 3 + 1] = p.y + Math.sin(t * 0.9 + p.ph) * 0.08; pPos[i * 3 + 2] = Math.sin(a) * rr;
       }
       pGeo.attributes.position.needsUpdate = true;
-      inst.renderer.render(inst.scene, inst.camera);
+      renderScene(inst);
     });
     inst.dispose = ((orig) => function () {
       orig.call(this);
@@ -792,7 +875,7 @@
       Object.values(assets.glow).forEach(x => x.dispose()); assets.dot.dispose(); assets.textures.forEach(x => { try { x.dispose(); } catch (e) {} });
       pGeo.dispose();
     })(inst.dispose);
-    inst.state = () => ({ kind: 'login', active: true, canvas: [inst.canvas.width, inst.canvas.height] });
+    inst.state = () => ({ kind: 'login', active: true, bloom: !!(inst.composer && inst.bloomEnabled !== false), canvas: [inst.canvas.width, inst.canvas.height] });
     return inst;
   }
 
