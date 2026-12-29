@@ -61,7 +61,7 @@ def check_static(report: Report) -> None:
     required_static = [
         "app.js", "app.css", "ops3d.js", "opsfx.js", "sw.js",
         "vendor/xterm.js", "vendor/xterm-addon-fit.js", "vendor/xterm.css",
-        "vendor/echarts.min.js", "vendor/fuse.min.js", "vendor/three.module.min.js", "vendor/three.LICENSE.txt",
+        "vendor/echarts.min.js", "vendor/fuse.min.js", "vendor/three.module.min.js", "vendor/OrbitControls.js", "vendor/three.LICENSE.txt",
         "textures/sky.jpg", "textures/ceramic.jpg", "textures/ceramic-normal.jpg",
         "textures/gold.jpg", "textures/gold-normal.jpg", "textures/vent.jpg", "textures/vent-normal.jpg",
     ]

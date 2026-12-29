@@ -7,6 +7,8 @@
   if (typeof window === 'undefined' || !window.WebGLRenderingContext) return;
   let THREE = null;
   let threePromise = null;
+  let Orbit = null;
+  let orbitPromise = null;
   const registry = new Map();
   const pending = new Map();
   const TEX = {
@@ -34,6 +36,13 @@
     if (!threePromise) threePromise = import('/static/vendor/three.module.min.js');
     THREE = await threePromise;
     return THREE;
+  }
+  async function loadOrbit() {
+    if (Orbit) return Orbit;
+    if (!orbitPromise) orbitPromise = import('/static/vendor/OrbitControls.js').catch(() => null);
+    const m = await orbitPromise;
+    if (m) Orbit = m.OrbitControls || m.default || null;
+    return Orbit;
   }
   function hexToRgb(hex) { return { r: (hex >> 16) & 255, g: (hex >> 8) & 255, b: hex & 255 }; }
   function cssHex(hex) { return '#' + hex.toString(16).padStart(6, '0'); }
@@ -219,6 +228,7 @@
         cancelAnimationFrame(this.raf);
         if (this.ro) this.ro.disconnect();
         if (this.io) this.io.disconnect();
+        if (this.controls) { try { this.controls.dispose(); } catch (e) {} this.controls = null; }
         this.listeners.forEach(([t, ty, fn, op]) => t.removeEventListener(ty, fn, op));
         this.tip.remove();
         try { this.renderer.dispose(); } catch (e) {}
@@ -228,29 +238,26 @@
     return inst;
   }
 
-  function bindDrag(inst, onDelta, onTap) {
-    const cv = inst.canvas;
-    let dragging = false, moved = 0, lastX = 0, lastY = 0, downAt = 0;
-    inst.bind(cv, 'pointerdown', e => {
-      if (e.button != null && e.button !== 0) return;
-      dragging = true; moved = 0; lastX = e.clientX; lastY = e.clientY; downAt = Date.now();
-      try { cv.setPointerCapture(e.pointerId); } catch (err) {}
-    });
-    inst.bind(cv, 'pointermove', e => {
-      if (!dragging) return;
-      const dx = e.clientX - lastX, dy = e.clientY - lastY; lastX = e.clientX; lastY = e.clientY;
-      moved += Math.abs(dx) + Math.abs(dy);
-      onDelta(dx, dy);
-    });
-    const end = e => {
-      if (!dragging) return;
-      dragging = false;
-      try { cv.releasePointerCapture(e.pointerId); } catch (err) {}
-      if (moved < 6 && Date.now() - downAt < 600 && onTap) onTap(e);
-    };
-    inst.bind(cv, 'pointerup', end);
-    inst.bind(cv, 'pointercancel', () => { dragging = false; });
-    inst.bind(cv, 'pointerleave', () => { if (!dragging) onDelta(0, 0, true); });
+  function makeControls(inst, opts) {
+    const C = Orbit;
+    if (!C) return null;
+    const c = new C(inst.camera, inst.canvas);
+    c.enableDamping = true;
+    c.dampingFactor = opts.dampingFactor || 0.08;
+    c.enablePan = false;
+    c.rotateSpeed = opts.rotateSpeed || 0.65;
+    c.zoomSpeed = opts.zoomSpeed || 0.72;
+    c.minDistance = opts.minDistance;
+    c.maxDistance = opts.maxDistance;
+    c.minPolarAngle = opts.minPolarAngle;
+    c.maxPolarAngle = opts.maxPolarAngle;
+    c.target.set(opts.target[0], opts.target[1], opts.target[2]);
+    c.autoRotateSpeed = opts.autoRotateSpeed || 0.38;
+    c.autoRotate = !!opts.autoRotate;
+    c.update();
+    c.saveState();
+    inst.controls = c;
+    return c;
   }
 
   function stateColor(online, value) {
@@ -266,15 +273,21 @@
   // =========================================================================
   async function createFleet(el, servers, opts) {
     await loadThree();
+    await loadOrbit();
     const canvas = document.createElement('canvas');
     const renderer = makeRenderer(THREE, canvas);
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
-    camera.position.set(0, 4.25, 7.5); camera.lookAt(0, 0.45, 0);
+    camera.position.set(0, 4.3, 7.5);
     const assets = await buildAssets(renderer);
     scene.environment = assets.env;
     setupLights(scene);
     const inst = baseInstance('fleet', el, renderer, scene, camera);
+    const controls = makeControls(inst, {
+      target: [0, 0.55, 0], minDistance: 5.0, maxDistance: 11.5,
+      minPolarAngle: 0.55, maxPolarAngle: 1.38, autoRotate: true, autoRotateSpeed: 0.38,
+      rotateSpeed: 0.6, zoomSpeed: 0.75,
+    });
     const root = new THREE.Group(); scene.add(root);
     // 底座
     const base = new THREE.Mesh(latheBaseGeometry(), assets.goldMat); base.position.y = -0.02; root.add(base);
@@ -388,11 +401,16 @@
     const pts = new THREE.Points(pGeo, new THREE.PointsMaterial({ size: 0.075, map: assets.dot, vertexColors: true, transparent: true, opacity: 0.62, depthWrite: false, blending: THREE.AdditiveBlending }));
     root.add(pts);
 
-    // 旋转 / 悬停 / 拖拽
-    let rot = 0.15, rotVel = 0.12, targetTiltX = 0.0, tiltX = 0.0, lastInteract = 0;
+    // 悬停 / 点击 / 相机轨道（three.js OrbitControls：拖拽旋转、滚轮缩放、阻尼）
+    let lastInteract = performance.now();
+    let down = null;
     const raycaster = new THREE.Raycaster(); const ndc = new THREE.Vector2();
-    let hoverIndex = -1; let draggingState = false;
+    let hoverIndex = -1;
     const optsRef = { onSelect: opts && opts.onSelect };
+    if (controls) {
+      controls.addEventListener('start', () => { lastInteract = performance.now(); inst.canvas.style.cursor = 'grabbing'; });
+      controls.addEventListener('end', () => { lastInteract = performance.now(); inst.canvas.style.cursor = hoverIndex >= 0 ? 'pointer' : 'grab'; });
+    }
     function pickAt(clientX, clientY) {
       const r = inst.canvas.getBoundingClientRect();
       if (!r.width || !r.height) return -1;
@@ -413,27 +431,31 @@
         inst.tip.innerHTML = `<div class="ops3d-tip-head"><b>${(s.name || s.id).replace(/[<>&]/g, '')}</b>${state}</div>
           <div class="ops3d-tip-meta mono">${(s.host || '').replace(/[<>&]/g, '')}${s.region ? ' · ' + String(s.region).replace(/[<>&]/g, '') : ''}</div>
           ${s.online ? `<div class="ops3d-tip-metrics"><span>CPU <b>${s.cpu != null ? Math.round(s.cpu * 10) / 10 + '%' : '—'}</b></span><span>内存 <b>${s.mem_pct != null ? Math.round(s.mem_pct * 10) / 10 + '%' : '—'}</b></span><span>磁盘 <b>${s.disk_pct != null ? Math.round(s.disk_pct * 10) / 10 + '%' : '—'}</b></span></div>` : `<div class="ops3d-tip-metrics"><span>最后采集 ${s.ts ? timeAgoShort(s.ts) : '未知'}</span></div>`}
-          <div class="ops3d-tip-hint">点击进入这台服务器 →</div>`;
+          <div class="ops3d-tip-hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 点击进入</div>`;
         inst.tip.hidden = false;
       } else inst.tip.hidden = true;
     }
     function timeAgoShort(ts) { const d = Math.max(0, Math.floor(Date.now() / 1000 - ts)); return d < 60 ? '刚刚' : d < 3600 ? Math.floor(d / 60) + ' 分钟前' : Math.floor(d / 3600) + ' 小时前'; }
-    bindDrag(inst, (dx, dy, isLeave) => {
-      if (isLeave) return;
-      draggingState = true;
-      rot += dx * 0.0065; rotVel = Math.max(-2.6, Math.min(2.6, rotVel + dx * 0.028));
-      targetTiltX = Math.max(-0.22, Math.min(0.22, targetTiltX + dy * 0.0022));
-      lastInteract = performance.now();
-    }, e => {
-      draggingState = false;
-      if (hoverIndex >= 0 && nodes[hoverIndex]) {
-        const s = nodes[hoverIndex].data;
-        if (optsRef.onSelect) optsRef.onSelect(s); else window.location.hash = '#/server/' + encodeURIComponent(s.id);
+    inst.bind(inst.canvas, 'pointermove', e => { if (e.buttons) return; setHover(pickAt(e.clientX, e.clientY)); });
+    inst.bind(inst.canvas, 'pointerleave', () => { if (!down) setHover(-1); });
+    inst.bind(inst.canvas, 'dblclick', () => { if (controls) { controls.reset(); lastInteract = performance.now(); } });
+    inst.bind(inst.canvas, 'pointerdown', e => {
+      if (e.button != null && e.button !== 0) return;
+      down = { x: e.clientX, y: e.clientY, t: performance.now() };
+    });
+    inst.bind(inst.canvas, 'pointerup', e => {
+      if (!down) return;
+      const moved = Math.abs(e.clientX - down.x) + Math.abs(e.clientY - down.y);
+      const held = performance.now() - down.t;
+      down = null;
+      if (moved < 6 && held < 600) {
+        const idx = pickAt(e.clientX, e.clientY);
+        if (idx >= 0 && nodes[idx]) {
+          const s = nodes[idx].data;
+          if (optsRef.onSelect) optsRef.onSelect(s); else window.location.hash = '#/server/' + encodeURIComponent(s.id);
+        }
       }
     });
-    inst.bind(inst.canvas, 'pointermove', e => { if (e.buttons) return; const idx = pickAt(e.clientX, e.clientY); setHover(idx); });
-    inst.bind(inst.canvas, 'pointerdown', () => { inst.canvas.style.cursor = 'grabbing'; });
-    inst.bind(inst.canvas, 'pointerup', () => { if (hoverIndex < 0) inst.canvas.style.cursor = 'grab'; });
     inst.canvas.style.cursor = 'grab';
 
     inst.update = (list, nextOpts) => {
@@ -443,11 +465,10 @@
       key = newKey;
     };
     inst.startLoop((dt, t) => {
-      if (performance.now() - lastInteract > 1600) rotVel += (0.12 - rotVel) * Math.min(1, dt * 1.2);
-      rot += rotVel * dt; rotVel *= Math.pow(0.925, dt * 60);
-      tiltX += (targetTiltX - tiltX) * Math.min(1, dt * 4);
-      targetTiltX += (0 - targetTiltX) * Math.min(1, dt * 0.8);
-      root.rotation.y = rot; root.rotation.x = tiltX;
+      if (controls) {
+        controls.autoRotate = hoverIndex < 0 && performance.now() - lastInteract > 1400;
+        controls.update();
+      }
       // 中央信标呼吸
       core.rotation.y += dt * 0.35; core.rotation.x += dt * 0.12;
       coreMat.emissiveIntensity = 1.15 + Math.sin(t * 1.8) * 0.28;
@@ -485,8 +506,11 @@
         }
       });
       if (tipPos) {
-        const tx = Math.max(90, Math.min((inst._w || 400) - 90, tipPos.x));
-        const ty = Math.max(100, tipPos.y);
+        const w = inst._w || 400, h = inst._h || 320;
+        const tw = inst.tip.offsetWidth || 220, th = inst.tip.offsetHeight || 112;
+        const half = Math.min(tw / 2 + 8, w / 2);
+        const tx = Math.max(half, Math.min(w - half, tipPos.x));
+        const ty = Math.max(th + 12, Math.min(h - 12, tipPos.y));
         inst.tip.style.left = tx + 'px'; inst.tip.style.top = ty + 'px';
       }
       // 浮尘：轨道角速度 + 竖直弹簧回位 + 微幅漂移
@@ -515,7 +539,9 @@
     })(inst.dispose);
     inst.state = () => ({
       kind: 'fleet', active: true, blades: nodes.length, servers: nodes.map(n => ({ id: n.data.id, online: !!n.data.online, cpu: n.data.cpu, color: '#' + n.stripMat.color.getHexString() })),
-      rotation: rot, canvas: [inst.canvas.width, inst.canvas.height],
+      rotation: controls ? controls.getAzimuthalAngle() : 0,
+      distance: controls ? inst.camera.position.distanceTo(controls.target) : 0,
+      orbit: !!controls, canvas: [inst.canvas.width, inst.canvas.height],
     });
     return inst;
   }
@@ -525,14 +551,20 @@
   // =========================================================================
   async function createNode(el, detail) {
     await loadThree();
+    await loadOrbit();
     const canvas = document.createElement('canvas');
     const renderer = makeRenderer(THREE, canvas);
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 80);
-    camera.position.set(0, 1.85, 6.9); camera.lookAt(0, 1.55, 0);
+    camera.position.set(0, 2.3, 6.7);
     const assets = await buildAssets(renderer);
     scene.environment = assets.env; setupLights(scene);
     const inst = baseInstance('node', el, renderer, scene, camera);
+    const controls = makeControls(inst, {
+      target: [0, 1.5, 0], minDistance: 4.2, maxDistance: 9.5,
+      minPolarAngle: 0.78, maxPolarAngle: 1.54, autoRotate: true, autoRotateSpeed: 0.55,
+      rotateSpeed: 0.65, zoomSpeed: 0.75, dampingFactor: 0.085,
+    });
     const root = new THREE.Group(); scene.add(root);
     const base = new THREE.Mesh(latheBaseGeometry(), assets.goldMat); base.scale.setScalar(1.02); root.add(base);
     const baseTop = new THREE.Mesh(new THREE.CylinderGeometry(0.98, 1.06, 0.10, 64), assets.ceramicMat); baseTop.position.y = 0.35; root.add(baseTop);
@@ -582,28 +614,31 @@
     const pts = new THREE.Points(pGeo, new THREE.PointsMaterial({ size: 0.07, map: assets.dot, vertexColors: true, transparent: true, opacity: 0.58, depthWrite: false, blending: THREE.AdditiveBlending }));
     root.add(pts);
 
-    let rot = -0.25, rotVel = 0.0, targetRotY = -0.25, targetTilt = 0.0, tilt = 0.0, hoverTarget = 0, hover = 0, hoverV = 0;
+    let hover = 0, hoverV = 0;
     let sid = detail ? detail.id : '';
+    let lastInteract = performance.now();
     const raycaster = new THREE.Raycaster(); const ndc = new THREE.Vector2(); let hovered = false;
-    bindDrag(inst, (dx, dy, isLeave) => {
-      if (isLeave) return;
-      targetRotY = Math.max(-0.9, Math.min(0.9, targetRotY + dx * 0.007));
-      targetTilt = Math.max(-0.22, Math.min(0.22, targetTilt + dy * 0.003));
-    }, null);
+    if (controls) {
+      controls.addEventListener('start', () => { lastInteract = performance.now(); });
+      controls.addEventListener('end', () => { lastInteract = performance.now(); });
+    }
+    inst.canvas.style.cursor = 'grab';
     inst.bind(inst.canvas, 'pointermove', e => {
+      if (e.buttons) { if (hovered) { hovered = false; inst.tip.hidden = true; } return; }
       const r = inst.canvas.getBoundingClientRect(); if (!r.width) return;
       ndc.x = ((e.clientX - r.left) / r.width) * 2 - 1; ndc.y = -((e.clientY - r.top) / r.height) * 2 + 1;
       raycaster.setFromCamera(ndc, inst.camera);
       hovered = raycaster.intersectObjects([body, panel, panel2, capTop, capBot], false).length > 0;
-      inst.canvas.style.cursor = hovered ? 'grab' : 'default';
+      inst.canvas.style.cursor = hovered ? 'pointer' : 'grab';
       if (hovered && detail) {
         inst.tip.innerHTML = `<div class="ops3d-tip-head"><b>${String(detail.name || detail.id).replace(/[<>&]/g, '')}</b><span class="pill ${detail.online ? 'ok' : 'bad'}"><span class="dot ${detail.online ? 'ok' : 'bad'}"></span>${detail.online ? '运行中' : '离线'}</span></div>
           <div class="ops3d-tip-metrics"><span>CPU <b>${detail.cpu != null ? Math.round(detail.cpu * 10) / 10 + '%' : '—'}</b></span><span>内存 <b>${detail.mem_pct != null ? Math.round(detail.mem_pct * 10) / 10 + '%' : '—'}</b></span><span>磁盘 <b>${detail.disk_pct != null ? Math.round(detail.disk_pct * 10) / 10 + '%' : '—'}</b></span></div>
-          <div class="ops3d-tip-hint">拖动可旋转 · 圆环长度 = 实时占用</div>`;
+          <div class="ops3d-tip-hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 圆环 = 实时占用</div>`;
         inst.tip.hidden = false;
       } else inst.tip.hidden = true;
     });
     inst.bind(inst.canvas, 'pointerleave', () => { hovered = false; inst.tip.hidden = true; });
+    inst.bind(inst.canvas, 'dblclick', () => { if (controls) { controls.reset(); lastInteract = performance.now(); } });
 
     function setRing(ring, pctVal) {
       const pct = Math.max(0, Math.min(100, Number(pctVal) || 0));
@@ -629,13 +664,11 @@
     inst.update = (d) => { if (!d) return; updateDetail(d); };
     inst.sid = sid;
     inst.startLoop((dt, t) => {
-      rot += (targetRotY - rot) * Math.min(1, dt * 1.8);
-      tilt += (targetTilt - tilt) * Math.min(1, dt * 2.2);
-      targetTilt += (0 - targetTilt) * Math.min(1, dt * 0.7);
+      if (controls) {
+        controls.autoRotate = !hovered && performance.now() - lastInteract > 1400;
+        controls.update();
+      }
       hoverV += ((hovered ? 1 : 0) - hover) * 140 * dt - hoverV * 15 * dt; hover += hoverV * dt;
-      // 整体缓慢自转叠加
-      root.rotation.y = rot + Math.sin(t * 0.35) * 0.10;
-      root.rotation.x = tilt;
       tower.position.y = Math.sin(t * 1.05) * 0.025 + hover * 0.08;
       tower.scale.setScalar(1 + hover * 0.035);
       haloMat.opacity = 0.34 + Math.sin(t * 1.5) * 0.10 + hover * 0.25;
@@ -649,10 +682,14 @@
       }
       pGeo.attributes.position.needsUpdate = true;
       if (hovered && detail) {
+        const w = inst._w || 300, h = inst._h || 260;
         const v = new THREE.Vector3(0, 2.9, 0).applyMatrix4(root.matrixWorld).project(inst.camera);
-        const tx = (v.x * 0.5 + 0.5) * (inst._w || 1), ty = (-v.y * 0.5 + 0.5) * (inst._h || 1);
-        inst.tip.style.left = Math.max(110, Math.min((inst._w || 300) - 110, tx)) + 'px';
-        inst.tip.style.top = Math.max(95, ty) + 'px';
+        const tw = inst.tip.offsetWidth || 220, th = inst.tip.offsetHeight || 112;
+        const half = Math.min(tw / 2 + 8, w / 2);
+        const tx = Math.max(half, Math.min(w - half, (v.x * 0.5 + 0.5) * w));
+        const ty = Math.max(th + 12, Math.min(h - 12, (-v.y * 0.5 + 0.5) * h));
+        inst.tip.style.left = tx + 'px';
+        inst.tip.style.top = ty + 'px';
       }
       inst.renderer.render(inst.scene, inst.camera);
     });
@@ -666,7 +703,8 @@
       pGeo.dispose();
     })(inst.dispose);
     inst.state = () => ({
-      kind: 'node', active: true, serverId: detail && detail.id, online: !!(detail && detail.online), cpu: detail && detail.cpu, mem_pct: detail && detail.mem_pct, disk_pct: detail && detail.disk_pct, rotation: rot, hover: hover,
+      kind: 'node', active: true, serverId: detail && detail.id, online: !!(detail && detail.online), cpu: detail && detail.cpu, mem_pct: detail && detail.mem_pct, disk_pct: detail && detail.disk_pct,
+      rotation: controls ? controls.getAzimuthalAngle() : 0, distance: controls ? inst.camera.position.distanceTo(controls.target) : 0, orbit: !!controls, hover: hover,
       rings: rings.map(r => ({ key: r.key, pct: Math.round(r.value * 10) / 10 })), canvas: [inst.canvas.width, inst.canvas.height],
     });
     return inst;

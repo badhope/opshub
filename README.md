@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 与 Docker 容器、收告警、管加密凭据；总览与节点页带真实数据驱动的 3D 观测核心和高清动态背景。
 
-- 版本：**v1.14.0**
+- 版本：**v1.15.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts、three.js 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -168,7 +168,7 @@ servers:
 
 ```
 backend/        FastAPI 应用（app.py / schemas.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / notify.py / vault.py / vault_import.py）
-static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js + 许可证）
+static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js、OrbitControls.js + 许可证）
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
 android/        零依赖 Android WebView 壳源码与 build_apk.sh
@@ -191,7 +191,7 @@ SECURITY.md     漏洞报告与部署安全底线
 | 密码哈希 | argon2-cffi | 仅使用 Argon2id |
 | 凭据加密 | cryptography.Fernet | AES-128-CBC + HMAC，密钥独立存放 0600 |
 | 监控图表 | Apache ECharts 5.5.1 | 本地 `static/vendor/echarts.min.js`（Apache-2.0，附 LICENSE） |
-| 3D 观测核心 | three.js r160 | 本地 `static/vendor/three.module.min.js`（MIT，附 LICENSE）；PBR 贴图放 `static/textures/`，不请求外部 CDN |
+| 3D 观测核心 / 相机 | three.js r160 + OrbitControls | 本地 `three.module.min.js` 与 `OrbitControls.js`（MIT）；PBR 贴图放 `static/textures/`，不请求外部 CDN；总览与节点支持拖拽旋转、滚轮缩放、双击复位与阻尼巡航 |
 | Web 终端 / 日志前端 | xterm.js 5.3 + fit addon | 本地 vendor，附 `xterm.LICENSE.txt`；终端交互与容器日志只读着色（保留 Docker ANSI 颜色） |
 | 模糊搜索 | Fuse.js 7.1.0 | 本地 `static/vendor/fuse.min.js`（Apache-2.0，附 `fuse.LICENSE.txt`）；服务器、审计、凭据与命令面板支持模糊匹配 |
 | 文件语法高亮 | Pygments | 服务端只读高亮（monokai、仅 ≤64 KB、HTML 转义），未知类型降级纯文本 |
@@ -231,11 +231,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.14.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.15.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11400` / `versionName 1.14.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11500` / `versionName 1.15.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 

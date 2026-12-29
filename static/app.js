@@ -711,7 +711,7 @@ function dashboardHtml() {
           <div class="hero-sub" id="hero-sub">${latestTs ? `最后采集于 ${fmtClock(latestTs)}` : '等待首次采集'} · 每 20 秒一轮 · 自动刷新</div>
           <div class="hero-kpis" id="hero-kpis">${heroKpisHtml(sm)}</div>
         </div>
-        <div class="hero-3d" id="fleet-3d"><span class="hero-3d-cap">3D OBSERVATORY · 拖拽旋转 · 点击节点进入</span></div>
+        <div class="hero-3d" id="fleet-3d"><span class="hero-3d-cap">3D OBSERVATORY · 拖拽旋转 · 滚轮缩放 · 双击复位 · 点击节点进入</span></div>
         <div class="orbit">${orbitSvg(servers)}</div>
         <a class="more hero-foot-link" href="#/servers">查看观测网络 →</a>
       </section>
