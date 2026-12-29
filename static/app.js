@@ -1161,7 +1161,7 @@ function writeLogTerm(text) {
 function openContainerLogsModal(cid, cname) {
   if (!S.detail) return;
   const sid = S.detail.id;
-  S.containerLog = { sid, cid, cname, tail: 200, grep: '', raw: '', text: '', seq: 0 };
+  S.containerLog = { sid, cid, cname, tail: 200, grep: '', raw: '', text: '', seq: 0, totalLines: 0, shownLines: 0, meta: null };
   openModal({
     title: `容器日志 · ${cname}`, wide: true,
     html: `<div class="log-tools">
@@ -1173,13 +1173,22 @@ function openContainerLogsModal(cid, cname) {
     </div><div id="ctr-log-term" class="ctr-log-term"></div>`,
     foot: `<button class="btn primary" data-action="close-modal">关闭</button>`,
   });
+  const updateMeta = () => {
+    const st = S.containerLog, m = $('#ctr-log-meta'); if (!st || !m || !st.meta) return;
+    const needle = st.grep.trim();
+    m.textContent = `tail ${st.meta.tail}${st.meta.truncated ? ' · 仅显示最近 96 KB' : ''} · ${needle ? `匹配 ${st.shownLines}/${st.totalLines} 行` : `${st.totalLines} 行`}`;
+  };
   const paint = () => {
     const st = S.containerLog; if (!st) return;
     const needle = st.grep.trim().toLowerCase();
-    const lines = (st.raw || '').split('\n');
+    const raw = st.raw || '';
+    const lines = raw ? raw.replace(/\n$/, '').split('\n') : [];
     const picked = needle ? lines.filter(l => stripAnsi(l).toLowerCase().includes(needle)) : lines;
+    st.totalLines = lines.length;
+    st.shownLines = picked.length;
     st.text = picked.join('\n');
     writeLogTerm(st.text || (needle ? '（没有匹配的日志行）' : '（暂无日志输出）'));
+    updateMeta();
   };
   const load = async () => {
     const st = S.containerLog; if (!st) return;
@@ -1189,11 +1198,11 @@ function openContainerLogsModal(cid, cname) {
       const res = await api(`/api/servers/${encodeURIComponent(st.sid)}/containers/${encodeURIComponent(st.cid)}/logs?tail=${st.tail}`);
       if (seq !== st.seq || !$('#ctr-log-term')) return;
       st.raw = res.text || '';
+      st.meta = { tail: res.tail, truncated: !!res.truncated };
       paint();
-      const m = $('#ctr-log-meta');
-      if (m) m.textContent = `tail ${res.tail}${res.truncated ? ' · 仅显示最近 96 KB' : ''} · ${st.text.split('\n').length} 行`;
     } catch (e) {
       if (seq !== st.seq || !$('#ctr-log-term')) return;
+      st.meta = null;
       const metaEl = $('#ctr-log-meta'); if (metaEl) metaEl.textContent = '读取失败';
       writeLogTerm(`读取日志失败：${e.message}`);
     }
@@ -1240,7 +1249,7 @@ function containersTabHtml(d) {
       <button type="button" class="btn sm" data-action="ctr-refresh">${icon('refresh', 13)} 刷新</button>
     </div>
     <div id="ctr-list"><div class="loading-wrap"><div class="spinner"></div></div></div>
-    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；资源统计为按下按钮时的瞬时值。仅支持启动 / 停止 / 重启与查看最近 200 行日志。</div>
+    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；资源统计为按下按钮时的瞬时值。仅支持启动 / 停止 / 重启与查看最近 50–500 行日志，支持关键词过滤与下载。</div>
   </div>`;
 }
 
