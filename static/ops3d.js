@@ -431,7 +431,7 @@
         inst.tip.innerHTML = `<div class="ops3d-tip-head"><b>${(s.name || s.id).replace(/[<>&]/g, '')}</b>${state}</div>
           <div class="ops3d-tip-meta mono">${(s.host || '').replace(/[<>&]/g, '')}${s.region ? ' · ' + String(s.region).replace(/[<>&]/g, '') : ''}</div>
           ${s.online ? `<div class="ops3d-tip-metrics"><span>CPU <b>${s.cpu != null ? Math.round(s.cpu * 10) / 10 + '%' : '—'}</b></span><span>内存 <b>${s.mem_pct != null ? Math.round(s.mem_pct * 10) / 10 + '%' : '—'}</b></span><span>磁盘 <b>${s.disk_pct != null ? Math.round(s.disk_pct * 10) / 10 + '%' : '—'}</b></span></div>` : `<div class="ops3d-tip-metrics"><span>最后采集 ${s.ts ? timeAgoShort(s.ts) : '未知'}</span></div>`}
-          <div class="ops3d-tip-hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 点击进入</div>`;
+          <div class="ops3d-tip-hint">拖拽 · 滚轮缩放 · 双击复位 · 点击进入</div>`;
         inst.tip.hidden = false;
       } else inst.tip.hidden = true;
     }
@@ -633,7 +633,7 @@
       if (hovered && detail) {
         inst.tip.innerHTML = `<div class="ops3d-tip-head"><b>${String(detail.name || detail.id).replace(/[<>&]/g, '')}</b><span class="pill ${detail.online ? 'ok' : 'bad'}"><span class="dot ${detail.online ? 'ok' : 'bad'}"></span>${detail.online ? '运行中' : '离线'}</span></div>
           <div class="ops3d-tip-metrics"><span>CPU <b>${detail.cpu != null ? Math.round(detail.cpu * 10) / 10 + '%' : '—'}</b></span><span>内存 <b>${detail.mem_pct != null ? Math.round(detail.mem_pct * 10) / 10 + '%' : '—'}</b></span><span>磁盘 <b>${detail.disk_pct != null ? Math.round(detail.disk_pct * 10) / 10 + '%' : '—'}</b></span></div>
-          <div class="ops3d-tip-hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 圆环 = 实时占用</div>`;
+          <div class="ops3d-tip-hint">拖拽 · 滚轮缩放 · 双击复位 · 圆环 = 实时占用</div>`;
         inst.tip.hidden = false;
       } else inst.tip.hidden = true;
     });
