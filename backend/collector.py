@@ -20,6 +20,7 @@ METRICS_INTERVAL = 20
 HEALTH_INTERVAL = 40
 CERT_INTERVAL = 6 * 3600
 CLEANUP_INTERVAL = 6 * 3600
+TASK_INTERVAL = 30
 SERVER_FAIL_THRESHOLD = 2   # 连续采集失败达到该次数才判定离线，过滤瞬时抖动
 SERVER_OK_THRESHOLD = 2     # 离线后连续成功达到该次数才恢复在线
 logger = logging.getLogger("opshub.collector")
@@ -41,6 +42,7 @@ class Collector:
         self._client: httpx.AsyncClient | None = None
         self._tasks: list[asyncio.Task] = []
         self._notify_tasks: set[asyncio.Task] = set()
+        self._task_running: set[str] = set()
         self._load_persisted()
 
     # ---------- 启动时恢复上一轮状态 ----------
@@ -71,16 +73,46 @@ class Collector:
             self.alert_states[(row["rule_id"], row["server_id"])] = dict(row)
 
     # ---------- 事件（带短窗口去重，避免重启/抖动刷屏） ----------
+    def _record_incident(self, level: str, kind: str, message: str, ts: int,
+                         server_id: str | None, service_key: str | None, dedupe_key: str | None,
+                         rule_id: str | None = None, threshold: float | None = None,
+                         unit: str = "", value: float | None = None, title: str | None = None) -> None:
+        if kind == "server_down":
+            db.incident_open("server", f"server:{server_id}", title or message, level, server_id=server_id,
+                             detail=message, ts=ts)
+        elif kind == "server_up":
+            db.incident_resolve(f"server:{server_id}", ts, detail=message)
+        elif kind == "service_down":
+            db.incident_open("service", f"service:{service_key}", title or message, level, server_id=server_id,
+                             service_key=service_key, detail=message, ts=ts)
+        elif kind == "service_up":
+            db.incident_resolve(f"service:{service_key}", ts, detail=message)
+        elif kind == "resource_alert":
+            key = dedupe_key or f"resource:{rule_id}:{server_id}"
+            db.incident_open("resource", key, title or message, level, server_id=server_id, rule_id=rule_id,
+                             detail=message, threshold=threshold, unit=unit, value=value, ts=ts)
+        elif kind == "resource_recovered":
+            key = dedupe_key or f"resource:{rule_id}:{server_id}"
+            db.incident_resolve(key, ts, detail=message)
+        elif kind == "cert_expiring":
+            key = dedupe_key or f"cert:{server_id or 'unknown'}"
+            db.incident_open("cert", key, title or message, level, server_id=server_id, detail=message,
+                             threshold=threshold, unit=unit, value=value, ts=ts)
+
     def emit(self, level: str, kind: str, message: str, server_id: str | None = None,
-             service_key: str | None = None, dedupe: int = 600) -> None:
+             service_key: str | None = None, dedupe: int = 600, rule_id: str | None = None,
+             threshold: float | None = None, unit: str = "", value: float | None = None,
+             dedupe_key: str | None = None, incident_title: str | None = None) -> None:
+        ts = int(time.time())
+        self._record_incident(level, kind, message, ts, server_id, service_key, dedupe_key,
+                              rule_id=rule_id, threshold=threshold, unit=unit, value=value, title=incident_title)
         row = db.q1(
             "SELECT id FROM events WHERE kind=? AND COALESCE(server_id,'')=? AND COALESCE(service_key,'')=? "
             "AND message=? AND ts > ?",
-            (kind, server_id or "", service_key or "", message, int(time.time()) - dedupe),
+            (kind, server_id or "", service_key or "", message, ts - dedupe),
         )
         if row:
             return
-        ts = int(time.time())
         event = {"ts": ts, "level": level, "kind": kind, "message": message,
                  "server_id": server_id, "service_key": service_key}
         db.add_event(level, kind, message, server_id=server_id, service_key=service_key, ts=ts)
@@ -88,6 +120,13 @@ class Collector:
 
     def _dispatch_notifications(self, event: dict) -> None:
         if self._client is None:
+            return
+        ts = int(event.get("ts") or time.time())
+        if self.inv.active_maintenance(ts, event.get("server_id"), event.get("service_key"), event.get("kind")):
+            logger.info("notification suppressed by maintenance: %s %s", event.get("kind"), event.get("message"))
+            return
+        if self.inv.quiet_hours_active(ts, event.get("level")):
+            logger.info("notification suppressed by quiet_hours: %s %s", event.get("kind"), event.get("message"))
             return
         hooks = notify.matching_hooks(self.inv.data, event["kind"])
         if not hooks:
@@ -201,7 +240,8 @@ class Collector:
                         st["active_since"] = now
                         self.emit(str(rule.get("level") or "warning"), "resource_alert",
                                   f"资源告警：{server['name']} {label} {val:.1f}{unit}（阈值 {threshold:g}{unit}，持续 {max(0, held)} 秒）",
-                                  server_id=sid, dedupe=300)
+                                  server_id=sid, dedupe=300, rule_id=rule["id"], threshold=threshold, unit=unit,
+                                  value=round(float(val), 2), incident_title=f"{server['name']} · {label}")
             else:
                 if st["active"]:
                     st["active"] = 0
@@ -209,7 +249,8 @@ class Collector:
                     st["active_since"] = None
                     self.emit("info", "resource_recovered",
                               f"资源恢复：{server['name']} {label} 回落至 {val:.1f}{unit}（阈值 {threshold:g}{unit}）",
-                              server_id=sid, dedupe=300)
+                              server_id=sid, dedupe=300, rule_id=rule["id"], threshold=threshold, unit=unit,
+                              value=round(float(val), 2))
                 else:
                     st["above_since"] = None
             st["last_value"] = round(float(val), 2)
@@ -336,7 +377,11 @@ class Collector:
             self.certs[host] = info
             if info["ok"] and info["days_left"] is not None and info["days_left"] < 14:
                 self.emit("warning", "cert_expiring",
-                          f"证书即将到期：{host}（剩余 {info['days_left']} 天）", dedupe=12 * 3600)
+                          f"证书即将到期：{host}（剩余 {info['days_left']} 天）", dedupe=12 * 3600,
+                          dedupe_key=f"cert:{host}", threshold=14, unit="天", value=info["days_left"],
+                          incident_title=f"证书即将到期：{host}")
+            elif info["ok"] and info["days_left"] is not None and info["days_left"] >= 14:
+                db.incident_resolve(f"cert:{host}", detail=f"证书已续期/有效期恢复：{host}（剩余 {info['days_left']} 天）")
         db.kv_set("certs", json.dumps(self.certs, ensure_ascii=False))
 
     # ---------- 后台循环 ----------
@@ -373,6 +418,58 @@ class Collector:
                 logger.warning("cleanup loop: %s", e)
             await asyncio.sleep(CLEANUP_INTERVAL)
 
+    # ---------- 定时巡检 / 备份任务中心 ----------
+    async def _task_loop(self) -> None:
+        while True:
+            try:
+                await self.run_due_tasks()
+            except Exception as e:
+                logger.warning("task loop: %s", e)
+            await asyncio.sleep(TASK_INTERVAL)
+
+    async def run_due_tasks(self, now: int | None = None) -> None:
+        now = int(time.time()) if now is None else int(now)
+        states = db.task_state_all()
+        for task in self.inv.task_rules():
+            tid = task["id"]
+            st = states.get(tid)
+            if not st:
+                # 首次登记只写基线，不立即执行；等一个周期或在任务中心手动执行
+                db.task_state_set(tid, now, None, "等待首个周期", 0)
+                continue
+            last = int(st.get("last_run_ts") or 0)
+            if tid in self._task_running:
+                continue
+            if now - last >= int(task.get("interval_minutes") or 1440) * 60:
+                self._task_running.add(tid)
+                asyncio.create_task(self._run_due_task(task))
+
+    async def _run_due_task(self, task: dict) -> None:
+        try:
+            await self.run_task(task["id"], manual=False)
+        except Exception as e:
+            logger.warning("task %s failed: %s", task.get("id"), e)
+        finally:
+            self._task_running.discard(task.get("id", ""))
+
+    async def run_task(self, task_id: str, manual: bool = False, username: str = "", ip: str = "") -> dict:
+        task = self.inv.task(task_id)
+        if not task:
+            raise ValueError("任务不存在")
+        if not task.get("enabled", True):
+            raise ValueError("任务已停用")
+        if task_id in self._task_running:
+            raise ValueError("任务正在执行中，请稍后再试")
+        self._task_running.add(task_id)
+        try:
+            import tasks as tasks_mod
+            return await tasks_mod.execute_task(self, task, manual=manual, username=username, ip=ip)
+        finally:
+            self._task_running.discard(task_id)
+
+    def task_running(self, task_id: str) -> bool:
+        return task_id in self._task_running
+
     async def start(self) -> None:
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=5.0), follow_redirects=False,
                                          headers={"User-Agent": "OpsHub-Health"})
@@ -382,6 +479,7 @@ class Collector:
             asyncio.create_task(self._health_loop()),
             asyncio.create_task(self._cert_loop()),
             asyncio.create_task(self._cleanup_loop()),
+            asyncio.create_task(self._task_loop()),
         ]
 
     async def stop(self) -> None:

@@ -36,6 +36,12 @@ const ICON_PATHS = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   container: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
   command: '<path d="M9 6l6 6-6 6"/><circle cx="5" cy="12" r="2"/><path d="M7 12h2"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5 5-2z"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/>',
+  tasks: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9z"/><path d="M9 12l2 2 4-4"/><path d="M9 17h6"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/>',
 };
 
 function icon(name, size = 18, extra = '') {
@@ -55,7 +61,9 @@ const S = {
   fileServerId: '', filePath: '/', fileSeq: 0, filePreviewSeq: 0,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '', auditQuery: '',
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
-  notifications: null, alerts: null, logTerm: null, containerLog: null, journalSeq: 0,
+  notifications: null, alerts: null, maintenance: null, catalog: null, catalogQuery: '', catalogGroup: '',
+  incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
+  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   site: { name: 'OpsHub' },
 };
@@ -395,10 +403,13 @@ const NAV_ITEMS = [
   { key: 'dashboard', label: '总览', icon: 'dashboard', href: '#/dashboard', n: '01' },
   { key: 'servers', label: '云服务器', icon: 'server', href: '#/servers', n: '02' },
   { key: 'services', label: '服务状态', icon: 'service', href: '#/services', n: '03' },
-  { key: 'events', label: '事件告警', icon: 'bell', href: '#/events', n: '04' },
-  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '05' },
-  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '06' },
-  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '07' },
+  { key: 'catalog', label: '服务目录', icon: 'compass', href: '#/catalog', n: '04' },
+  { key: 'events', label: '事件告警', icon: 'bell', href: '#/events', n: '05' },
+  { key: 'incidents', label: '告警历史', icon: 'history', href: '#/incidents', n: '06' },
+  { key: 'tasks', label: '任务中心', icon: 'tasks', href: '#/tasks', n: '07' },
+  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '08' },
+  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '09' },
+  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '10' },
 ];
 
 function renderShell() {
@@ -438,7 +449,8 @@ function updateTopbar() {
   if (!ov) return;
   const s = ov.summary;
   const certWarn = s.cert_min_days != null && s.cert_min_days < 14 ? 1 : 0;
-  const bad = (s.servers_total - s.servers_online) + (s.services_total - s.services_ok) + certWarn;
+  const directBad = (s.servers_total - s.servers_online) + (s.services_total - s.services_ok) + certWarn;
+  const bad = Math.max(directBad, Number(s.incidents_active) || 0);
   const el = $('#top-status');
   if (!el) return;
   if (bad <= 0) {
@@ -446,7 +458,7 @@ function updateTopbar() {
     el.innerHTML = `<span class="dot ok"></span><span id="top-status-text">${s.servers_online} / ${s.servers_total} 在线 · 一切平稳</span>`;
   } else {
     el.className = 'top-status warn';
-    el.innerHTML = `<span class="dot warn"></span><span id="top-status-text">${bad} 项需要关注</span>`;
+    el.innerHTML = `<span class="dot warn"></span><span id="top-status-text">${bad} 项需要关注${s.maintenance_active ? ` · ${s.maintenance_active} 项维护中` : ''}</span>`;
   }
   const up = $('#top-updated');
   if (up) up.textContent = 'SYNC · ' + fmtClock(S.lastUpdated || Math.floor(Date.now() / 1000));
@@ -457,7 +469,7 @@ function updateNav(r) {
   $$('.side-link').forEach(a => a.classList.toggle('active', a.dataset.nav === activeKey));
   const crumb = $('#top-crumb');
   if (!crumb) return;
-  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', events: '事件告警', audit: '操作审计', vault: '凭据库', settings: '设置' };
+  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', catalog: '服务目录', events: '事件告警', incidents: '告警历史', tasks: '任务中心', audit: '操作审计', vault: '凭据库', settings: '设置' };
   if (r.name === 'server') crumb.innerHTML = `<a href="#/servers" style="color:var(--muted)">云服务器</a>${icon('chevron', 12)}<b>${esc(S.detail ? S.detail.name : r.id)}</b>`;
   else crumb.innerHTML = `<b>${titles[r.name] || esc(siteName())}</b>`;
 }
@@ -488,6 +500,8 @@ function cleanupPage() {
   S.containerSeq += 1;
   S.diagSeq += 1;
   S.vaultSecrets = {};
+  S.srvSelected = new Set();
+  S.stackFilter = '';
 }
 
 let chartSeq = 0;
@@ -548,6 +562,28 @@ async function onRoute() {
       S.services = svcRes; S.overview = ovRes;
       page.innerHTML = servicesPageHtml();
       updateNav(r);
+    } else if (r.name === 'catalog') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const cat = await api('/api/catalog');
+      if (!alive()) return;
+      S.catalog = cat;
+      page.innerHTML = catalogPageHtml();
+      initCatalogPage();
+      updateNav(r);
+    } else if (r.name === 'incidents') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const inc = await api('/api/incidents?limit=300');
+      if (!alive()) return;
+      S.incidents = inc;
+      page.innerHTML = incidentsPageHtml();
+      updateNav(r);
+    } else if (r.name === 'tasks') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const tk = await api('/api/tasks');
+      if (!alive()) return;
+      S.tasks = tk;
+      page.innerHTML = tasksPageHtml();
+      updateNav(r);
     } else if (r.name === 'events') {
       page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
       const ev = await api('/api/events' + (S.eventFilter ? '?level=' + encodeURIComponent(S.eventFilter) : ''));
@@ -572,8 +608,12 @@ async function onRoute() {
       initVaultPage();
       updateNav(r);
     } else if (r.name === 'settings') {
-      try { const [nt, al] = await Promise.all([api('/api/notifications'), api('/api/alerts')]); if (!alive()) return; S.notifications = nt.notifications || []; S.alerts = al; }
-      catch (e) { if (!alive()) return; S.notifications = S.notifications || []; S.alerts = S.alerts || null; }
+      try {
+        const [nt, al, mt] = await Promise.all([api('/api/notifications'), api('/api/alerts'), api('/api/maintenance')]);
+        if (!alive()) return;
+        S.notifications = nt.notifications || []; S.alerts = al; S.maintenance = mt;
+      }
+      catch (e) { if (!alive()) return; S.notifications = S.notifications || []; S.alerts = S.alerts || null; S.maintenance = S.maintenance || null; }
       if (!alive()) return;
       page.innerHTML = settingsPageHtml();
       initSettingsPage();
@@ -703,8 +743,9 @@ function dashboardHtml() {
   return `
   <div class="page-head">
     <div><div class="eyebrow">OVERVIEW · 实时值守</div><h1>总览</h1><p class="sub">整座机房的呼吸，一屏之内。每 10 秒自动刷新。</p></div>
-    <div class="head-actions"><button class="btn" data-action="refresh-all">${icon('refresh', 15)} 刷新</button></div>
+    <div class="head-actions"><a class="btn" href="#/catalog">${icon('compass', 15)} 服务目录</a><button class="btn" data-action="refresh-all">${icon('refresh', 15)} 刷新</button></div>
   </div>
+  ${maintBannerHtml(ov.maintenance || [])}
   <div class="dash-top">
     <div class="dash-left">
       <section class="card hero ops3d-host">
@@ -780,7 +821,9 @@ function filteredServers() {
 
 function serversTableView(list) {
   if (!list.length) return `<div class="card"><div class="empty"><b>没有匹配的服务器</b>换个关键词或筛选条件试试</div></div>`;
+  const allChecked = list.length > 0 && list.every(s => S.srvSelected.has(s.id));
   const rows = list.map(s => `<tr>
+    <td class="srv-check-cell"><input type="checkbox" class="srv-check" data-action="srv-select" data-id="${esc(s.id)}" ${S.srvSelected.has(s.id) ? 'checked' : ''} aria-label="选择 ${esc(s.name)}"></td>
     <td><div class="cell-instance"><span class="dot ${s.online ? 'ok' : 'bad'}"></span><div><a class="inst-name" href="${serverHref(s.id)}">${esc(s.name)}</a><div class="inst-host">${esc(s.hostname || s.host)}</div></div></div></td>
     <td><span class="chip">${esc(s.provider || '')}${s.region ? ' · ' + esc(s.region) : ''}</span></td>
     <td class="ip-cell">${esc(s.host)}${s.port && s.port !== 22 ? ':' + s.port : ''}</td>
@@ -792,9 +835,103 @@ function serversTableView(list) {
     <td><div class="ops-cell"><a class="btn sm" href="${serverHref(s.id)}">详情</a><a class="btn sm primary" href="${serverHref(s.id, 'terminal')}">${icon('terminal', 13)} 终端</a></div></td>
   </tr>`).join('');
   return `<div class="table-wrap desk-only"><table class="data-table">
-    <thead><tr><th>实例</th><th>机房</th><th>公网 IP</th><th>状态</th><th>CPU</th><th>内存</th><th>磁盘</th><th>运行时长</th><th>操作</th></tr></thead>
+    <thead><tr><th class="srv-check-cell"><input type="checkbox" class="srv-check" data-action="srv-select-all" ${allChecked ? 'checked' : ''} aria-label="全选当前列表"></th><th>实例</th><th>机房</th><th>公网 IP</th><th>状态</th><th>CPU</th><th>内存</th><th>磁盘</th><th>运行时长</th><th>操作</th></tr></thead>
     <tbody>${rows}</tbody></table></div>
-    <div class="mobile-list">${list.map(serverCard).join('')}</div>`;
+    <div class="mobile-list">${list.map(s => `<div class="srv-m-select ${S.srvSelected.has(s.id) ? 'selected' : ''}"><label class="srv-check-m"><input type="checkbox" class="srv-check" data-action="srv-select" data-id="${esc(s.id)}" ${S.srvSelected.has(s.id) ? 'checked' : ''} aria-label="选择 ${esc(s.name)}"><span>选择</span></label>${serverCard(s)}</div>`).join('')}</div>`;
+}
+
+function batchBarHtml() {
+  const ids = Array.from(S.srvSelected);
+  const n = ids.length;
+  return `<div class="batch-bar ${n ? 'active' : ''}" id="batch-bar">
+    <div class="batch-info">${n ? `已选 <b>${n}</b> 台服务器` : '勾选服务器后可批量刷新数据、只读巡检，或按白名单批量重启服务'}</div>
+    <div class="batch-actions">
+      <button class="btn sm" data-action="batch-refresh" ${n ? '' : 'disabled'}>${icon('refresh', 13)} 批量刷新</button>
+      <button class="btn sm" data-action="batch-diagnose" ${n ? '' : 'disabled'}>${icon('cpu', 13)} 批量只读巡检</button>
+      <button class="btn sm danger" data-action="batch-units" ${n ? '' : 'disabled'}>${icon('restart', 13)} 批量重启 / 操作服务</button>
+      ${n ? `<button class="btn sm" data-action="batch-clear">清空选择</button>` : ''}
+    </div>
+  </div>`;
+}
+
+function updateBatchBar() {
+  const bar = $('#batch-bar'); if (!bar) return;
+  const tmp = document.createElement('div'); tmp.innerHTML = batchBarHtml(); bar.replaceWith(tmp.firstElementChild);
+  $$('.srv-check[data-action="srv-select"]').forEach(el => {
+    const on = S.srvSelected.has(el.dataset.id);
+    el.checked = on;
+    const wrap = el.closest('.srv-m-select'); if (wrap) wrap.classList.toggle('selected', on);
+  });
+  const list = filteredServers();
+  const all = $('[data-action="srv-select-all"]');
+  if (all) all.checked = list.length > 0 && list.every(s => S.srvSelected.has(s.id));
+}
+
+async function reloadServersOverview() {
+  try { S.overview = await api('/api/overview'); S.lastUpdated = Math.floor(Date.now() / 1000); updateTopbar(); } catch (e) {}
+  if (S.route && S.route.name === 'servers') {
+    const y = window.scrollY;
+    $('#page').innerHTML = serversPageHtml(); initServersPage(); window.scrollTo(0, y);
+  }
+}
+
+async function openBatchUnitsModal() {
+  const ids = Array.from(S.srvSelected);
+  if (!ids.length) return;
+  let details;
+  try { details = await Promise.all(ids.map(id => api(`/api/servers/${encodeURIComponent(id)}`))); }
+  catch (e) { toast(e.message, 'err'); return; }
+  const entries = [];
+  details.forEach(d => (d.units || []).filter(u => u.control !== false).forEach(u => entries.push({
+    sid: d.id, sname: d.name, unit: u.name, scope: u.scope, label: u.label || '', state: u.state || 'unknown',
+  })));
+  if (!entries.length) { toast('所选服务器没有可控制的白名单单元', 'err'); return; }
+  S._batchUnits = entries;
+  const items = entries.map((u, i) => `<label class="bu-item"><input type="checkbox" data-bu-idx="${i}"><span class="dot ${u.state === 'active' ? 'ok' : u.state === 'failed' ? 'bad' : ''}"></span><span class="bu-sname">${esc(u.sname)}</span><span class="mono">${esc(u.unit)}</span><span class="bu-label">${esc(u.label || '')}</span><span class="bu-state">${esc(u.state)}</span></label>`).join('');
+  openModal({
+    title: '批量操作 · 白名单服务', wide: true,
+    html: `<div class="batch-units-intro">从已选 ${ids.length} 台服务器中找到 <b>${entries.length}</b> 个可控制的白名单单元。勾选要操作的项，输入确认词后执行；每台服务器会分别记入操作审计。</div>
+      <div class="bu-toolbar"><label>动作 <select id="bu-action"><option value="restart">重启服务</option><option value="start">启动服务</option><option value="stop">停止服务</option></select></label><button type="button" class="btn sm" id="bu-check-all">全选</button><button type="button" class="btn sm" id="bu-check-none">清空</button></div>
+      <form id="batch-units-form" class="batch-units-form">
+        <div class="bu-list" id="bu-list">${items}</div>
+        <div class="field bu-confirm-field"><label for="bu-confirm">输入确认词 <span class="mono" id="bu-confirm-word">RESTART</span> 后执行</label><input id="bu-confirm" autocomplete="off" spellcheck="false" placeholder="RESTART"></div>
+      </form>`,
+    foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn danger" type="submit" form="batch-units-form" id="bu-submit">执行批量操作</button>`,
+  });
+  const actionEl = $('#bu-action'), wordEl = $('#bu-confirm-word'), confirmEl = $('#bu-confirm');
+  const syncWord = () => {
+    const word = (actionEl.value || 'restart').toUpperCase();
+    if (wordEl) wordEl.textContent = word;
+    if (confirmEl) { confirmEl.placeholder = word; confirmEl.value = ''; }
+  };
+  if (actionEl) actionEl.addEventListener('change', syncWord);
+  const checkAll = $('#bu-check-all'), checkNone = $('#bu-check-none');
+  if (checkAll) checkAll.addEventListener('click', () => $$('#bu-list input[type="checkbox"]').forEach(x => { x.checked = true; }));
+  if (checkNone) checkNone.addEventListener('click', () => $$('#bu-list input[type="checkbox"]').forEach(x => { x.checked = false; }));
+  const form = $('#batch-units-form');
+  if (form) form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const action = actionEl.value || 'restart';
+    const word = action.toUpperCase();
+    if ((confirmEl.value || '').trim().toUpperCase() !== word) { toast(`请输入确认词 ${word}`, 'err'); confirmEl.focus(); return; }
+    const picked = $$('#bu-list input[type="checkbox"]:checked').map(x => entries[Number(x.dataset.buIdx)]).filter(Boolean);
+    if (!picked.length) { toast('请至少勾选一个服务单元', 'err'); return; }
+    const btn = $('#bu-submit'); if (btn) { btn.disabled = true; btn.textContent = '正在执行…'; }
+    try {
+      const res = await api('/api/batch/units/action', { method: 'POST', body: {
+        confirm: word,
+        items: picked.map(u => ({ server_id: u.sid, unit: u.unit, scope: u.scope, action })),
+      } });
+      const label = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
+      const text = (res.items || []).map(x => `${x.ok ? '✓' : '✗'} ${x.server_name} · ${x.unit}${x.ok ? ' → ' + (x.state || '已执行') : ' → 失败（退出码 ' + x.rc + '）'}\n${truncate(x.output || '', 200)}`).join('\n\n');
+      closeModal();
+      outputModal(`批量${label}结果（成功 ${res.ok_count}/${res.total}）`, text || '（无输出）', res.ok_count === res.total);
+      await reloadServersOverview();
+    } catch (e) {
+      toast(e.message, 'err');
+      if (btn) { btn.disabled = false; btn.textContent = '执行批量操作'; }
+    }
+  });
 }
 
 function serversPageHtml() {
@@ -826,6 +963,7 @@ function serversPageHtml() {
     </div>
     <div class="toolbar-right">显示 ${list.length} 台</div>
   </div>
+  ${batchBarHtml()}
   <div id="srv-list">${serversTableView(list)}</div>`;
 }
 
@@ -997,10 +1135,10 @@ function overviewTabHtml(d) {
 }
 
 function monitorTabHtml(d) {
-  const ranges = [['1', '1 小时'], ['6', '6 小时'], ['24', '24 小时'], ['72', '72 小时']];
+  const ranges = [['1', '1 小时'], ['6', '6 小时'], ['24', '24 小时'], ['72', '72 小时'], ['168', '7 天'], ['720', '30 天'], ['2160', '90 天'], ['4320', '180 天']];
   return `<div class="card chart-card">
     <div class="chart-head">
-      <div><div style="font-size:14px;font-weight:650">资源使用率</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">每 20 秒采集一次，按时间桶取平均</div></div>
+      <div><div style="font-size:14px;font-weight:650">资源使用率</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">原始数据 7 天 · 小时降采样 180 天 · 天降采样 730 天</div></div>
       <div class="chart-legend"><span><i style="background:#d2921f"></i>CPU</span><span><i style="background:#0f9d82"></i>内存</span><span><i style="background:#8ea2ad"></i>磁盘</span></div>
       <div class="filter-chips">${ranges.map(r => `<button class="filter-chip ${String(S.metricHours) === r[0] ? 'active' : ''}" data-action="metric-range" data-range="${r[0]}">${r[1]}</button>`).join('')}</div>
     </div>
@@ -1028,11 +1166,14 @@ async function loadMonitorChart(d, hours) {
   const avg = a => a.length ? (a.reduce((x, y) => x + y, 0) / a.length) : null;
   const max = a => a.length ? Math.max(...a) : null;
   const stat = (label, a) => `<span>${label} 当前<b>${pct(a.length ? a[a.length - 1] : null)}</b> 平均<b>${pct(avg(a))}</b> 峰值<b>${pct(max(a))}</b></span>`;
-  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + `<span style="margin-left:auto">样本 ${pts.length} 个</span>`;
+  const srcLabel = data.source === 'hour' ? '小时降采样' : data.source === 'day' ? '天降采样' : '原始数据';
+  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + `<span style="margin-left:auto">${srcLabel} · 样本 ${pts.length} 个</span>`;
 
   const axisLabel = ts => {
     const dt = new Date(ts * 1000);
-    return hours <= 1 ? `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}` : `${dt.getMonth() + 1}/${dt.getDate()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    if (hours <= 1) return `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    if (hours >= 168) return `${dt.getMonth() + 1}/${dt.getDate()}`;
+    return `${dt.getMonth() + 1}/${dt.getDate()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
   };
   const palette = { CPU: '#d2921f', '内存': '#0f9d82', '磁盘': '#8ea2ad' };
   const mkSeries = (name, key, opt = {}) => ({
@@ -1222,6 +1363,69 @@ function openContainerLogsModal(cid, cname) {
   load();
 }
 
+function openContainerInspectModal(cid, cname) {
+  if (!S.detail) return;
+  const sid = S.detail.id;
+  openModal({ title: `容器详情 · ${cname}`, wide: true, html: `<div class="loading-wrap"><div class="spinner"></div></div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
+  api(`/api/servers/${encodeURIComponent(sid)}/containers/${encodeURIComponent(cid)}/inspect`).then(info => {
+    const body = $('.modal-body'); if (!body) return;
+    const kv = (k, v) => `<div class="insp-item"><span>${esc(k)}</span><b>${esc(v == null || v === '' ? '—' : v)}</b></div>`;
+    const mounts = (info.mounts || []).length ? `<div class="insp-list">${info.mounts.map(m => `<div class="insp-row"><span class="pill neutral">${esc(m.type || 'mount')}</span><span class="mono">${esc(m.source)}</span>${icon('arrow', 12)}<span class="mono">${esc(m.destination)}</span><span class="chip">${m.rw ? '读写' : '只读'}</span></div>`).join('')}</div>` : '<div class="mini-empty">没有挂载</div>';
+    const ports = (info.ports || []).length ? `<div class="insp-list">${info.ports.map(p => `<div class="insp-row mono">${esc(p)}</div>`).join('')}</div>` : '<div class="mini-empty">没有端口映射</div>';
+    const nets = (info.networks || []).length ? `<div class="chip-row">${info.networks.map(n => `<span class="chip">${esc(n.name)}${n.ip ? ' · ' + esc(n.ip) : ''}</span>`).join('')}</div>` : '<div class="mini-empty">没有网络</div>';
+    const envs = (info.env_keys || []).length ? `<div class="chip-row mono">${info.env_keys.map(k => `<span class="chip">${esc(k)}</span>`).join('')}</div><div class="text-note" style="margin-top:6px">仅展示环境变量键名，变量值不会离开服务器。</div>` : '<div class="mini-empty">没有环境变量</div>';
+    const labels = Object.keys(info.labels || {}).length ? `<div class="chip-row">${Object.entries(info.labels).map(([k, v]) => `<span class="chip">${esc(k)}: ${esc(v)}</span>`).join('')}</div>` : '';
+    body.innerHTML = `<div class="insp-grid">
+        ${kv('状态', info.state + (info.health ? ' · health ' + info.health : ''))}
+        ${kv('镜像', info.image)}
+        ${kv('重启策略', (info.restart_policy && info.restart_policy.name) || 'no')}
+        ${kv('重启次数', info.restart_count)}
+        ${kv('退出码', info.exit_code)}
+        ${kv('日志驱动', info.log_driver)}
+        ${kv('创建时间', info.created)}
+        ${kv('启动时间', info.started_at)}
+      </div>
+      <h4 class="insp-h">端口映射</h4>${ports}
+      <h4 class="insp-h">挂载</h4>${mounts}
+      <h4 class="insp-h">网络</h4>${nets}
+      <h4 class="insp-h">环境变量键（值已隐藏）</h4>${envs}
+      ${labels ? `<h4 class="insp-h">标签</h4>${labels}` : ''}`;
+  }).catch(e => { const body = $('.modal-body'); if (body) body.innerHTML = `<div class="empty"><b>读取容器详情失败</b>${esc(e.message)}</div>`; });
+}
+
+function openContainerExecModal(cid, cname) {
+  if (!S.detail) return;
+  S.containerExec = { sid: S.detail.id, cid, cname };
+  const presets = ['hostname', 'id', 'pwd && ls -la', 'df -h', 'ps aux', 'cat /etc/os-release'];
+  openModal({
+    title: `容器内执行 · ${cname}`, wide: true,
+    html: `<div class="ce-presets">${presets.map(c => `<button type="button" class="btn sm" data-action="ce-preset" data-cmd="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <form id="ce-form" class="set-form">
+        <div class="field"><label for="ce-cmd">命令（在容器内 <span class="mono">sh -lc</span> 执行，20 秒超时，写审计）</label>
+          <div class="ce-row"><input id="ce-cmd" maxlength="500" autocomplete="off" spellcheck="false" placeholder="例如 hostname 或 cat /etc/os-release" required><button class="btn primary" type="submit" id="ce-run">${icon('play', 13)} 执行</button></div>
+        </div>
+      </form>
+      <div id="ce-result"><div class="mini-empty">执行结果会显示在这里</div></div>`,
+    foot: `<button class="btn primary" data-action="close-modal">关闭</button>`,
+  });
+  const cmdEl = $('#ce-cmd'); if (cmdEl) cmdEl.focus();
+  const form = $('#ce-form');
+  if (form) form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const st = S.containerExec, cmd = (cmdEl.value || '').trim();
+    if (!st || !cmd) { toast('请输入要执行的命令', 'err'); return; }
+    const btn = $('#ce-run'); if (btn) { btn.disabled = true; btn.textContent = '执行中…'; }
+    const box = $('#ce-result'); if (box) box.innerHTML = `<div class="loading-wrap" style="height:80px"><div class="spinner"></div></div>`;
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(st.sid)}/containers/${encodeURIComponent(st.cid)}/exec`, { method: 'POST', body: { cmd } });
+      if (box) box.innerHTML = `<div style="padding:8px 0 10px">${res.ok ? '<span class="pill ok"><span class="dot ok"></span>执行成功</span>' : '<span class="pill bad"><span class="dot bad"></span>执行失败 · 退出码 ' + esc(res.rc) + '</span>'}</div><pre class="output-block">${esc(res.output || '（无输出）')}</pre>`;
+    } catch (e) {
+      if (box) box.innerHTML = `<div class="empty"><b>执行失败</b>${esc(e.message)}</div>`;
+    }
+    if (btn) { btn.disabled = false; btn.innerHTML = `${icon('play', 13)} 执行`; }
+  });
+}
+
 function containerCard(c) {
   const st = containerState(c);
   const running = c.state === 'running';
@@ -1229,14 +1433,18 @@ function containerCard(c) {
   const stats = (c.cpu != null || c.mem_pct != null)
     ? `<div class="ctr-stats"><span>CPU <b>${c.cpu != null ? c.cpu + '%' : '—'}</b></span><span>内存 <b>${c.mem_pct != null ? c.mem_pct + '%' : '—'}</b></span>${c.mem_usage ? `<span class="mono ctr-mem">${esc(truncate(c.mem_usage, 24))}</span>` : ''}</div>`
     : '';
+  const composeTag = c.compose_project ? `<div class="ctr-stack-tag">${icon('layers', 11)} <span>${esc(c.compose_project)}${c.compose_service ? ' / ' + esc(c.compose_service) : ''}</span></div>` : '';
   return `<div class="ctr-item ${running ? 'running' : ''}">
     <div class="ctr-top"><span class="dot ${st.dot}"></span><div class="ctr-name"><b title="${esc(c.name)}">${esc(c.name)}</b><span class="mono">${esc(c.short_id || String(c.id || '').slice(0, 12))}</span></div><span class="pill ${st.cls}">${esc(st.label)}</span></div>
     <div class="ctr-image mono" title="${esc(c.image)}">${esc(c.image || '—')}</div>
+    ${composeTag}
     <div class="ctr-meta"><span>${esc(c.status || '—')}</span>${c.ports ? `<span class="mono ctr-ports" title="${esc(c.ports)}">${esc(truncate(c.ports, 36))}</span>` : ''}</div>
     ${stats}
     <div class="ctr-actions">
       ${running ? actBtn('restart', '重启', 'restart') + actBtn('stop', '停止', 'stop', 'danger') : actBtn('start', '启动', 'play')}
       <button class="btn sm ctr-log-btn" data-action="ctr-logs" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('terminal', 12)} 日志</button>
+      <button class="btn sm" data-action="ctr-inspect" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('file', 12)} 详情</button>
+      <button class="btn sm" data-action="ctr-exec" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('command', 12)} 执行</button>
     </div>
   </div>`;
 }
@@ -1249,12 +1457,12 @@ function containersTabHtml(d) {
       <button type="button" class="btn sm" data-action="ctr-refresh">${icon('refresh', 13)} 刷新</button>
     </div>
     <div id="ctr-list"><div class="loading-wrap"><div class="spinner"></div></div></div>
-    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；资源统计为按下按钮时的瞬时值。仅支持启动 / 停止 / 重启与查看最近 50–500 行日志，支持关键词过滤与下载。</div>
+    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；按 Compose 标签自动聚合栈视图。支持启动 / 停止 / 重启、最近 50–500 行日志与过滤下载、只读详情（inspect，环境变量值隐藏）和容器内一次性命令执行（20s 超时）。</div>
   </div>`;
 }
 
 function initContainersPage(d) {
-  if (S.containerServerId !== d.id) { S.containerServerId = d.id; S.containers = null; }
+  if (S.containerServerId !== d.id) { S.containerServerId = d.id; S.containers = null; S.stackFilter = ''; }
   loadContainers(d, false);
 }
 
@@ -1271,11 +1479,19 @@ function renderContainers(data) {
     listEl.innerHTML = `<div class="empty ctr-empty"><div class="ctr-empty-ico">${icon('container', 28)}</div><b>${esc(data.reason || 'Docker 不可用')}</b><span>在服务器安装并启动 Docker 后，这里会自动显示容器；当前可以通过「服务」或「终端」继续管理。</span></div>`;
     return;
   }
-  if (!(data.containers || []).length) {
+  const all = data.containers || [];
+  if (!all.length) {
     listEl.innerHTML = `<div class="empty"><b>这台服务器还没有 Docker 容器</b>使用 docker run 或 compose 启动容器后刷新即可看到。</div>`;
     return;
   }
-  listEl.innerHTML = `<div class="ctr-grid">${data.containers.map(containerCard).join('')}</div>`;
+  const stacks = data.stacks || [];
+  if (S.stackFilter && !stacks.some(st => st.name === S.stackFilter)) S.stackFilter = '';
+  const shown = S.stackFilter ? all.filter(c => (c.compose_project || '') === S.stackFilter) : all;
+  const stacksHtml = stacks.length ? `<div class="stack-strip">
+    <button type="button" class="stack-card ${!S.stackFilter ? 'active' : ''}" data-action="stack-filter" data-stack=""><span class="stack-ico">${icon('container', 15)}</span><span><b>全部容器</b><em>${data.counts.running} / ${data.counts.total} 运行中</em></span></button>
+    ${stacks.map(st => `<button type="button" class="stack-card ${S.stackFilter === st.name ? 'active' : ''} ${st.state}" data-action="stack-filter" data-stack="${esc(st.name)}"><span class="stack-ico">${icon('layers', 15)}</span><span><b>${esc(st.name)}</b><em>${st.running} / ${st.total} 运行中 · ${st.services.length} 服务</em></span></button>`).join('')}
+  </div>` : '';
+  listEl.innerHTML = `${stacksHtml}<div class="ctr-subline">${S.stackFilter ? `栈 <b>${esc(S.stackFilter)}</b> · ${shown.length} 个容器` : `全部 ${all.length} 个容器`}${stacks.length ? ' · 点击栈卡片筛选' : ''}</div>${shown.length ? `<div class="ctr-grid">${shown.map(containerCard).join('')}</div>` : '<div class="empty"><b>该栈下没有容器</b></div>'}`;
 }
 
 async function loadContainers(d, silent) {
@@ -1647,7 +1863,7 @@ function servicesPageHtml() {
   const ups = svcs.map(s => s.uptime_24h).filter(v => v != null);
   const minUp = ups.length ? Math.min(...ups) : null;
   const cards = svcs.map(s => `<div class="svc-card ${s.ok === false ? 'bad' : ''}">
-      <div class="sc-top"><div><div class="sc-name"><span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>${esc(s.name)}</div><div class="sc-server">${esc(s.server_name)}</div></div><span class="pill ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : 'neutral'}">${s.ok === true ? '正常' : s.ok === false ? '异常' : '待检查'}</span></div>
+      <div class="sc-top"><div><div class="sc-name"><span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>${esc(s.name)}</div><div class="sc-server">${esc(s.server_name)}${s.group ? ' · ' + esc(s.group) : ''}</div></div><span class="pill ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : 'neutral'}">${s.ok === true ? '正常' : s.ok === false ? '异常' : '待检查'}</span></div>
       <div class="sc-desc">${esc(s.desc || '')}</div>
       ${serviceHeartbeatHtml(s.heartbeats)}
       <div class="sc-metrics">
@@ -1671,6 +1887,234 @@ function servicesPageHtml() {
 }
 
 // ==========================================================================
+// 服务目录（分组 / 图标 / 快速入口）
+// ==========================================================================
+function maintBannerHtml(list) {
+  const items = list || [];
+  if (!items.length) return '';
+  return `<div class="maint-banner">${icon('clock', 15)}<div><b>${items.length} 个维护窗口正在生效</b><span>${items.map(w => esc(w.name || w.id) + (w.description ? '：' + esc(w.description) : '')).join(' · ')}</span></div></div>`;
+}
+
+function catalogFiltered() {
+  let items = (S.catalog && S.catalog.items) || [];
+  if (S.catalogGroup) items = items.filter(it => (it.group || '未分组') === S.catalogGroup);
+  return fuzzyFilter(items, S.catalogQuery, ['name', 'desc', 'group', 'server_name', 'tags'], 0.4);
+}
+
+function catalogCardHtml(it) {
+  const ok = it.ok === true, bad = it.ok === false;
+  const link = safeHttpUrl(it.link);
+  const ico = ICON_PATHS[it.icon] ? icon(it.icon, 20) : esc(String(it.icon || it.name || '?').slice(0, 1).toUpperCase());
+  const pill = it.under_maintenance ? '<span class="pill warn"><span class="dot warn"></span>维护中</span>'
+    : ok ? '<span class="pill ok"><span class="dot ok"></span>正常</span>'
+    : bad ? '<span class="pill bad"><span class="dot bad"></span>异常</span>' : '<span class="pill neutral">待检查</span>';
+  return `<article class="cat-card ${bad ? 'bad' : ''}">
+    <div class="cat-top"><span class="cat-ico">${ico}</span><div class="cat-title"><b>${esc(it.name)}</b><span>${esc(it.server_name)} · ${esc(it.group || '未分组')}</span></div>${pill}</div>
+    <p class="cat-desc">${esc(it.desc || '暂无描述')}</p>
+    <div class="cat-tags">${(it.tags || []).map(t => `<span class="chip">#${esc(t)}</span>`).join('')}${it.public ? '<span class="chip">公开状态页</span>' : ''}</div>
+    <div class="cat-foot">
+      <span class="cat-meta">${it.latency_ms != null ? it.latency_ms + ' ms' : '—'} · 24h ${it.uptime_24h == null ? '—' : it.uptime_24h + '%'}</span>
+      <span class="cat-actions"><a class="btn sm" href="${serverHref(it.server_id)}">节点</a>${link ? `<a class="btn sm primary" href="${esc(link)}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</span>
+    </div>
+  </article>`;
+}
+
+function catalogListHtml(items) {
+  if (!items.length) return `<div class="card"><div class="empty"><b>没有匹配的服务入口</b>在 inventory.yml 的服务里配置 link / group / icon / tags 即可出现在目录</div></div>`;
+  const groups = [];
+  items.forEach(it => { const g = it.group || '未分组'; if (!groups.includes(g)) groups.push(g); });
+  return groups.map(g => `<div class="group-label">${icon('layers', 15)} ${esc(g)}<span class="group-count">${items.filter(x => (x.group || '未分组') === g).length}</span></div><div class="cat-grid">${items.filter(x => (x.group || '未分组') === g).map(catalogCardHtml).join('')}</div>`).join('');
+}
+
+function catalogPageHtml() {
+  const data = S.catalog || { items: [], groups: [], total: 0, maintenance: [] };
+  const items = data.items || [];
+  const groups = (data.groups || []).map(g => g.name);
+  const list = catalogFiltered();
+  const okN = items.filter(x => x.ok === true).length;
+  return `<div class="page-head">
+      <div><div class="eyebrow">CATALOG · 服务入口</div><h1>服务目录</h1><p class="sub">按分组汇总全部服务入口与实时健康状态，像一张值班台的服务索引 · 共 ${data.total || 0} 个入口</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    ${maintBannerHtml(data.maintenance)}
+    <div class="stat-row">
+      <div class="stat-box"><div><div class="lab">服务入口</div><div class="val">${data.total || 0}<small>个</small></div></div>${icon('compass', 21)}</div>
+      <div class="stat-box"><div><div class="lab">当前健康</div><div class="val mint">${okN}<small>/ ${items.length} 个</small></div></div>${icon('service', 21)}</div>
+      <div class="stat-box"><div><div class="lab">分组</div><div class="val">${groups.length}<small>组</small></div></div>${icon('layers', 21)}</div>
+      <div class="stat-box"><div><div class="lab">公开状态页</div><div class="val gold">${items.filter(x => x.public).length}<small>个</small></div></div>${icon('shield', 21)}</div>
+    </div>
+    <div class="toolbar">
+      <div class="search-box">${icon('search', 15)}<input id="catalog-search" type="search" placeholder="搜索服务、描述、分组、标签…" value="${esc(S.catalogQuery)}" autocomplete="off"></div>
+      <div class="filter-chips">
+        <button class="filter-chip ${!S.catalogGroup ? 'active' : ''}" data-action="catalog-group" data-group="">全部 <span class="n">${items.length}</span></button>
+        ${groups.map(g => `<button class="filter-chip ${S.catalogGroup === g ? 'active' : ''}" data-action="catalog-group" data-group="${esc(g)}">${esc(g)} <span class="n">${items.filter(x => (x.group || '未分组') === g).length}</span></button>`).join('')}
+      </div>
+      <div class="toolbar-right" id="catalog-count">显示 ${list.length} / ${items.length} 个</div>
+    </div>
+    <div id="catalog-list">${catalogListHtml(list)}</div>`;
+}
+
+function initCatalogPage() {
+  const input = $('#catalog-search');
+  if (input) input.addEventListener('input', () => { S.catalogQuery = input.value; refreshCatalogList(); });
+}
+
+function refreshCatalogList() {
+  const list = catalogFiltered();
+  const el = $('#catalog-list'); if (el) el.innerHTML = catalogListHtml(list);
+  const n = $('#catalog-count'); if (n) n.textContent = `显示 ${list.length} / ${((S.catalog && S.catalog.items) || []).length} 个`;
+  $$('.filter-chip[data-action="catalog-group"]').forEach(b => b.classList.toggle('active', (b.dataset.group || '') === S.catalogGroup));
+}
+
+// ==========================================================================
+// 告警历史（事件闭环 / MTTR）
+// ==========================================================================
+const INCIDENT_KIND_LABELS = { server: '服务器', service: '服务', resource: '资源', cert: '证书' };
+const INCIDENT_KIND_ICONS = { server: 'server', service: 'service', resource: 'cpu', cert: 'lock' };
+
+function incidentServerName(sid) {
+  if (!sid) return '';
+  const s = ((S.overview && S.overview.servers) || []).find(x => x.id === sid);
+  return s ? s.name : sid;
+}
+
+function filteredIncidents() {
+  const items = (S.incidents && S.incidents.incidents) || [];
+  return items.filter(it => {
+    if (S.incidentStatus === 'active' && it.resolved_ts) return false;
+    if (S.incidentStatus === 'resolved' && !it.resolved_ts) return false;
+    if (S.incidentKind && it.kind !== S.incidentKind) return false;
+    return true;
+  });
+}
+
+function incidentDuration(it) {
+  const end = it.resolved_ts || Math.floor(Date.now() / 1000);
+  const sec = Math.max(0, end - (it.started_ts || end));
+  if (sec < 60) return sec + ' 秒';
+  if (sec < 3600) return Math.floor(sec / 60) + ' 分钟';
+  if (sec < 86400) return (sec / 3600).toFixed(1).replace(/\.0$/, '') + ' 小时';
+  return (sec / 86400).toFixed(1).replace(/\.0$/, '') + ' 天';
+}
+
+function incidentMetricHtml(it) {
+  if (it.last_value == null && it.peak_value == null) return '';
+  const unit = it.unit || '';
+  return `<span class="inc-metric">当前 <b>${it.last_value == null ? '—' : it.last_value + unit}</b>${it.peak_value != null ? ` · 峰值 <b>${it.peak_value}${unit}</b>` : ''}${it.threshold != null ? ` · 阈值 ${it.threshold}${unit}` : ''}</span>`;
+}
+
+function incidentsListHtml(items) {
+  if (!items.length) return `<div class="card"><div class="empty"><b>暂无匹配的告警历史</b>服务器离线、服务异常、资源阈值、证书临期都会自动生成并闭环</div></div>`;
+  return `<div class="inc-list">${items.map(it => {
+    const active = !it.resolved_ts;
+    const dot = it.level === 'critical' ? 'bad' : it.level === 'warning' ? 'warn' : 'ok';
+    const kindLabel = INCIDENT_KIND_LABELS[it.kind] || it.kind;
+    const sname = incidentServerName(it.server_id);
+    return `<article class="card inc-card ${active ? 'active' : ''}">
+      <div class="inc-top"><div class="inc-name"><span class="dot ${dot}"></span><span class="inc-kind">${icon(INCIDENT_KIND_ICONS[it.kind] || 'bell', 12)}${esc(kindLabel)}</span><b>${esc(it.title)}</b>${active ? `<span class="pill ${it.level === 'warning' ? 'warn' : 'bad'}"><span class="dot ${it.level === 'warning' ? 'warn' : 'bad'}"></span>进行中</span>` : '<span class="pill ok"><span class="dot ok"></span>已恢复</span>'}</div>
+        <div class="inc-time">${fmtTime(it.started_ts)}</div></div>
+      ${it.detail ? `<div class="inc-detail">${esc(it.detail)}</div>` : ''}
+      <div class="inc-meta">
+        ${sname ? `<span class="chip">${esc(sname)}</span>` : ''}${it.rule_id ? `<span class="chip mono">${esc(it.rule_id)}</span>` : ''}
+        ${incidentMetricHtml(it)}
+        <span class="inc-dur">持续 ${incidentDuration(it)}${active ? '' : ' · 恢复于 ' + fmtTime(it.resolved_ts)}</span>
+      </div>
+    </article>`;
+  }).join('')}</div>`;
+}
+
+function incidentsPageHtml() {
+  const data = S.incidents || { incidents: [], summary: {} };
+  const all = data.incidents || [];
+  const sm = data.summary || {};
+  const list = filteredIncidents();
+  const kinds = [['', '全部类型'], ['server', '服务器'], ['service', '服务'], ['resource', '资源'], ['cert', '证书']];
+  const statuses = [['all', '全部'], ['active', '进行中'], ['resolved', '已恢复']];
+  const mttr = sm.mttr_30d == null ? '—' : sm.mttr_30d < 3600 ? Math.round(sm.mttr_30d / 60) + ' 分钟' : (sm.mttr_30d / 3600).toFixed(1).replace(/\.0$/, '') + ' 小时';
+  return `<div class="page-head">
+      <div><div class="eyebrow">INCIDENTS · 告警历史</div><h1>告警历史</h1><p class="sub">每一次异常从触发到恢复都有完整记录：服务器 / 服务 / 资源阈值 / 证书，支持查看持续时长与恢复时间。</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="stat-row">
+      <div class="stat-box"><div><div class="lab">进行中</div><div class="val ${sm.active ? 'gold' : 'mint'}">${sm.active || 0}<small>项</small></div></div>${icon('bell', 21)}</div>
+      <div class="stat-box"><div><div class="lab">近 24 小时新增</div><div class="val">${sm.last_24h || 0}<small>项</small></div></div>${icon('history', 21)}</div>
+      <div class="stat-box"><div><div class="lab">30 天平均恢复</div><div class="val">${mttr}</div></div>${icon('clock', 21)}</div>
+      <div class="stat-box"><div><div class="lab">累计记录</div><div class="val">${all.length}<small>条</small></div></div>${icon('audit', 21)}</div>
+    </div>
+    <div class="toolbar">
+      <div class="filter-chips">${statuses.map(x => `<button class="filter-chip ${S.incidentStatus === x[0] ? 'active' : ''}" data-action="incident-status" data-status="${x[0]}">${x[1]} <span class="n">${x[0] === 'all' ? all.length : x[0] === 'active' ? all.filter(i => !i.resolved_ts).length : all.filter(i => i.resolved_ts).length}</span></button>`).join('')}</div>
+      <div class="filter-chips">${kinds.map(x => `<button class="filter-chip ${S.incidentKind === x[0] ? 'active' : ''}" data-action="incident-kind" data-kind="${x[0]}">${x[1]}</button>`).join('')}</div>
+      <div class="toolbar-right">显示 ${list.length} / ${all.length} 条</div>
+    </div>
+    <div id="inc-list">${incidentsListHtml(list)}</div>`;
+}
+
+function initIncidentsPage() {
+  // 使用全局 data-action 事件委托处理筛选
+}
+
+// ==========================================================================
+// 任务中心（定时巡检 / 备份 / 刷新 / 快捷命令）
+// ==========================================================================
+const TASK_TYPE_LABELS = { backup: '数据库备份', refresh: '刷新采集', diagnose: '只读巡检', quick: '快捷命令' };
+const TASK_TYPE_ICONS = { backup: 'disk', refresh: 'refresh', diagnose: 'cpu', quick: 'terminal' };
+
+function taskIntervalText(m) {
+  m = Number(m) || 0;
+  if (m % 1440 === 0) return `${m / 1440} 天`;
+  if (m % 60 === 0) return `${m / 60} 小时`;
+  return `${m} 分钟`;
+}
+
+function taskTargetText(t) {
+  if ((t.server_id || '*') === '*') return '全部服务器';
+  const s = ((S.overview && S.overview.servers) || []).find(x => x.id === t.server_id);
+  return s ? s.name : t.server_id;
+}
+
+function tasksPageHtml() {
+  const data = S.tasks || { tasks: [], runs: [] };
+  const tasks = data.tasks || [];
+  const runs = data.runs || [];
+  const okN = tasks.filter(t => t.last_ok === 1 || t.last_ok === true).length;
+  const cards = tasks.map(t => {
+    const running = !!t.running;
+    const stPill = !t.enabled ? '<span class="pill neutral">停用</span>' : running ? '<span class="pill warn"><span class="dot warn"></span>执行中</span>'
+      : t.last_ok === 0 ? '<span class="pill bad"><span class="dot bad"></span>上次失败</span>'
+      : t.last_ok === 1 ? '<span class="pill ok"><span class="dot ok"></span>上次成功</span>' : '<span class="pill neutral">等待首次周期</span>';
+    return `<article class="card task-card">
+      <div class="task-top"><div class="task-name"><span class="task-ico">${icon(TASK_TYPE_ICONS[t.type] || 'tasks', 18)}</span><div><b>${esc(t.name || t.id)}</b><span class="mono">${esc(t.id)} · ${esc(TASK_TYPE_LABELS[t.type] || t.type)}</span></div></div>${stPill}</div>
+      <div class="task-meta"><span class="chip">${esc(taskTargetText(t))}</span><span class="chip">每 ${esc(taskIntervalText(t.interval_minutes))}</span>${t.type === 'quick' ? `<span class="chip">index ${esc(t.index)}</span>` : ''}${t.enabled ? '' : '<span class="chip">已停用</span>'}</div>
+      <div class="task-last">${(!t.latest_run && t.last_summary === '等待首个周期') ? '尚未执行，等待首个周期' : (t.last_run_ts ? `上次 ${fmtTime(t.last_run_ts)}（${timeAgo(t.last_run_ts)}）· ${esc(t.last_summary || '无摘要')}` : '尚未执行，启动后等待首个周期')}</div>
+      <div class="task-foot"><span class="task-next">${t.enabled && t.next_run_ts ? '下次约 ' + fmtTime(t.next_run_ts) : (t.enabled ? '下次时间待定' : '任务已停用')}</span><button class="btn sm primary" data-action="task-run" data-id="${esc(t.id)}" ${running || !t.enabled ? 'disabled' : ''}>${icon('play', 12)} 立即执行</button></div>
+    </article>`;
+  }).join('');
+  const runRows = runs.slice(0, 60).map(r => `<tr>
+      <td class="nowrap" style="color:var(--muted);font-size:12px">${fmtTime(r.ts)}</td>
+      <td><b style="font-size:12.5px">${esc(r.name || r.task_id)}</b><div class="mono" style="font-size:9.5px;color:var(--faint)">${esc(r.task_id)} · ${esc(TASK_TYPE_LABELS[r.type] || r.type)}</div></td>
+      <td>${r.ok ? '<span class="pill ok"><span class="dot ok"></span>成功</span>' : '<span class="pill bad"><span class="dot bad"></span>失败</span>'}</td>
+      <td class="mono" style="font-size:11px;color:var(--muted)">${r.duration_ms != null ? r.duration_ms + ' ms' : '—'}</td>
+      <td style="font-size:12px">${esc(truncate(r.summary || '', 90))}</td>
+      <td><button class="btn sm" data-action="task-run-show" data-id="${r.id}">查看输出</button></td>
+    </tr>`).join('');
+  return `<div class="page-head">
+      <div><div class="eyebrow">TASKS · 定时任务</div><h1>任务中心</h1><p class="sub">定时数据库备份、刷新采集、只读巡检与白名单快捷命令；每次运行都记入历史，可随时手动触发。</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="stat-row">
+      <div class="stat-box"><div><div class="lab">任务总数</div><div class="val">${tasks.length}<small>个</small></div></div>${icon('tasks', 21)}</div>
+      <div class="stat-box"><div><div class="lab">启用中</div><div class="val mint">${tasks.filter(t => t.enabled).length}<small>个</small></div></div>${icon('play', 21)}</div>
+      <div class="stat-box"><div><div class="lab">上次成功</div><div class="val">${okN}<small>个</small></div></div>${icon('shield', 21)}</div>
+      <div class="stat-box"><div><div class="lab">运行记录</div><div class="val gold">${runs.length}<small>条</small></div></div>${icon('history', 21)}</div>
+    </div>
+    ${tasks.length ? `<div class="task-grid">${cards}</div>` : `<div class="card"><div class="empty"><b>还没有定时任务</b>在 inventory.yml 的 tasks 中配置 backup / refresh / diagnose / quick</div></div>`}
+    <div class="card task-runs-card">
+      <div class="card-head" style="padding-bottom:8px"><h3>${icon('history', 15)} 最近运行记录</h3><span class="meta">最近 ${Math.min(runs.length, 60)} 条</span></div>
+      ${runs.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>时间</th><th>任务</th><th>结果</th><th>耗时</th><th>摘要</th><th>输出</th></tr></thead><tbody>${runRows}</tbody></table></div>` : '<div class="mini-empty" style="padding:18px">暂无运行记录，任务首次触发或手动执行后会出现在这里</div>'}
+    </div>`;
+}
+
+// ==========================================================================
 // 事件告警
 // ==========================================================================
 function eventsPageHtml() {
@@ -1679,7 +2123,7 @@ function eventsPageHtml() {
   const badge = l => l === 'critical' ? '<span class="level-badge critical">严重</span>' : l === 'warning' ? '<span class="level-badge warning">警告</span>' : '<span class="level-badge info">恢复 / 提示</span>';
   return `<div class="page-head">
       <div><div class="eyebrow">EVENTS · 警灯</div><h1>事件告警</h1><p class="sub">服务器离线 / 恢复、服务异常 / 恢复、资源阈值告警与证书临期都会记在这里；连续失败防抖 + 持续时长判定，只记录状态变化。</p></div>
-      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+      <div class="head-actions"><a class="btn" href="#/incidents">${icon('history', 15)} 告警历史</a><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
     </div>
     <div class="toolbar"><div class="filter-chips">${filters.map(f => `<button class="filter-chip ${S.eventFilter === f[0] ? 'active' : ''}" data-action="event-filter" data-level="${f[0]}">${f[1]}</button>`).join('')}</div></div>
     <div class="card events-list">${items.length ? `<div style="padding:4px 18px">${items.map(e => `<div class="ev-item" style="padding:12px 0;gap:12px"><div style="padding-top:3px">${badge(e.level)}</div><div class="ev-msg event-msg" style="font-size:13px;font-weight:550">${esc(e.message)}</div><div class="ev-time" style="font-size:11.5px">${fmtTime(e.ts)}<br>${timeAgo(e.ts)}</div></div>`).join('')}</div>` : `<div class="empty"><b>暂无事件</b>${S.eventFilter ? '换个筛选条件看看' : '系统平稳运行中'}</div>`}</div>`;
@@ -1892,6 +2336,31 @@ function alertRulesCardHtml() {
   </div>`;
 }
 
+function maintenanceCardHtml() {
+  const data = S.maintenance || { maintenance: [], quiet_hours: {}, quiet_active: false, active: [] };
+  const wins = data.maintenance || [];
+  const qh = data.quiet_hours || {};
+  const fmtScope = arr => !arr || !arr.length || arr.includes('*') ? '全部' : arr.join('、');
+  const rows = wins.map(w => {
+    const active = !!w.active;
+    const sched = w.start && w.end ? `${fmtTime(w.start ? Math.floor(new Date(w.start).getTime() / 1000) : 0)} → ${fmtTime(w.end ? Math.floor(new Date(w.end).getTime() / 1000) : 0)}`
+      : `每日 ${esc(w.daily_start)}–${esc(w.daily_end)}${(w.weekdays || []).length ? ` · 周 ${w.weekdays.join('/')}` : ''}${(w.days_of_month || []).length ? ` · 每月 ${w.days_of_month.join('/')} 日` : ''}`;
+    const st = !w.enabled ? '<span class="pill neutral">停用</span>' : active ? '<span class="pill warn"><span class="dot warn"></span>维护中</span>' : '<span class="pill ok"><span class="dot ok"></span>待生效</span>';
+    return `<div class="alert-rule-row">
+      <div class="alert-rule-main"><div class="alert-rule-name"><span class="dot ${active ? 'warn' : ''}"></span><b>${esc(w.name || w.id)}</b><span class="chip">${sched}</span>${w.public ? '<span class="chip">状态页公开</span>' : ''}</div>
+        <div class="alert-rule-sub">${esc(w.id)} · 服务器：${esc(fmtScope(w.servers))} · 服务：${esc(fmtScope(w.services))} · 事件：${esc(fmtScope(w.kinds))}${w.description ? ' · ' + esc(w.description) : ''}</div></div>
+      <div class="alert-rule-state">${st}</div>
+    </div>`;
+  }).join('');
+  const qhSummary = qh.enabled ? `每日 ${esc(qh.start)}–${esc(qh.end)}${(qh.weekdays || []).length ? ` · 周 ${qh.weekdays.join('/')}` : ''} · 静默级别：${(qh.levels || ['*']).map(l => l === '*' ? '全部' : l).join(' / ')}` : '未开启';
+  return `<div class="card set-card">
+    <h3>${icon('clock', 17)} 维护窗口与静默时段 <span class="meta" style="margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint)">inventory.maintenance / quiet_hours</span></h3>
+    <p class="set-sub">维护窗口生效期间对应服务器 / 服务的事件仍会记录，但通知渠道自动静默；公开状态页会显示维护横幅。静默时段可按事件级别抑制通知。</p>
+    <div class="alert-rule-list">${rows || '<div class="mini-empty">尚未配置维护窗口；在 inventory.yml 的 maintenance 中添加单次（start/end）或每日（daily_start/daily_end）窗口</div>'}</div>
+    <div class="quiet-row"><span>${icon('bell', 14)} 静默时段</span><b>${qhSummary}</b>${data.quiet_active ? '<span class="pill warn">当前静默中</span>' : ''}</div>
+  </div>`;
+}
+
 function settingsPageHtml() {
   const tf = S.twofaPending;
   let tfaHtml;
@@ -1953,13 +2422,14 @@ function settingsPageHtml() {
         </div>
       </div>
       ${alertRulesCardHtml()}
+      ${maintenanceCardHtml()}
       <div class="card set-card">
         <h3>${icon('bell', 17)} 事件通知渠道</h3>
-        <p class="set-sub">服务器离线、服务异常、资源告警或证书临期时推送；支持通用 Webhook、飞书、企业微信、钉钉机器人。测试会发送一条 <span class="mono">kind=test</span> 的示例通知。</p>
+        <p class="set-sub">服务器离线、服务异常、资源告警或证书临期时推送；支持 Webhook、飞书、企业微信、钉钉、邮件 SMTP、Bark、Telegram、Server酱、PushPlus、ntfy。测试会发送一条 <span class="mono">kind=test</span> 的示例通知。</p>
         <div class="hook-list">${(S.notifications || []).length ? (S.notifications || []).map(h => `<div class="hook-row">
           <div class="hook-main"><div class="hook-id"><span class="dot ${h.enabled ? 'ok' : ''}"></span><b>${esc(h.id)}</b><span class="pill neutral">${esc(h.type_label || '通用 Webhook')}</span><span class="pill ${h.enabled ? 'ok' : 'neutral'}">${h.enabled ? '启用' : '停用'}</span></div>
             <div class="hook-target mono" title="${esc(h.target)}">${esc(h.target)}</div>
-            <div class="hook-events">${(h.events && h.events.length ? h.events : ['全部事件']).map(e => `<span class="chip">${esc(e)}</span>`).join('')}${h.has_headers ? '<span class="chip">已配置鉴权头</span>' : ''}</div></div>
+            <div class="hook-events">${(h.events && h.events.length ? h.events : ['全部事件']).map(e => `<span class="chip">${esc(e)}</span>`).join('')}${h.has_headers ? '<span class="chip">已配置鉴权头</span>' : ''}${h.has_secret ? '<span class="chip">已配置密钥</span>' : ''}</div></div>
           <button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>
         </div>`).join('') : '<div class="mini-empty">尚未在 inventory.yml 的 notifications 中配置 Webhook；配置后可在这里查看并发送测试。</div>'}</div>
       </div>
@@ -1970,6 +2440,8 @@ function settingsPageHtml() {
           <div class="kv"><span>凭据加密</span><b>Fernet · AES-128-CBC + HMAC</b></div>
           <div class="kv"><span>会话 Cookie</span><b>HttpOnly + Secure + SameSite</b></div>
           <div class="kv"><span>每日备份</span><b>保留 7 天 · 0600</b></div>
+          <div class="kv"><span>监控保留</span><b>原始 7 天 · 小时 180 天 · 天 730 天</b></div>
+          <div class="kv"><span>定时任务</span><b><a href="#/tasks">任务中心 · 备份 / 巡检 / 刷新</a></b></div>
           <div class="kv"><span>操作审计</span><b>90 天留痕</b></div>
         </div>
         <p class="text-note" style="margin-top:10px">数据保存在本站 SQLite（每日在线备份至 data/backups/）；异地容灾请另行同步数据库与 vault.key。</p>
@@ -2120,7 +2592,7 @@ document.addEventListener('click', async ev => {
       if (S.route && S.route.name === 'dashboard') { if (!updateDashboardLive()) { const page = $('#page'); if (page) { page.innerHTML = dashboardHtml(); initDashboard3D(); } } }
       else if (S.route && S.route.name === 'servers') { const y = window.scrollY; $('#page').innerHTML = serversPageHtml(); initServersPage(); window.scrollTo(0, y); }
       else if (S.route && S.route.name === 'server') { await refreshCurrentDetail(); }
-      else if (S.route && ['services', 'events', 'audit', 'vault'].includes(S.route.name)) { await onRoute(); }
+      else if (S.route && ['services', 'catalog', 'events', 'incidents', 'tasks', 'audit', 'vault'].includes(S.route.name)) { await onRoute(); }
       toast('数据已刷新', 'ok');
     } catch (e) { toast(e.message, 'err'); }
     btn.classList.remove('spin'); return;
@@ -2130,6 +2602,54 @@ document.addEventListener('click', async ev => {
     onRoute(); return;
   }
   if (act === 'srv-filter') { S.srvFilter = t.dataset.filter; $('#page').innerHTML = serversPageHtml(); initServersPage(); return; }
+  if (act === 'batch-clear') { S.srvSelected = new Set(); updateBatchBar(); return; }
+  if (act === 'batch-refresh') {
+    const ids = Array.from(S.srvSelected); if (!ids.length) return;
+    t.disabled = true; const oldText = t.innerHTML; t.textContent = '刷新中…';
+    try {
+      const res = await api('/api/batch/refresh', { method: 'POST', body: { server_ids: ids } });
+      const lines = res.items.map(x => `${x.online ? '✓' : '✗'} ${x.name} · ${x.online ? '在线' : '离线' + (x.error ? '：' + x.error : '')}`).join('\n');
+      outputModal(`批量刷新完成（在线 ${res.ok_count}/${res.total}）`, lines, res.ok_count === res.total);
+      await reloadServersOverview();
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'batch-diagnose') {
+    const ids = Array.from(S.srvSelected); if (!ids.length) return;
+    t.disabled = true; const oldText = t.innerHTML; t.textContent = '巡检中…';
+    try {
+      const res = await api('/api/batch/diagnose', { method: 'POST', body: { server_ids: ids } });
+      const lines = res.items.map(x => x.ok
+        ? `✓ ${x.name} · 端口 ${x.ports} · 进程 ${x.processes} · 磁盘 ${x.disks}${x.root_disk_pct != null ? ' · 根分区 ' + x.root_disk_pct + '%' : ''}${x.top_proc ? ' · Top 进程 ' + x.top_proc : ''}`
+        : `✗ ${x.name} · 巡检失败：${x.error || '未知错误'}`).join('\n');
+      outputModal(`批量只读巡检（成功 ${res.ok_count}/${res.total}）`, lines, res.ok_count === res.total);
+    } catch (e) { toast(e.message, 'err'); }
+    if (t) { t.disabled = false; t.innerHTML = oldText; }
+    return;
+  }
+  if (act === 'batch-units') { openBatchUnitsModal(); return; }
+  if (act === 'incident-status') { S.incidentStatus = t.dataset.status || 'all'; const p = $('#page'); if (p) { p.innerHTML = incidentsPageHtml(); } return; }
+  if (act === 'incident-kind') { S.incidentKind = t.dataset.kind || ''; const p = $('#page'); if (p) { p.innerHTML = incidentsPageHtml(); } return; }
+  if (act === 'catalog-group') { S.catalogGroup = t.dataset.group || ''; refreshCatalogList(); return; }
+  if (act === 'task-run') {
+    const tid = t.dataset.id || '';
+    t.disabled = true; const old = t.innerHTML; t.textContent = '执行中…';
+    try {
+      const res = await api(`/api/tasks/${encodeURIComponent(tid)}/run`, { method: 'POST', body: {} });
+      outputModal(`任务结果 · ${res.name || tid}`, `${res.summary || ''}${res.detail ? '\n\n' + res.detail : ''}`, !!res.ok);
+      try {
+        S.tasks = await api('/api/tasks');
+        if (S.route && S.route.name === 'tasks') { $('#page').innerHTML = tasksPageHtml(); }
+      } catch (e2) {}
+    } catch (e) { toast(e.message, 'err'); t.disabled = false; t.innerHTML = old; }
+    return;
+  }
+  if (act === 'task-run-show') {
+    const id = Number(t.dataset.id);
+    const r = ((S.tasks && S.tasks.runs) || []).find(x => x.id === id);
+    if (r) outputModal(`任务输出 · ${r.name || r.task_id}`, `${r.summary || ''}${r.detail ? '\n\n' + r.detail : ''}`, !!r.ok);
+    return;
+  }
   if (act === 'metric-range') {
     S.metricHours = Number(t.dataset.range) || 1;
     $$('.filter-chip[data-action="metric-range"]').forEach(b => b.classList.toggle('active', b === t));
@@ -2240,6 +2760,17 @@ document.addEventListener('click', async ev => {
     openContainerLogsModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || '');
     return;
   }
+  if (act === 'ctr-inspect') { openContainerInspectModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || ''); return; }
+  if (act === 'ctr-exec') { openContainerExecModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || ''); return; }
+  if (act === 'ce-preset') {
+    const el = $('#ce-cmd'); if (el) { el.value = t.dataset.cmd || ''; el.focus(); }
+    return;
+  }
+  if (act === 'stack-filter') {
+    S.stackFilter = t.dataset.stack || '';
+    if (S.containers) renderContainers(S.containers);
+    return;
+  }
   if (act === 'vault-new') { openVaultForm(null); return; }
   if (act === 'vault-edit') {
     const it = ((S.vault && S.vault.items) || []).find(x => x.id === Number(t.dataset.id));
@@ -2305,6 +2836,22 @@ document.addEventListener('click', async ev => {
 
 document.addEventListener('click', ev => {
   if (ev.target && ev.target.matches && ev.target.matches('[data-modal-mask]')) closeModal();
+});
+document.addEventListener('change', ev => {
+  const t = ev.target;
+  if (!t || !t.matches) return;
+  if (t.matches('[data-action="srv-select"]')) {
+    const id = t.dataset.id || '';
+    if (!id) return;
+    if (t.checked) S.srvSelected.add(id); else S.srvSelected.delete(id);
+    updateBatchBar();
+    return;
+  }
+  if (t.matches('[data-action="srv-select-all"]')) {
+    const list = filteredServers();
+    list.forEach(s => { if (t.checked) S.srvSelected.add(s.id); else S.srvSelected.delete(s.id); });
+    updateBatchBar();
+  }
 });
 document.addEventListener('keydown', ev => {
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && (ev.key === 'k' || ev.key === 'K')) {
@@ -2376,6 +2923,7 @@ async function rerenderDetail() {
   if (r.tab === 'containers') initContainersPage(d);
   if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'diagnostics') initDiagnosticsPage(d);
+  if (r.tab === 'logs') initJournalPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 

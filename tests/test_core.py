@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import pyotp
@@ -21,6 +22,7 @@ import notify
 import schemas
 import sshutil
 import status
+import tasks
 import vault
 
 
@@ -620,7 +622,7 @@ def test_status_heartbeats_and_public_payload(fresh_db):
         health = {"srv/web": {"ok": False, "status_code": 502, "latency_ms": 18, "detail": "ConnectError secret", "ts": now},
                   "srv/private": {"ok": True}}
     pub = status.build_public_status(FakeInv(), FakeColl())
-    assert pub["site"]["name"] == "Demo" and pub["summary"] == {"total": 1, "ok": 0, "bad": 1, "status": "down"}
+    assert pub["site"]["name"] == "Demo" and pub["summary"] == {"total": 1, "ok": 0, "bad": 1, "status": "down", "maintenance": 0}
     only = pub["services"][0]
     assert only["name"] == "Web" and "127.0.0.1" not in json.dumps(only) and "ConnectError" not in json.dumps(only)
     assert "health_url" not in only and only["link"] == "https://app.example.com"
@@ -643,11 +645,13 @@ def test_collector_debounce_and_resource_alerts(tmp_path, fresh_db):
     col._record_failure(server, "采集超时")
     assert col.online["srv"] is False
     assert db.q1("SELECT COUNT(*) AS c FROM events WHERE kind='server_down'")["c"] == 1
+    assert db.q1("SELECT COUNT(*) AS c FROM incidents WHERE kind='server' AND resolved_ts IS NULL")["c"] == 1
     col._record_success(server)
     assert col.online["srv"] is False
     col._record_success(server)
     assert col.online["srv"] is True
     assert db.q1("SELECT COUNT(*) AS c FROM events WHERE kind='server_up'")["c"] == 1
+    assert db.q1("SELECT COUNT(*) AS c FROM incidents WHERE kind='server' AND resolved_ts IS NULL")["c"] == 0
     # 资源阈值：未达持续时长不告警，达到后告警，回落恢复
     data = {"cpu": 91.5}
     col.evaluate_alerts(server, data)
@@ -663,3 +667,259 @@ def test_collector_debounce_and_resource_alerts(tmp_path, fresh_db):
     assert row2 and "资源恢复：测试机" in row2["message"]
     saved = db.q1("SELECT active FROM alert_state WHERE rule_id='cpu-test' AND server_id='srv'")
     assert saved["active"] == 0
+    inc = db.q1("SELECT * FROM incidents WHERE kind='resource' ORDER BY id DESC LIMIT 1")
+    assert inc and inc["resolved_ts"] is not None and inc["peak_value"] == 91.5 and inc["threshold"] == 80.0
+    assert db.incident_list(kind="resource")[0]["rule_id"] == "cpu-test"
+
+
+def test_inventory_v118_maintenance_quiet_providers_tasks(tmp_path):
+    p = tmp_path / "inv.yml"
+    now = int(datetime(2026, 12, 30, 23, 30).timestamp())  # 周三 23:30 本地时间
+    p.write_text(
+        "site: {name: Demo}\n"
+        "servers:\n"
+        "  - id: a\n    host: 203.0.113.5\n    quick_commands:\n      - {label: echo, cmd: echo ok}\n"
+        "    services:\n"
+        "      - {id: web, name: Web, link: https://a.example.com, group: 业务, icon: globe, order: 5, tags: [核心, web], public: true}\n"
+        "      - {id: api, name: API, link: https://api.example.com, group: 业务, order: 1}\n"
+        "  - id: b\n    host: 203.0.113.6\n"
+        "maintenance:\n"
+        "  - id: night\n    name: 夜间维护\n    daily_start: '23:00'\n    daily_end: '07:00'\n    servers: [a]\n    kinds: [service_down, server_down]\n"
+        "  - id: oneoff\n    name: 单次升级\n    start: '2026-12-30T10:00:00'\n    end: '2026-12-30T12:00:00'\n    public: false\n"
+        "quiet_hours:\n  enabled: true\n  start: '23:00'\n  end: '07:00'\n  levels: [warning, info]\n"
+        "tasks:\n"
+        "  - {id: t-echo, name: 回显, type: quick, server_id: a, index: 0, interval_minutes: 30}\n"
+        "notifications:\n"
+        "  - {id: mail, type: email, smtp_host: smtp.example.com, smtp_to: [ops@example.com]}\n"
+        "  - {id: tg, type: telegram, token: tg-token, chat_id: '123456'}\n"
+        "  - {id: bark, type: bark, token: bark-key}\n"
+        "  - {id: sc, type: serverchan, token: sct-key}\n"
+        "  - {id: pp, type: pushplus, token: pp-token}\n"
+        "  - {id: ntfy, type: ntfy, api_base: https://ntfy.example.com, topic: opshub}\n"
+        "  - {id: ding, type: dingtalk, url: 'https://oapi.dingtalk.com/robot/send?access_token=t', secret: SECabc}\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    svcs = {s["id"]: s for s in inv.server("a")["services"]}
+    assert svcs["web"]["group"] == "业务" and svcs["web"]["icon"] == "globe" and svcs["web"]["order"] == 5
+    assert svcs["web"]["tags"] == ["核心", "web"] and svcs["web"]["public"] is True
+    assert inventory.daily_window_hit(now, "23:00", "07:00")
+    assert inventory.daily_window_hit(now + 3600, "23:00", "07:00")  # 00:30 跨午夜
+    assert not inventory.daily_window_hit(now + 12 * 3600, "23:00", "07:00")
+    assert inv.active_maintenance(now, "a", "a/web", "service_down")
+    assert not inv.active_maintenance(now, "b", None, "server_down")
+    assert not inv.active_maintenance(now, "a", "a/web", "service_up")
+    assert inv.quiet_hours_active(now, "warning") is True
+    assert inv.quiet_hours_active(now, "critical") is False
+    st = inv.maintenance_status(now)
+    assert {w["id"]: w["active"] for w in st}["night"] is True
+    assert len(inv.task_rules()) == 1 and inv.task("t-echo")["index"] == 0
+    hooks = {h["id"]: h for h in notify.describe_hooks(inv.data)}
+    assert hooks["mail"]["type_label"] == "邮件 SMTP" and "smtp://smtp.example.com:465" in hooks["mail"]["target"]
+    assert hooks["tg"]["target"].startswith("telegram://bot…") and "123456" not in hooks["tg"]["target"]
+    assert "bark-key" not in hooks["bark"]["target"] and "sct-key" not in hooks["sc"]["target"] and "pp-token" not in hooks["pp"]["target"]
+    raw = {h["id"]: h for h in inv.data["notifications"]}
+    assert notify.format_payload(raw["tg"], notify.build_payload("Demo", {"ts": 1, "level": "info", "kind": "test", "message": "hi"}))["chat_id"] == "123456"
+    bark = notify.format_payload(raw["bark"], notify.build_payload("Demo", {"ts": 1, "level": "info", "kind": "test", "message": "hi"}))
+    assert bark["title"].endswith("hi") and bark["group"] == "OpsHub"
+    assert "token" in notify.format_payload(raw["pp"], notify.build_payload("Demo", {"ts": 1, "level": "info", "kind": "test", "message": "hi"}))
+    assert "sign=" in notify._dingtalk_url(raw["ding"]) and "timestamp=" in notify._dingtalk_url(raw["ding"])
+    # 邮件目标校验
+    p.write_text("notifications:\n  - {id: mail, type: email, smtp_host: smtp.example.com}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="smtp_to"):
+        inventory.Inventory(p)
+    p.write_text("maintenance:\n  - {id: bad, daily_start: '25:00', daily_end: '07:00'}\nservers: []\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="maintenance"):
+        inventory.Inventory(p)
+    p.write_text("tasks:\n  - {id: t, type: quick, server_id: a, index: 0}\nservers:\n  - id: a\n    host: 203.0.113.5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="tasks"):
+        inventory.Inventory(p)
+
+
+def test_notify_email_smtp_and_more_payloads(monkeypatch):
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=10):
+            sent["host"], sent["port"] = host, port
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def login(self, user, password): sent["auth"] = (user, password)
+        def send_message(self, msg):
+            sent["subject"] = msg["Subject"]
+            sent["to"] = msg["To"]
+            sent["body"] = msg.get_content()
+
+    monkeypatch.setattr(notify.smtplib, "SMTP_SSL", FakeSMTP)
+    hook = {"type": "email", "smtp_host": "smtp.example.com", "smtp_port": 465, "smtp_secure": "ssl",
+            "smtp_user": "u@example.com", "smtp_pass": "secret-pass", "smtp_to": ["ops@example.com"], "subject_prefix": "[OpsHub]"}
+    ok, detail = notify.send_email(hook, notify.build_payload("Demo", {"ts": 1700000000, "level": "critical", "kind": "server_down", "message": "服务器离线"}))
+    assert ok and "已投递" in detail and sent["port"] == 465
+    assert sent["subject"].startswith("[OpsHub] [CRITICAL] 服务器离线") and "ops@example.com" in sent["to"] and "Demo" in sent["body"]
+    assert "secret-pass" not in json.dumps(notify.describe_hooks({"notifications": [dict(hook, id="mail")]}))
+
+
+def test_db_rollup_incidents_and_metrics_points(fresh_db):
+    import time
+    hour = (int(time.time()) // 3600) * 3600
+    now = hour + 60
+    for i, cpu in enumerate((10.0, 30.0)):
+        db.ex("INSERT INTO metrics(server_id, ts, cpu, mem_pct, disk_pct, load1, uptime_s, latency_ms) VALUES(?,?,?,?,?,?,?,?)",
+              ("s1", hour + 10 + i * 20, cpu, 40.0, 50.0, 1.0, 100, 20))
+    db.ex("INSERT INTO metrics(server_id, ts, cpu, mem_pct, disk_pct, load1, uptime_s, latency_ms) VALUES(?,?,?,?,?,?,?,?)",
+          ("s1", hour - 3600 + 10, 99.0, 40.0, 50.0, 1.0, 100, 30))
+    res = db.rollup_metrics(now)
+    assert res["hourly"] >= 2 and res["daily"] >= 1
+    hr = {r["ts"]: r for r in db.q("SELECT * FROM metrics_rollup WHERE server_id='s1' AND bucket='hour'")}
+    assert hr[hour]["samples"] == 2 and hr[hour]["cpu"] == 20.0
+    day = db.q1("SELECT * FROM metrics_rollup WHERE server_id='s1' AND bucket='day' AND ts=?", ((hour // 86400) * 86400,))
+    assert day["samples"] == 3 and abs(day["cpu"] - (99 + 20 * 2) / 3) < 0.01
+    raw_pts = db.metrics_points("s1", 1, now=now)
+    assert raw_pts["source"] == "raw" and len(raw_pts["points"]) == 2
+    hp = db.metrics_points("s1", 100, now=now)
+    assert hp["source"] == "hour" and len(hp["points"]) >= 1 and hp["points"][0]["samples"] >= 1
+    dp = db.metrics_points("s1", 5000, now=now)
+    assert dp["source"] == "day"
+    # 旧原始数据：先降采样再清理，小时/天聚合保留
+    old = now - 20 * 86400
+    db.ex("INSERT INTO metrics(server_id, ts, cpu, mem_pct, disk_pct, load1) VALUES(?,?,?,?,?,?)", ("s2", old, 12.0, 20.0, 30.0, 0.5))
+    db.cleanup_old()
+    assert db.q1("SELECT COUNT(*) AS c FROM metrics WHERE server_id='s2'")["c"] == 0
+    assert db.q1("SELECT COUNT(*) AS c FROM metrics_rollup WHERE server_id='s2' AND bucket='day'")["c"] == 1
+    # 告警历史闭环
+    iid = db.incident_open("resource", "resource:cpu:s1", "s1 CPU 过高", "critical", server_id="s1", rule_id="cpu", threshold=90, unit="%", value=92, ts=100)
+    db.incident_open("resource", "resource:cpu:s1", "s1 CPU 过高", "critical", server_id="s1", rule_id="cpu", threshold=90, unit="%", value=97, ts=110)
+    row = db.q1("SELECT * FROM incidents WHERE id=?", (iid,))
+    assert row["peak_value"] == 97 and row["last_value"] == 97 and row["last_ts"] == 110
+    assert db.incident_summary()["active"] == 1
+    assert db.incident_resolve("resource:cpu:s1", ts=200, detail="恢复") == 1
+    assert db.incident_summary()["active"] == 0 and db.incident_list(active_only=True) == []
+    assert db.q1("SELECT resolved_ts FROM incidents WHERE id=?", (iid,))["resolved_ts"] == 200
+
+
+def test_containers_stacks_inspect_and_exec(monkeypatch):
+    lines = "\n".join([
+        json.dumps({"ID": "aaa111", "Names": "proj-web-1", "Image": "nginx:alpine", "State": "running", "Status": "Up 2h", "Labels": "com.docker.compose.project=proj,com.docker.compose.service=web"}),
+        json.dumps({"ID": "bbb222", "Names": "proj-db-1", "Image": "postgres:16", "State": "exited", "Status": "Exited (1)", "Labels": "com.docker.compose.project=proj,com.docker.compose.service=db"}),
+        json.dumps({"ID": "ccc333", "Names": "lonely", "Image": "alpine", "State": "running", "Status": "Up", "Labels": ""}),
+    ])
+    items = containers.parse_ps_output(lines)
+    by_id = {c["short_id"]: c for c in items}
+    assert len(items) == 3 and by_id["aaa111"]["compose_project"] == "proj" and by_id["aaa111"]["compose_service"] == "web"
+    assert by_id["ccc333"]["compose_project"] == ""
+    stacks = containers.build_stacks(items)
+    assert len(stacks) == 1 and stacks[0]["name"] == "proj" and stacks[0]["total"] == 2
+    assert stacks[0]["running"] == 1 and stacks[0]["state"] == "degraded" and stacks[0]["services"] == ["db", "web"]
+    raw = [{"Id": "abc123", "Name": "/proj-web-1", "Created": "2026-01-01T00:00:00Z",
+            "State": {"Status": "running", "Running": True, "ExitCode": 0, "Health": {"Status": "healthy"}},
+            "Config": {"Image": "nginx:1.27", "Env": ["DB_PASSWORD=super-secret", "PATH=/usr/bin"], "Labels": {"com.docker.compose.project": "proj", "secret.label": "hide-me"}},
+            "HostConfig": {"RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0}, "LogConfig": {"Type": "json-file"}},
+            "NetworkSettings": {"Ports": {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}, "Networks": {"bridge": {"IPAddress": "172.17.0.2"}}},
+            "Mounts": [{"Type": "volume", "Source": "/var/lib/x", "Destination": "/data", "RW": True}], "RestartCount": 2}]
+    s = containers.sanitize_inspect(raw)
+    blob = json.dumps(s)
+    assert s["name"] == "proj-web-1" and s["health"] == "healthy" and s["ports"] == ["0.0.0.0:8080 -> 80/tcp"]
+    assert "super-secret" not in blob and "DB_PASSWORD" in s["env_keys"] and "hide-me" not in blob
+    assert s["mounts"][0]["destination"] == "/data" and s["labels"]["com.docker.compose.project"] == "proj"
+    # exec：命令使用 sh -lc 且经过 shlex 引用，不直接拼接危险片段
+    called = {}
+
+    async def fake_run(server, script, timeout=30):
+        called["script"] = script
+        return sshutil.RunResult(0, "hello\n", "", 12)
+
+    monkeypatch.setattr(sshutil, "run_script", fake_run)
+    out = asyncio.run(containers.container_exec({"id": "s", "host": "203.0.113.5"}, "abc123", "echo 'hi; rm -rf /'"))
+    assert out["ok"] is True and out["output"] == "hello"
+    assert "docker exec abc123 sh -lc" in called["script"] and "rm -rf /" in called["script"]
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.container_exec({"id": "s"}, "../bad", "id"))
+
+
+def test_tasks_execute_and_due_schedule(tmp_path, fresh_db, monkeypatch):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "tasks:\n"
+        "  - {id: t-backup, name: 备份, type: backup, interval_minutes: 60}\n"
+        "  - {id: t-refresh, name: 刷新, type: refresh, server_id: s1, interval_minutes: 60}\n"
+        "  - {id: t-diag, name: 巡检, type: diagnose, server_id: s1, interval_minutes: 60}\n"
+        "  - {id: t-quick, name: 快捷, type: quick, server_id: s1, index: 0, interval_minutes: 60}\n"
+        "servers:\n  - id: s1\n    name: 一号机\n    host: 203.0.113.5\n    quick_commands:\n      - {label: 回显, cmd: echo ok}\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    refreshed = []
+
+    async def fake_refresh(sid): refreshed.append(sid)
+    col.refresh_server = fake_refresh
+    async def fake_inspect(server):
+        return {"ports": [1, 2], "processes": [{"comm": "nginx"}], "disks": [{"mount": "/", "use_pct": 42}]}
+    monkeypatch.setattr(diag, "inspect", fake_inspect)
+    async def fake_run(server, script, timeout=30):
+        return sshutil.RunResult(0, "ok-out", "", 5)
+    monkeypatch.setattr(sshutil, "run_script", fake_run)
+    monkeypatch.setattr(db, "backup_db", lambda keep=7, force=False: "/tmp/fake-backup.db" if force else None)
+    res1 = asyncio.run(tasks.execute_task(col, inv.task("t-backup"), manual=True, username="admin", ip="192.0.2.10"))
+    assert res1["ok"] and "已生成备份" in res1["summary"]
+    assert db.q1("SELECT COUNT(*) AS c FROM task_runs WHERE task_id='t-backup'")["c"] == 1
+    res2 = asyncio.run(tasks.execute_task(col, inv.task("t-refresh"), manual=True))
+    assert res2["ok"] and refreshed == ["s1"]
+    res3 = asyncio.run(tasks.execute_task(col, inv.task("t-diag"), manual=True))
+    assert res3["ok"] and "端口 2" in res3["detail"] and "nginx" not in res3["detail"]
+    res4 = asyncio.run(tasks.execute_task(col, inv.task("t-quick"), manual=True))
+    assert res4["ok"] and "ok-out" in res4["detail"] and "回显" in res4["summary"]
+    # 首次 run_due_tasks 只写基线；下一个周期到点才触发
+    called = []
+    async def fake_run_task(tid, manual=False, username="", ip=""):
+        called.append(tid)
+        return {"ok": True}
+    col.run_task = fake_run_task
+    db.ex("DELETE FROM task_state")
+    asyncio.run(col.run_due_tasks(now=1000))
+    assert db.task_state_all()["t-backup"]["last_summary"] == "等待首个周期" and called == []
+    asyncio.run(col.run_due_tasks(now=1000 + 3601))
+    assert "t-backup" in called and "t-quick" in called
+
+
+def test_schemas_batch_and_maintenance_public_status():
+    with pytest.raises(Exception):
+        schemas.BatchUnitsIn.model_validate({"items": [], "confirm": "RESTART"})
+    b = schemas.BatchUnitsIn.model_validate({"items": [{"server_id": "s1", "unit": "nginx.service", "action": "restart"}], "confirm": "RESTART"})
+    assert b.items[0].action == "restart"
+    with pytest.raises(Exception):
+        schemas.ContainerExecIn.model_validate({"cmd": ""})
+    # 公开状态页：维护窗口信息 + under_maintenance 字段（不泄露服务器地址）
+    inv = inventory.Inventory(Path(__file__).resolve().parents[1] / "config" / "inventory.example.yml")
+    inv._data["maintenance"] = [{"id": "m1", "name": "公共维护", "description": "升级", "enabled": True, "public": True,
+                                 "start": "2020-01-01T00:00:00", "end": "2099-01-01T00:00:00", "daily_start": "", "daily_end": "",
+                                 "weekdays": [], "days_of_month": [], "servers": ["*"], "services": ["*"], "kinds": ["*"]}]
+    class C:
+        health = {}
+    pub = status.build_public_status(inv, C())
+    assert pub["maintenance"][0]["name"] == "公共维护" and pub["summary"]["maintenance"] >= 0
+    assert all("health_url" not in json.dumps(x) for x in pub.get("services", []))
+
+
+def test_collector_notification_suppression(tmp_path, fresh_db, monkeypatch):
+    import time
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "maintenance:\n  - {id: m1, name: 维护, daily_start: '00:00', daily_end: '23:59', servers: ['*'], services: ['*'], kinds: ['*']}\n"
+        "quiet_hours:\n  enabled: true\n  start: '00:00'\n  end: '23:59'\n  levels: [warning]\n"
+        "servers:\n  - id: s1\n    host: 203.0.113.5\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    col._client = object()
+    calls = []
+    monkeypatch.setattr(notify, "matching_hooks", lambda data, kind: calls.append(kind) or [])
+    now = int(time.time())
+    col._dispatch_notifications({"ts": now, "level": "critical", "kind": "server_down", "message": "x", "server_id": "s1", "service_key": None})
+    assert calls == []  # 维护窗口静默全部通知
+    inv._data["maintenance"] = []
+    col._dispatch_notifications({"ts": now, "level": "warning", "kind": "service_down", "message": "x", "server_id": "s1", "service_key": "s1/web"})
+    assert calls == []  # 静默时段按级别抑制 warning
+    col._dispatch_notifications({"ts": now, "level": "critical", "kind": "server_down", "message": "x", "server_id": "s1", "service_key": None})
+    assert calls == ["server_down"]  # critical 不受 warning 级静默影响

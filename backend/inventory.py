@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -49,18 +51,77 @@ class UnitModel(Loose):
         return name
 
 
-class NotificationModel(BaseModel):
+NOTIFY_TYPES = ("webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy")
+
+
+class NotificationModel(Loose):
     id: str = Field(pattern=ID_PAT)
-    type: Literal["webhook", "feishu", "wecom", "dingtalk"] = "webhook"
-    url: str = Field(pattern=r"^https?://")
+    type: Literal["webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy"] = "webhook"
+    url: str = ""
     events: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
+    # 邮件 SMTP
+    smtp_host: str = ""
+    smtp_port: int = Field(465, ge=1, le=65535)
+    smtp_secure: Literal["ssl", "starttls", "none"] = "ssl"
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_from: str = ""
+    smtp_to: list[str] = Field(default_factory=list)
+    subject_prefix: str = "[OpsHub]"
+    # 机器人 / 推送
+    secret: str = ""          # 钉钉加签 / ntfy token 等
+    token: str = ""           # Telegram / PushPlus / ServerChan
+    chat_id: str = ""         # Telegram
+    api_base: str = ""        # Telegram / Bark 可选自定义 API 根
+    topic: str = ""           # ntfy topic（也可直接写在 url）
+    group: str = ""           # Bark group
 
-    @field_validator("id", "url", mode="before")
+    @field_validator("id", "url", "smtp_host", "smtp_user", "smtp_pass", "smtp_from", "subject_prefix",
+                     "secret", "token", "chat_id", "api_base", "topic", "group", mode="before")
     @classmethod
     def _strip(cls, v: Any) -> str:
         return str(v or "").strip()
+
+    @field_validator("smtp_to", mode="before")
+    @classmethod
+    def _to(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [x.strip() for x in v.replace(";", ",").split(",") if x.strip()]
+        if not isinstance(v, (list, tuple)):
+            raise ValueError("smtp_to 必须是邮箱或邮箱列表")
+        return [str(x).strip() for x in v if str(x).strip()]
+
+    @model_validator(mode="after")
+    def _check_target(self) -> "NotificationModel":
+        t = self.type
+        if t in ("webhook", "feishu", "wecom", "dingtalk"):
+            if not self.url.startswith(("http://", "https://")):
+                raise ValueError(f"type={t} 需要 http(s) url")
+        elif t == "ntfy":
+            if not (self.url.startswith(("http://", "https://")) or (self.api_base.startswith(("http://", "https://")) and self.topic)):
+                raise ValueError("type=ntfy 需要 http(s) url 或 api_base + topic")
+        elif t == "email":
+            if not self.smtp_host:
+                raise ValueError("type=email 需要 smtp_host")
+            if not self.smtp_to:
+                raise ValueError("type=email 需要 smtp_to 收件人")
+        elif t == "bark":
+            if not (self.token or self.url):
+                raise ValueError("type=bark 需要 token（Bark key）或 url")
+        elif t == "telegram":
+            if not (self.token and self.chat_id):
+                raise ValueError("type=telegram 需要 token 与 chat_id")
+        elif t == "serverchan":
+            if not (self.token or self.url):
+                raise ValueError("type=serverchan 需要 token（SendKey）或 url")
+        elif t == "pushplus":
+            if not self.token:
+                raise ValueError("type=pushplus 需要 token")
+        return self
 
     @field_validator("type", mode="before")
     @classmethod
@@ -98,6 +159,10 @@ class ServiceModel(Loose):
     expect_status: list[int] | None = None
     public: bool = False
     retries: int = Field(1, ge=0, le=5)
+    group: str = ""
+    icon: str = ""
+    order: int = 0
+    tags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -111,6 +176,18 @@ class ServiceModel(Loose):
         d["health_url"] = str(d.get("health_url") or "").strip()
         d["link"], d["desc"] = str(d.get("link") or ""), str(d.get("desc") or "")
         d["unit"] = str(d.get("unit") or "").strip() or None
+        d["group"] = str(d.get("group") or "").strip()
+        d["icon"] = str(d.get("icon") or "").strip()
+        tags = d.get("tags") or []
+        if isinstance(tags, str):
+            tags = [x.strip() for x in tags.split(",") if x.strip()]
+        if not isinstance(tags, (list, tuple)):
+            raise ValueError("tags 必须是字符串列表")
+        d["tags"] = [str(x).strip() for x in tags if str(x).strip()]
+        try:
+            d["order"] = int(d.get("order", 0) or 0)
+        except (TypeError, ValueError):
+            raise ValueError("order 必须是整数")
         pub = d.get("public", False)
         d["public"] = pub if isinstance(pub, bool) else str(pub).strip().lower() in ("1", "true", "yes", "on")
         try:
@@ -289,6 +366,185 @@ DEFAULT_ALERTS: list[dict] = [
 ]
 
 
+def _valid_hhmm(v: str) -> bool:
+    return bool(re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(v or "").strip()))
+
+
+def parse_iso_ts(v: str) -> int:
+    """解析 ISO8601 时间为 Unix 秒；无时区按本机时区。"""
+    text = str(v or "").strip()
+    if not text:
+        raise ValueError("时间为空")
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return int(dt.timestamp())
+
+
+def _minutes(hhmm: str) -> int:
+    h, m = str(hhmm).split(":", 1)
+    return int(h) * 60 + int(m)
+
+
+def daily_window_hit(now: int, start: str, end: str, weekdays: list[int] | None = None,
+                     days_of_month: list[int] | None = None) -> bool:
+    """判断本地时间 now 是否处于每日重复窗口（支持跨午夜与按星期/日期过滤）。"""
+    dt = datetime.fromtimestamp(now)
+    sm, em, nm = _minutes(start), _minutes(end), dt.hour * 60 + dt.minute
+    if sm == em:
+        return False
+    cross = em < sm
+    if cross:
+        time_hit = nm >= sm or nm < em
+    else:
+        time_hit = sm <= nm < em
+    if not time_hit:
+        return False
+    weekdays = weekdays or []
+    days_of_month = days_of_month or []
+    if days_of_month and dt.day not in days_of_month:
+        if not (cross and nm < em):
+            return False
+    if weekdays:
+        today = dt.isoweekday()
+        prev_day = 6 if today == 1 else today - 1
+        if cross and nm < em:
+            if prev_day not in weekdays:
+                return False
+        elif today not in weekdays:
+            return False
+    return True
+
+
+class MaintenanceModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    name: str = ""
+    description: str = ""
+    enabled: bool = True
+    public: bool = True
+    start: str = ""
+    end: str = ""
+    daily_start: str = ""
+    daily_end: str = ""
+    weekdays: list[int] = Field(default_factory=list)
+    days_of_month: list[int] = Field(default_factory=list)
+    servers: list[str] = Field(default_factory=lambda: ["*"])
+    services: list[str] = Field(default_factory=lambda: ["*"])
+    kinds: list[str] = Field(default_factory=lambda: ["*"])
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("maintenance 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["name"] = str(d.get("name") or d["id"]).strip()
+        d["description"] = str(d.get("description") or "")
+        pub = d.get("public", True)
+        d["public"] = pub if isinstance(pub, bool) else str(pub).strip().lower() in ("1", "true", "yes", "on")
+        d["start"], d["end"] = str(d.get("start") or "").strip(), str(d.get("end") or "").strip()
+        d["daily_start"], d["daily_end"] = str(d.get("daily_start") or "").strip(), str(d.get("daily_end") or "").strip()
+        for k in ("servers", "services", "kinds"):
+            val = d.get(k, ["*"])
+            if isinstance(val, str):
+                val = [x.strip() for x in val.split(",") if x.strip()]
+            if val is None:
+                val = ["*"]
+            if not isinstance(val, (list, tuple)) or not val:
+                raise ValueError(f"{k} 必须是列表")
+            d[k] = [str(x).strip() for x in val if str(x).strip()]
+        if not d["servers"]:
+            d["servers"] = ["*"]
+        if not d["services"]:
+            d["services"] = ["*"]
+        if not d["kinds"]:
+            d["kinds"] = ["*"]
+        return d
+
+    @model_validator(mode="after")
+    def _check_window(self) -> "MaintenanceModel":
+        one_off = bool(self.start or self.end)
+        daily = bool(self.daily_start or self.daily_end)
+        if not one_off and not daily:
+            raise ValueError("需要 start/end 或 daily_start/daily_end")
+        if one_off:
+            if not (self.start and self.end):
+                raise ValueError("start 与 end 需同时提供")
+            try:
+                a, b = parse_iso_ts(self.start), parse_iso_ts(self.end)
+            except ValueError as e:
+                raise ValueError(f"时间格式应为 ISO8601：{e}") from None
+            if b <= a:
+                raise ValueError("end 必须晚于 start")
+        if daily:
+            if not (_valid_hhmm(self.daily_start) and _valid_hhmm(self.daily_end)):
+                raise ValueError("daily_start/daily_end 格式应为 HH:MM")
+        if any(w < 1 or w > 7 for w in self.weekdays):
+            raise ValueError("weekdays 取值 1-7（周一=1）")
+        if any(d < 1 or d > 31 for d in self.days_of_month):
+            raise ValueError("days_of_month 取值 1-31")
+        return self
+
+
+class QuietHoursModel(BaseModel):
+    enabled: bool = False
+    start: str = "23:00"
+    end: str = "07:00"
+    weekdays: list[int] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=lambda: ["*"])
+
+    @model_validator(mode="after")
+    def _check(self) -> "QuietHoursModel":
+        if not (_valid_hhmm(self.start) and _valid_hhmm(self.end)):
+            raise ValueError("quiet_hours.start/end 格式应为 HH:MM")
+        if any(w < 1 or w > 7 for w in self.weekdays):
+            raise ValueError("quiet_hours.weekdays 取值 1-7（周一=1）")
+        bad = [x for x in self.levels if x not in ("*", "info", "warning", "critical")]
+        if bad:
+            raise ValueError(f"quiet_hours.levels 不支持：{bad}")
+        return self
+
+
+class TaskModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    name: str = ""
+    type: Literal["backup", "refresh", "diagnose", "quick"] = "backup"
+    enabled: bool = True
+    interval_minutes: int = Field(1440, ge=1, le=43200)
+    server_id: str = "*"
+    index: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("tasks 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["name"] = str(d.get("name") or d["id"]).strip()
+        d["type"] = str(d.get("type") or "backup").strip().lower()
+        d["server_id"] = str(d.get("server_id") or "*").strip()
+        if d.get("index") in ("", None):
+            d["index"] = None
+        return d
+
+    @model_validator(mode="after")
+    def _check(self) -> "TaskModel":
+        if self.server_id != "*" and not ID_RE.match(self.server_id):
+            raise ValueError("server_id 必须是 * 或服务器 id")
+        if self.type == "quick":
+            if self.server_id == "*":
+                raise ValueError("quick 任务必须指定 server_id")
+            if self.index is None or self.index < 0:
+                raise ValueError("quick 任务需要非负 index（服务器 quick_commands 下标）")
+        return self
+
+
+DEFAULT_TASKS: list[dict] = [
+    {"id": "daily-backup", "name": "每日数据库备份", "type": "backup", "enabled": True,
+     "interval_minutes": 1440, "server_id": "*", "index": None},
+]
+
+
 class Inventory:
     def __init__(self, path: Path | None = None):
         self.path = path or INVENTORY_PATH
@@ -339,6 +595,57 @@ class Inventory:
             seen_alerts.add(a["id"])
             alerts.append(a)
         data["alerts"] = alerts
+        # 维护窗口
+        raw_m = data.get("maintenance") or []
+        if not isinstance(raw_m, list):
+            raise ValueError("inventory.maintenance 必须是列表")
+        maintenance, seen_m = [], set()
+        for raw_w in raw_m:
+            try:
+                w = MaintenanceModel.model_validate(raw_w).model_dump()
+            except ValidationError as e:
+                raise _clean_error(e, "maintenance") from None
+            if w["id"] in seen_m:
+                raise ValueError(f"maintenance id 重复：{w['id']}")
+            seen_m.add(w["id"])
+            maintenance.append(w)
+        data["maintenance"] = maintenance
+        # 静默时段
+        qh = data.get("quiet_hours")
+        if qh is None:
+            qh = {"enabled": False, "start": "23:00", "end": "07:00", "weekdays": [], "levels": ["*"]}
+        if not isinstance(qh, dict):
+            raise ValueError("inventory.quiet_hours 必须是映射")
+        try:
+            data["quiet_hours"] = QuietHoursModel.model_validate(qh).model_dump()
+        except ValidationError as e:
+            raise _clean_error(e, "quiet_hours") from None
+        # 定时任务
+        if "tasks" not in data or data.get("tasks") is None:
+            raw_tasks: Any = DEFAULT_TASKS
+        else:
+            raw_tasks = data.get("tasks")
+        if not isinstance(raw_tasks, list):
+            raise ValueError("inventory.tasks 必须是列表")
+        tasks, seen_t = [], set()
+        for raw_t in raw_tasks:
+            try:
+                t = TaskModel.model_validate(raw_t).model_dump()
+            except ValidationError as e:
+                raise _clean_error(e, "tasks") from None
+            if t["id"] in seen_t:
+                raise ValueError(f"tasks id 重复：{t['id']}")
+            seen_t.add(t["id"])
+            tasks.append(t)
+        data["tasks"] = tasks
+        for t in tasks:
+            if t["type"] == "quick" and t.get("server_id") and t["server_id"] != "*":
+                srv = next((x for x in servers if x["id"] == t["server_id"]), None)
+                if not srv:
+                    raise ValueError(f"tasks {t['id']}: server_id {t['server_id']} 不存在")
+                qlen = len(srv.get("quick_commands") or [])
+                if t.get("index") is None or not (0 <= int(t["index"]) < qlen):
+                    raise ValueError(f"tasks {t['id']}: quick index 超出 quick_commands 范围")
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)
@@ -427,3 +734,67 @@ class Inventory:
             if isinstance(h, str) and h and h not in hosts:
                 hosts.append(h)
         return hosts
+
+    def maintenance_windows(self, include_disabled: bool = False) -> list[dict]:
+        return [w for w in self.data.get("maintenance", []) if include_disabled or w.get("enabled", True)]
+
+    def maintenance_status(self, now: int | None = None) -> list[dict]:
+        """返回全部维护窗口及当前是否生效（用于 API / 设置页）。"""
+        now = int(time.time()) if now is None else now
+        out = []
+        for w in self.data.get("maintenance", []):
+            item = dict(w)
+            item["active"] = bool(w.get("enabled", True) and self.window_active(w, now))
+            out.append(item)
+        return out
+
+    @staticmethod
+    def window_active(w: dict, now: int) -> bool:
+        if w.get("start") and w.get("end"):
+            try:
+                if parse_iso_ts(w["start"]) <= now < parse_iso_ts(w["end"]):
+                    return True
+            except ValueError:
+                return False
+        if w.get("daily_start") and w.get("daily_end"):
+            return daily_window_hit(now, w["daily_start"], w["daily_end"], w.get("weekdays") or [], w.get("days_of_month") or [])
+        return False
+
+    def active_maintenance(self, now: int | None = None, server_id: str | None = None,
+                           service_key: str | None = None, kind: str | None = None) -> list[dict]:
+        now = int(time.time()) if now is None else now
+        out = []
+        svc_id = (service_key or "").split("/")[-1] if service_key else ""
+        for w in self.maintenance_windows():
+            if not self.window_active(w, now):
+                continue
+            servers = w.get("servers") or ["*"]
+            if server_id and "*" not in servers and server_id not in servers:
+                continue
+            services = w.get("services") or ["*"]
+            if "*" not in services:
+                if not service_key:
+                    continue
+                if service_key not in services and svc_id not in services:
+                    continue
+            kinds = w.get("kinds") or ["*"]
+            if kind and "*" not in kinds and kind not in kinds:
+                continue
+            out.append(w)
+        return out
+
+    def quiet_hours_active(self, now: int | None = None, level: str | None = None) -> bool:
+        q = self.data.get("quiet_hours") or {}
+        if not q.get("enabled"):
+            return False
+        levels = q.get("levels") or ["*"]
+        if level and "*" not in levels and level not in levels:
+            return False
+        now = int(time.time()) if now is None else now
+        return daily_window_hit(now, q.get("start", "23:00"), q.get("end", "07:00"), q.get("weekdays") or [], [])
+
+    def task_rules(self, include_disabled: bool = False) -> list[dict]:
+        return [t for t in self.data.get("tasks", []) if include_disabled or t.get("enabled", True)]
+
+    def task(self, tid: str) -> dict | None:
+        return next((t for t in self.data.get("tasks", []) if t.get("id") == tid), None)

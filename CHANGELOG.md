@@ -2,6 +2,20 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.18.0 · 2026-12-30
+
+第二批开源对标补齐（Uptime Kuma / Beszel / Cockpit / Portainer / 1Panel / Komodo / Homepage / Nezha），“错的改、缺的全加”：
+
+- **维护窗口与静默时段**：`inventory.maintenance` 支持单次（start/end ISO8601）与每日重复窗口（daily_start/daily_end、weekdays、days_of_month、跨午夜），按服务器 / 服务 / 事件类型限定范围；窗口生效时事件照常记录但通知静默，公开状态页展示维护横幅并标记维护中服务。`quiet_hours` 按事件级别（默认 warning/info，critical 仍通知）抑制通知。
+- **告警历史闭环**：新增 `incidents` 表与 `/api/incidents`，服务器 / 服务 / 资源阈值 / 证书事件自动从触发到恢复闭环，记录峰值、当前值、阈值、持续时长与恢复时间；新增「告警历史」页，含进行中、24h 新增、30 天平均恢复（MTTR）与状态 / 类型筛选。
+- **通知渠道扩展**：新增邮件 SMTP（SSL / STARTTLS / 明文，多收件人、主题前缀）、Bark、Telegram、Server酱、PushPlus、ntfy；钉钉支持加签 secret；`describe_hooks` 展示目标脱敏摘要与密钥状态，不返回密码 / token。
+- **监控保留期与降采样**：`metrics_rollup` 表保存小时（180 天）与天（730 天）降采样，原始指标保留 7 天；`/api/servers/{id}/metrics` 支持 1h–8760h 自动切换 raw / hour / day 数据源，监控页新增 7 天 / 30 天 / 90 天 / 180 天范围并标注数据源。
+- **批量操作**：`/api/batch/refresh` 批量刷新、`/api/batch/diagnose` 批量只读巡检、`/api/batch/units/action` 白名单批量启停 / 重启（必须输入动作确认词，全部项预检白名单与只读标记，逐台记审计）；服务器列表支持多选与批量操作栏，批量重启使用确认弹窗。
+- **服务目录**：服务新增 `group / icon / order / tags` 字段；`/api/catalog` 按分组返回服务入口、健康状态、24h 可用率与维护态；新增「服务目录」页，支持分组筛选、模糊搜索与一键访问。
+- **任务中心**：新增 `tasks` 配置（backup / refresh / diagnose / quick）、`task_runs` 历史与 `task_state` 状态；后台每 30 秒检查到期任务，首次登记只写基线不立即执行；新增「任务中心」页，可手动执行、查看摘要与完整输出。
+- **Docker 增强**：Compose 栈聚合视图（按 `com.docker.compose.project` 标签）、栈筛选条；容器 inspect 脱敏摘要（环境变量只保留键名，值不离开服务器）；容器内一次性 exec（sh -lc，20s 超时，写审计）；容器日志保留 tail / 过滤 / 刷新 / 下载。
+- **修复**：修复系统日志标签在“刷新当前节点”后不重新加载的问题；任务首次登记不再被误计为成功；补齐服务目录图标等界面细节。
+
 ## v1.17.0 · 2026-12-30
 
 参考 Uptime Kuma、Beszel、Cockpit、Portainer 等成熟开源项目学做法，补齐运维闭环并治理事件噪声：

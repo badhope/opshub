@@ -135,6 +135,68 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_vault_uniq ON vault_items(category, title)
 CREATE INDEX IF NOT EXISTS idx_events_server ON events(server_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_server ON audit(server_id, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    server_id TEXT,
+    service_key TEXT,
+    rule_id TEXT,
+    level TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    started_ts INTEGER NOT NULL,
+    last_ts INTEGER NOT NULL,
+    resolved_ts INTEGER,
+    peak_value REAL,
+    last_value REAL,
+    threshold REAL,
+    unit TEXT,
+    acked INTEGER NOT NULL DEFAULT 0,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_key ON incidents(dedupe_key, resolved_ts);
+CREATE INDEX IF NOT EXISTS idx_incidents_started ON incidents(started_ts);
+
+CREATE TABLE IF NOT EXISTS metrics_rollup (
+    server_id TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    samples INTEGER NOT NULL DEFAULT 0,
+    cpu REAL,
+    mem_pct REAL,
+    disk_pct REAL,
+    load1 REAL,
+    load5 REAL,
+    load15 REAL,
+    uptime_s REAL,
+    latency_ms REAL,
+    PRIMARY KEY (server_id, bucket, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_rollup_ts ON metrics_rollup(server_id, bucket, ts);
+
+CREATE TABLE IF NOT EXISTS task_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    name TEXT,
+    type TEXT,
+    ts INTEGER NOT NULL,
+    duration_ms INTEGER,
+    ok INTEGER NOT NULL DEFAULT 0,
+    summary TEXT,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_task_runs_task ON task_runs(task_id, id);
+CREATE INDEX IF NOT EXISTS idx_task_runs_ts ON task_runs(ts);
+
+CREATE TABLE IF NOT EXISTS task_state (
+    task_id TEXT PRIMARY KEY,
+    last_run_ts INTEGER,
+    last_ok INTEGER,
+    last_summary TEXT,
+    last_duration_ms INTEGER
+);
 """
 
 
@@ -201,16 +263,183 @@ def add_audit(username: str | None, action: str, target: str = "", detail: str =
     )
 
 
-def cleanup_old(days_metrics: int = 7, days_checks: int = 30, days_events: int = 60, days_audit: int = 90) -> None:
+def cleanup_old(days_metrics: int = 7, days_checks: int = 30, days_events: int = 90, days_audit: int = 90,
+                days_hourly: int = 180, days_daily: int = 730, days_incidents: int = 365, days_tasks: int = 90) -> None:
     now = int(time.time())
+    rollup_metrics(now)
     ex("DELETE FROM metrics WHERE ts < ?", (now - days_metrics * 86400,))
+    ex("DELETE FROM metrics_rollup WHERE bucket='hour' AND ts < ?", (now - days_hourly * 86400,))
+    ex("DELETE FROM metrics_rollup WHERE bucket='day' AND ts < ?", (now - days_daily * 86400,))
     ex("DELETE FROM service_checks WHERE ts < ?", (now - days_checks * 86400,))
     ex("DELETE FROM events WHERE ts < ?", (now - days_events * 86400,))
     ex("DELETE FROM audit WHERE ts < ?", (now - days_audit * 86400,))
+    ex("DELETE FROM incidents WHERE resolved_ts IS NOT NULL AND resolved_ts < ?", (now - days_incidents * 86400,))
+    ex("DELETE FROM task_runs WHERE ts < ?", (now - days_tasks * 86400,))
     ex("DELETE FROM sessions WHERE expires_at < ?", (now,))
 
 
-def backup_db(keep: int = 7) -> str | None:
+def rollup_metrics(now: int | None = None) -> dict:
+    """将原始 20 秒指标聚合为小时 / 天降采样：原始保留 7 天，小时保留 180 天，天保留 730 天。"""
+    now = int(time.time()) if now is None else int(now)
+    raw_rows = q(
+        "SELECT server_id, (ts/3600)*3600 AS bts, COUNT(*) AS n, AVG(cpu) AS cpu, AVG(mem_pct) AS mem_pct, "
+        "AVG(disk_pct) AS disk_pct, AVG(load1) AS load1, AVG(load5) AS load5, AVG(load15) AS load15, "
+        "AVG(uptime_s) AS uptime_s, AVG(latency_ms) AS latency_ms FROM metrics GROUP BY server_id, (ts/3600)*3600"
+    )
+    for r in raw_rows:
+        ex(
+            "INSERT INTO metrics_rollup(server_id, bucket, ts, samples, cpu, mem_pct, disk_pct, load1, load5, load15, uptime_s, latency_ms) "
+            "VALUES(?, 'hour', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, bucket, ts) DO UPDATE SET samples=excluded.samples, "
+            "cpu=excluded.cpu, mem_pct=excluded.mem_pct, disk_pct=excluded.disk_pct, load1=excluded.load1, load5=excluded.load5, "
+            "load15=excluded.load15, uptime_s=excluded.uptime_s, latency_ms=excluded.latency_ms",
+            (r["server_id"], r["bts"], r["n"], r["cpu"], r["mem_pct"], r["disk_pct"], r["load1"], r["load5"], r["load15"], r["uptime_s"], r["latency_ms"]),
+        )
+    day_rows = q(
+        "SELECT server_id, (ts/86400)*86400 AS dts, SUM(samples) AS n, "
+        "SUM(cpu*samples)/NULLIF(SUM(CASE WHEN cpu IS NOT NULL THEN samples ELSE 0 END),0) AS cpu, "
+        "SUM(mem_pct*samples)/NULLIF(SUM(CASE WHEN mem_pct IS NOT NULL THEN samples ELSE 0 END),0) AS mem_pct, "
+        "SUM(disk_pct*samples)/NULLIF(SUM(CASE WHEN disk_pct IS NOT NULL THEN samples ELSE 0 END),0) AS disk_pct, "
+        "SUM(load1*samples)/NULLIF(SUM(CASE WHEN load1 IS NOT NULL THEN samples ELSE 0 END),0) AS load1, "
+        "SUM(load5*samples)/NULLIF(SUM(CASE WHEN load5 IS NOT NULL THEN samples ELSE 0 END),0) AS load5, "
+        "SUM(load15*samples)/NULLIF(SUM(CASE WHEN load15 IS NOT NULL THEN samples ELSE 0 END),0) AS load15, "
+        "SUM(uptime_s*samples)/NULLIF(SUM(CASE WHEN uptime_s IS NOT NULL THEN samples ELSE 0 END),0) AS uptime_s, "
+        "SUM(latency_ms*samples)/NULLIF(SUM(CASE WHEN latency_ms IS NOT NULL THEN samples ELSE 0 END),0) AS latency_ms "
+        "FROM metrics_rollup WHERE bucket='hour' GROUP BY server_id, (ts/86400)*86400"
+    )
+    for r in day_rows:
+        ex(
+            "INSERT INTO metrics_rollup(server_id, bucket, ts, samples, cpu, mem_pct, disk_pct, load1, load5, load15, uptime_s, latency_ms) "
+            "VALUES(?, 'day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, bucket, ts) DO UPDATE SET samples=excluded.samples, "
+            "cpu=excluded.cpu, mem_pct=excluded.mem_pct, disk_pct=excluded.disk_pct, load1=excluded.load1, load5=excluded.load5, "
+            "load15=excluded.load15, uptime_s=excluded.uptime_s, latency_ms=excluded.latency_ms",
+            (r["server_id"], r["dts"], r["n"], r["cpu"], r["mem_pct"], r["disk_pct"], r["load1"], r["load5"], r["load15"], r["uptime_s"], r["latency_ms"]),
+        )
+    return {"hourly": len(raw_rows), "daily": len(day_rows), "ts": now}
+
+
+def metrics_points(server_id: str, hours: float, now: int | None = None) -> dict:
+    """查询监控曲线：≤72h 用原始数据，≤90d 用小时降采样，更久用天降采样。"""
+    now = int(time.time()) if now is None else int(now)
+    since = int(now - hours * 3600)
+    if hours <= 72:
+        if hours <= 1:
+            bucket = 20
+        elif hours <= 6:
+            bucket = 60
+        elif hours <= 24:
+            bucket = 180
+        else:
+            bucket = 600
+        rows = q(
+            "SELECT (ts/?)*? AS ts, AVG(cpu) AS cpu, AVG(mem_pct) AS mem_pct, AVG(disk_pct) AS disk_pct, "
+            "AVG(load1) AS load1 FROM metrics WHERE server_id=? AND ts>=? GROUP BY (ts/?)*? ORDER BY ts ASC",
+            (bucket, bucket, server_id, since, bucket, bucket),
+        )
+        return {"points": rows, "bucket": bucket, "source": "raw"}
+    source = "hour" if hours <= 2160 else "day"
+    bucket = 3600 if source == "hour" else 86400
+    rows = q(
+        "SELECT ts, cpu, mem_pct, disk_pct, load1, samples FROM metrics_rollup WHERE server_id=? AND bucket=? AND ts>=? ORDER BY ts ASC",
+        (server_id, source, since),
+    )
+    return {"points": rows, "bucket": bucket, "source": source}
+
+
+# ---------------- 告警历史 / 事件闭环 ----------------
+
+def incident_open(kind: str, dedupe_key: str, title: str, level: str = "warning", server_id: str | None = None,
+                  service_key: str | None = None, rule_id: str | None = None, detail: str = "",
+                  threshold: float | None = None, unit: str = "", value: float | None = None, ts: int | None = None,
+                  note: str | None = None) -> int:
+    ts = int(time.time()) if ts is None else int(ts)
+    row = q1("SELECT id, peak_value FROM incidents WHERE dedupe_key=? AND resolved_ts IS NULL ORDER BY id DESC LIMIT 1", (dedupe_key,))
+    if row:
+        peak = value
+        if row.get("peak_value") is not None:
+            peak = max(float(row["peak_value"]), float(value)) if value is not None else row["peak_value"]
+        ex(
+            "UPDATE incidents SET last_ts=?, level=?, title=?, detail=?, last_value=COALESCE(?, last_value), "
+            "peak_value=COALESCE(?, peak_value), threshold=COALESCE(?, threshold), unit=?, note=COALESCE(?, note) WHERE id=?",
+            (ts, level, title, detail, value, peak, threshold, unit, note, row["id"]),
+        )
+        return int(row["id"])
+    return ex(
+        "INSERT INTO incidents(kind, dedupe_key, server_id, service_key, rule_id, level, title, detail, started_ts, last_ts, "
+        "peak_value, last_value, threshold, unit, note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (kind, dedupe_key, server_id, service_key, rule_id, level, title, detail, ts, ts, value, value, threshold, unit, note),
+    )
+
+
+def incident_resolve(dedupe_key: str, ts: int | None = None, detail: str | None = None, note: str | None = None) -> int:
+    ts = int(time.time()) if ts is None else int(ts)
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "UPDATE incidents SET resolved_ts=?, last_ts=?, detail=COALESCE(?, detail), note=COALESCE(?, note) "
+            "WHERE dedupe_key=? AND resolved_ts IS NULL",
+            (ts, ts, detail, note, dedupe_key),
+        )
+        conn.commit()
+        return cur.rowcount or 0
+    finally:
+        conn.close()
+
+
+def incident_list(limit: int = 100, active_only: bool = False, kind: str = "", server_id: str = "") -> list[dict]:
+    limit = max(1, min(int(limit), 500))
+    where, args = [], []
+    if active_only:
+        where.append("resolved_ts IS NULL")
+    if kind:
+        where.append("kind=?")
+        args.append(kind)
+    if server_id:
+        where.append("server_id=?")
+        args.append(server_id)
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    args.append(limit)
+    return q(f"SELECT * FROM incidents {clause} ORDER BY (resolved_ts IS NULL) DESC, started_ts DESC LIMIT ?", tuple(args))
+
+
+def incident_summary() -> dict:
+    now = int(time.time())
+    active = q1("SELECT COUNT(*) AS c FROM incidents WHERE resolved_ts IS NULL")
+    today = q1("SELECT COUNT(*) AS c FROM incidents WHERE started_ts>=?", (now - 86400,))
+    mttr = q1("SELECT AVG(resolved_ts - started_ts) AS a FROM incidents WHERE resolved_ts IS NOT NULL AND resolved_ts>=?", (now - 30 * 86400,))
+    return {"active": int(active["c"]) if active else 0, "last_24h": int(today["c"]) if today else 0,
+            "mttr_30d": round(float(mttr["a"]), 1) if mttr and mttr.get("a") is not None else None}
+
+
+# ---------------- 定时任务运行记录 ----------------
+
+def task_state_all() -> dict[str, dict]:
+    return {r["task_id"]: r for r in q("SELECT * FROM task_state")}
+
+
+def task_state_set(task_id: str, last_run_ts: int, ok: bool | None, summary: str = "", duration_ms: int = 0) -> None:
+    ex(
+        "INSERT INTO task_state(task_id, last_run_ts, last_ok, last_summary, last_duration_ms) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(task_id) DO UPDATE SET last_run_ts=excluded.last_run_ts, last_ok=excluded.last_ok, "
+        "last_summary=excluded.last_summary, last_duration_ms=excluded.last_duration_ms",
+        (task_id, int(last_run_ts), None if ok is None else (1 if ok else 0), summary[:400], int(duration_ms)),
+    )
+
+
+def task_run_add(task_id: str, name: str, type_: str, ts: int, duration_ms: int, ok: bool, summary: str, detail: str = "") -> int:
+    return ex(
+        "INSERT INTO task_runs(task_id, name, type, ts, duration_ms, ok, summary, detail) VALUES(?,?,?,?,?,?,?,?)",
+        (task_id, name, type_, int(ts), int(duration_ms), 1 if ok else 0, summary[:400], detail[:8000]),
+    )
+
+
+def task_runs_list(task_id: str = "", limit: int = 50) -> list[dict]:
+    limit = max(1, min(int(limit), 300))
+    if task_id:
+        return q("SELECT * FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT ?", (task_id, limit))
+    return q("SELECT * FROM task_runs ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def backup_db(keep: int = 7, force: bool = False) -> str | None:
     """用 SQLite 在线备份 API 生成每日快照（DATA_DIR/backups/opshub-YYYYMMDD.db，0600），保留最近 keep 份。"""
     if not DB_PATH.exists():
         return None
@@ -221,8 +450,13 @@ def backup_db(keep: int = 7) -> str | None:
     except OSError:
         pass
     dst_path = backup_dir / f"opshub-{time.strftime('%Y%m%d')}.db"
-    if dst_path.exists():
+    if dst_path.exists() and not force:
         return None
+    if dst_path.exists():
+        try:
+            dst_path.unlink()
+        except OSError:
+            pass
     src = connect()
     dst = sqlite3.connect(str(dst_path))
     try:

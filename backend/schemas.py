@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class LoginIn(BaseModel):
@@ -49,3 +49,22 @@ class CodeIn(BaseModel):
 
 class PasswordIn(BaseModel):
     password: str = ""
+
+class ServerIdsIn(BaseModel):
+    server_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class BatchUnitItem(BaseModel):
+    server_id: str
+    unit: str
+    scope: Literal["system", "user"] = "system"
+    action: Literal["restart", "start", "stop"]
+
+
+class BatchUnitsIn(BaseModel):
+    items: list[BatchUnitItem] = Field(min_length=1, max_length=50)
+    confirm: str = ""
+
+
+class ContainerExecIn(BaseModel):
+    cmd: str = Field(min_length=1, max_length=500)

@@ -24,7 +24,43 @@ alerts:
   - { id: disk-high, metric: disk_pct, threshold: 85, sustain: 300, level: warning, label: 磁盘使用率过高 }
   - { id: load1-high, metric: load1, threshold: 8, sustain: 300, level: warning, label: 1 分钟平均负载过高 }
 
-# 可选：事件通知渠道。type 支持 webhook（默认）/ feishu / wecom / dingtalk
+# 维护窗口（可选）：生效期间对应范围的事件仍记录，但通知自动静默；公开状态页显示维护横幅
+# 单次窗口用 start/end（ISO8601）；重复窗口用 daily_start/daily_end（HH:MM，支持跨午夜）
+# weekdays: 1-7（周一=1）；days_of_month: 1-31；servers/services/kinds 默认 ["*"]
+maintenance:
+  - id: weekly-upgrade
+    name: 每周例行升级
+    description: 先发版后重启，期间告警照常记录
+    daily_start: '03:00'
+    daily_end: '04:00'
+    weekdays: [3]              # 每周三凌晨
+    servers: ['*']
+    services: ['*']
+    kinds: ['*']
+    public: true               # true 时在 /status 公开显示维护横幅
+  # - id: oneoff-demo
+  #   name: 临时割接
+  #   start: '2027-01-01T02:00:00'
+  #   end: '2027-01-01T04:00:00'
+  #   servers: [edge]
+  #   public: false
+
+# 静默时段（可选）：默认只静默 info/warning，critical 仍会通知；levels: ['*'] 可静默全部
+quiet_hours:
+  enabled: false
+  start: '23:00'
+  end: '07:00'
+  levels: [warning, info]
+
+# 定时任务中心（可选）：缺省只内置每日数据库备份；tasks: [] 可关闭全部任务
+# type: backup（SQLite 备份）/ refresh（刷新采集与健康检查）/ diagnose（只读巡检）/ quick（服务器 quick_commands 下标）
+tasks:
+  - { id: daily-backup, name: 每日数据库备份, type: backup, interval_minutes: 1440 }
+  - { id: refresh-all, name: 定时刷新全部服务器, type: refresh, server_id: '*', interval_minutes: 60 }
+  - { id: edge-diagnose, name: 入口机只读巡检, type: diagnose, server_id: edge, interval_minutes: 720 }
+  - { id: edge-disk-quick, name: 入口机磁盘检查, type: quick, server_id: edge, index: 0, interval_minutes: 720 }
+
+# 可选：事件通知渠道。type 支持 webhook（默认）/ feishu / wecom / dingtalk / email / bark / telegram / serverchan / pushplus / ntfy
 # 事件类型：server_down / server_up / service_down / service_up / cert_expiring / resource_alert / resource_recovered
 # events 留空表示订阅全部事件；headers 可放鉴权头（敏感值只写在私有 inventory.yml，不要提交）
 notifications:
@@ -43,6 +79,34 @@ notifications:
   # - id: ops-dingtalk
   #   type: dingtalk
   #   url: https://oapi.dingtalk.com/robot/send?access_token=<token>
+  #   secret: <可选：机器人加签密钥>          # 配置后自动追加 timestamp / sign
+  # - id: ops-mail
+  #   type: email
+  #   smtp_host: smtp.example.com
+  #   smtp_port: 465
+  #   smtp_secure: ssl                        # ssl / starttls / none
+  #   smtp_user: ops@example.com
+  #   smtp_pass: <仅放私有 inventory.yml>
+  #   smtp_to: [oncall@example.com, admin@example.com]
+  #   subject_prefix: "[OpsHub]"
+  # - id: ops-bark
+  #   type: bark
+  #   token: <Bark device key>                # 可选 api_base: https://api.day.app
+  # - id: ops-telegram
+  #   type: telegram
+  #   token: <bot token>
+  #   chat_id: "<chat id>"
+  # - id: ops-serverchan
+  #   type: serverchan
+  #   token: <SendKey>
+  # - id: ops-pushplus
+  #   type: pushplus
+  #   token: <PushPlus token>
+  # - id: ops-ntfy
+  #   type: ntfy
+  #   api_base: https://ntfy.example.com
+  #   topic: opshub
+  #   token: <可选 Bearer token>
 
 servers:
   # ---------------------------------------------------------------- 1. 本机（部署 OpsHub 的入口机）
@@ -73,6 +137,10 @@ servers:
         expect_status: 200
         public: true                 # true 时出现在公开 /status 状态页（只展示名称/描述/链接/可用率）
         retries: 1                   # 探测失败后重试次数（0-5），默认 1，用于过滤瞬时抖动
+        group: 运维平台               # 服务目录分组（缺省为「未分组」）
+        icon: dashboard              # 服务目录图标（支持内置图标名或首字母）
+        order: 1                     # 组内排序，越小越靠前
+        tags: [入口, 网关]            # 服务目录标签
     quick_commands:
       - label: 磁盘占用
         cmd: df -h / | tail -1
@@ -111,6 +179,10 @@ servers:
         link: https://app.example.com
         expect_status: 200
         expect_contains: '"ok":true'
+        group: 业务应用
+        icon: globe
+        order: 2
+        tags: [应用, API]
     quick_commands:
       - label: 磁盘占用
         cmd: df -h / | tail -1

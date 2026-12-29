@@ -1,78 +1,65 @@
-# 开源参考学习计划
+# 开源参考学习计划与能力覆盖矩阵
 
 目标：从成熟开源项目**学做法、不照搬代码**（各项目许可证与命名体系不同），按 OpsHub 的 FastAPI + SQLite + 零构建前端架构逐项补齐能力、修正现有问题。参考仓浅克隆在仓库外的只读 `refs/` 目录，不进入公开仓库。
 
-> **当前状态（2026-12-30）**：第一批 P0 能力已随 **v1.17.0** 落地并完成本地与线上验收：告警降噪与资源阈值、飞书 / 企微 / 钉钉通知体、服务心跳条、公开状态页 `/status`、journald 系统日志、容器日志弹窗增强；测试 29 passed。P1/P2 backlog 见文末，留待后续版本逐项推进。
+> **当前状态（2026-12-30）**：第一批（v1.17.0）与第二批（v1.18.0）均已完成并通过单测、本地/线上验收。v1.18.0 覆盖全部原 P0/P1/P2 backlog；下文为参考仓、覆盖矩阵、实施批次与后续候选。
 
 ## 参考仓与许可
 
 | 项目 | 许可 | 重点阅读 | 对 OpsHub 的价值 |
 |---|---|---|---|
-| [Uptime Kuma](https://github.com/louislam/uptime-kuma) | MIT | `server/model/heartbeat.js`、`status_page.js`、`maintenance.js`、`server/notification-providers/*`、`src/pages/StatusPage.vue` | 心跳桶与状态页字段只暴露公开必要信息；维护窗口模型；飞书 / 企微 / 钉钉等通知体 |
-| [Beszel](https://github.com/henrygd/beszel) | MIT | `internal/alerts/alerts.go`、`alerts_system.go`、`alerts_status.go` | 资源阈值告警（CPU / 内存 / 磁盘 / 负载）、持续时长、恢复逻辑、静默时段思路 |
-| [Cockpit](https://github.com/cockpit-project/cockpit) | LGPL-2.1 | `pkg/lib/journal.js`、`pkg/systemd/logsJournal.jsx` | journald 日志读取参数（`--since`、`-u`、`--grep`、行数上限）与日志查看器信息架构 |
-| [Portainer](https://github.com/portainer/portainer) | Zlib | `app/docker/views/containers/logs/*`、日志格式化 helpers | 容器日志的 tail 选择、关键词过滤、时间戳与下载体验 |
-| [1Panel](https://github.com/1Panel-dev/1Panel) | GPL-3.0 | 定时任务 / 文件 / 容器 / 监控模块的信息架构 | 中文运维面板的功能分组与操作路径（只参考产品设计） |
-| [Komodo](https://github.com/moghtech/komodo) | GPL-3.0 | `ui/src/components/batch-confirm-modal.tsx`、`ui/src/lib/batch.ts` | 批量操作前的确认、预览与影响范围提示（后续批量巡检 / 重启） |
-| [Homepage](https://github.com/gethomepage/homepage) | GPL-3.0 | 服务卡片与分组配置 | 服务入口目录与卡片信息层级（后续总览服务目录） |
-| [Nezha Monitoring](https://github.com/nezhahq/nezha) | WTFPL | 监控/状态页/通知模型 | 国内常用轻量监控面板的状态页与实时刷新思路 |
+| [Uptime Kuma](https://github.com/louislam/uptime-kuma) | MIT | `server/model/heartbeat.js`、`maintenance.js`、`incident.js`、`server/notification-providers/*`、状态页模型 | 心跳桶、公开状态页字段最小暴露、维护窗口模型、事件闭环、通知渠道体 |
+| [Beszel](https://github.com/henrygd/beszel) | MIT | `internal/alerts/alerts.go`、`alerts_history.go`、`alerts_quiet_hours_test.go` | 资源阈值告警、持续时长、静默时段、告警历史与恢复 |
+| [Cockpit](https://github.com/cockpit-project/cockpit) | LGPL-2.1 | `pkg/lib/journal.js`、`pkg/systemd/logsJournal.jsx` | journald 日志读取参数（`--since`、`-u`、行数上限）与日志查看器信息架构 |
+| [Portainer](https://github.com/portainer/portainer) | Zlib | 容器日志、inspect、exec 与 compose 栈交互 | 容器日志 tail/过滤/下载、只读 inspect、一次性 exec、Compose 栈聚合 |
+| [1Panel](https://github.com/1Panel-dev/1Panel) | GPL-3.0 | `cronjob.go` 等定时任务模型与记录 | 备份 / 巡检 / 刷新 / 快捷命令任务中心与运行历史（只参考产品设计） |
+| [Komodo](https://github.com/moghtech/komodo) | GPL-3.0 | `batch-confirm-modal.tsx`、`batch.ts` | 批量操作预览、输入动作词确认与防重复提交（只参考产品设计） |
+| [Homepage](https://github.com/gethomepage/homepage) | GPL-3.0 | 服务卡片 / 分组 / 图标配置 | 服务目录分组、图标、标签与快速入口（只参考产品设计） |
+| [Nezha Monitoring](https://github.com/nezhahq/nezha) | WTFPL | 状态页与通知模型 | 国内常用轻量监控面板的状态页与通知渠道思路 |
 
 > 许可证边界：GPL/LGPL 项目只学习产品思路、交互与数据模型，不复制源码；MIT / Zlib / WTFPL 同样以本项目命名、数据结构和代码风格重写，不整段搬用。
 
-## 逐项目对照与 OpsHub 差距
+## 能力覆盖矩阵（参考项目 → OpsHub v1.18.0）
 
-### Uptime Kuma → 服务心跳与公开状态页
-
-- 参考做法：`heartbeat` 公开 JSON 只保留状态/时间/延迟，隐藏内部错误信息；状态页有整体状态、服务分组、心跳条与可用率；维护窗口独立成模型。
-- OpsHub 现状：`service_checks` 已有 40 秒一次的真实检查记录，但只算 24h 可用率，没有心跳条；没有公开状态页；服务检查单次失败即翻转为 `service_down`。
-- 本次补齐：
-  - `public: true` 白名单服务；`/api/public/status` 只返回名称、描述、链接、状态、延迟、24h/7d 可用率与 48 个 30 分钟心跳桶，不返回服务器地址、错误原文与健康检查原始 URL。
-  - 独立 `/status` 公共状态页（零构建 HTML/CSS/JS），每 30 秒刷新，移动端适配。
-  - `/api/services` 与网页服务页增加心跳条与 7 天可用率。
-  - 服务检查增加可配置重试 `retries`（默认 1 次），避免瞬时抖动刷出 down/up。
-  - 维护窗口 / 静默时段列入下一阶段。
-
-### Beszel → 资源阈值告警
-
-- 参考做法：阈值按指标定义，支持持续时长（`min`）后再触发，状态翻转才通知，恢复后清零；每台主机的告警独立持久化。
-- OpsHub 现状：只有服务器失联、服务异常、证书临期事件，没有 CPU / 内存 / 磁盘 / 负载阈值告警；服务器采集单次超时即 `server_down`，线上 24h 内曾出现 150+ 次上下线事件噪声。
-- 本次补齐：
-  - `inventory.yml` 新增顶层 `alerts` 规则：`metric`（`cpu` / `mem_pct` / `disk_pct` / `load1` / `load5` / `load15`）、`threshold`、`sustain`（持续秒数，默认 120）、`level`、`label`、`servers`（`["*"]` 或指定 id）；缺省使用内置默认规则，`alerts: []` 可关闭。
-  - 新增 `alert_state` 表持久化 `above_since / active / active_since / last_value`；持续超阈值才触发 `resource_alert`，回落到阈值下触发 `resource_recovered`。
-  - 服务器离线判定改为连续 2 次采集失败才离线、连续 2 次成功才恢复，修复事件风暴；服务检查默认重试 1 次。
-  - `GET /api/alerts` 返回规则与当前状态，设置页展示告警规则与触发情况。
-  - 静默时段 / 告警历史独立页列入下一阶段。
-
-### Cockpit → 服务器系统日志
-
-- 参考做法：journald 查询支持 unit 过滤、时间范围、关键词、行数；日志视图独立于终端，只读、可刷新。
-- OpsHub 现状：有 systemd 服务控制、容器日志与 Web 终端，但没有系统日志查看入口；排查 nginx / systemd 问题只能开终端敲 `journalctl`。
-- 本次补齐：
-  - 新模块 `backend/journal.py`：校验 unit（复用 `sshutil.valid_unit`）、允许时间范围白名单 `15m/1h/6h/24h/7d`、行数 20–500、Python 侧做关键词过滤（不把用户输入拼进 shell）。
-  - `GET /api/servers/{sid}/journal` 写操作审计目标记录（只读，记「查看系统日志」）。
-  - 服务器详情新增「日志」标签：unit 下拉、时间范围、行数、关键词、刷新；等宽视图展示并提示无 journald 权限时的处理方式。
-
-### Portainer → 容器日志体验
-
-- 参考做法：日志查看器提供 tail 选择、过滤、刷新、下载，保留时间戳。
-- OpsHub 现状：容器日志弹窗固定 200 行、xterm 只读渲染，没有过滤、下载或刷新。
-- 本次补齐：日志弹窗增加 tail（50 / 100 / 200 / 500）、关键词过滤（客户端按行过滤后再交给 xterm 渲染）、刷新、下载 `.log`；保留 Docker ANSI 颜色。
-
-### 其他项目（下一阶段 backlog）
-
-| 优先级 | 能力 | 参考来源 | 说明 |
+| 参考项目 | 参考项目核心能力 | OpsHub 对应能力 | OpsHub 超出项 |
 |---|---|---|---|
-| P1 | 维护窗口 / 静默时段、告警历史页 | Uptime Kuma、Beszel | `maintenance` 配置 + 通知静默；资源告警历史独立展示 |
-| P1 | 邮件 SMTP 与更多通知模板 | Uptime Kuma、Nezha | 除飞书 / 企微 / 钉钉 / Webhook 外增加邮件与通知测试 |
-| P1 | 批量只读巡检、白名单批量重启 | Komodo | 先只读批量巡检，写操作必须逐项确认 + 操作审计 |
-| P1 | 服务入口目录 / 分组 | Homepage | 总览右侧服务卡片增加分组、图标与快速入口 |
-| P2 | 监控保留期延长与降采样 | Beszel | 7 天原始指标 → 30/90 天降采样，保持 SQLite 轻量 |
-| P2 | Compose 栈视图、容器 inspect / exec | Portainer、1Panel | 在容器标签中按 compose 项目分组，增加只读 inspect |
-| P2 | 定时巡检 / 备份任务中心 | 1Panel、Harbor | 白名单命令定时执行、失败告警、历史记录 |
+| Uptime Kuma | 心跳、状态页、维护窗口、事件/事故、多渠道通知 | 48 格心跳、`/status` 公开状态页（白名单字段最小化）、单次/每日维护窗口 + 公开维护横幅、`incidents` 告警历史闭环、Webhook/飞书/企微/钉钉/邮件/Bark/Telegram/Server酱/PushPlus/ntfy | 状态页零构建无登录、维护窗口按服务器/服务/事件类型限定；另含 SSH 服务器监控、Web 终端与 3D 观测台 |
+| Beszel | CPU/内存/磁盘/负载阈值告警、持续时长、静默时段、告警历史 | 6 类指标阈值规则（含 load1/5/15）、`sustain` 持续判定、回落恢复、`alert_state` 持久化、`quiet_hours` 级别感知静默、告警历史与 30 天 MTTR | 规则在 `inventory.yml` 声明式配置 + 实时触发状态展示；服务器级别指标与 SSH 采集 |
+| Cockpit | journald 日志、systemd 服务管理、终端、文件 | journald 只读日志（unit / 15m–7d / 行数 / 安全关键词过滤）、白名单 systemd 启停、Web 终端、只读文件浏览/下载/语法高亮 | 一次登录跨多台服务器（SSH/本地/隧道）、可审计操作、批量白名单操作 |
+| Portainer | 容器启停、日志、inspect、exec、Compose 栈 | 容器列表/启停/重启、ANSI 着色日志 + tail/过滤/刷新/下载、inspect 脱敏摘要、一次性 exec、Compose 栈聚合与筛选 | 跨主机容器管理、容器日志/执行写审计、与服务器巡检/监控/告警联动 |
+| Komodo | 批量选择、确认模态、批量执行 | 批量刷新、批量只读巡检、白名单批量启停/重启（必须输入动作确认词，全项预检，逐项审计） | 批量操作内嵌在云服务器列表与节点服务白名单，不绕过清单与只读标记 |
+| Homepage | 服务分组、图标、标签、入口卡片 | 服务目录页：分组、图标、标签、排序、健康状态、24h 可用率、维护态、模糊搜索与一键访问 | 目录实时联动真实健康检查与公开状态页，内置服务器节点跳转 |
+| 1Panel | 定时任务中心、运行记录、备份 | `tasks` 调度（backup/refresh/diagnose/quick）、`task_runs` 历史、`task_state` 基线、任务中心页与手动执行 | 备份/巡检/快捷命令直接复用 OpsHub 采集、SSH 与审计链路 |
+| Nezha | 状态页、通知渠道模板 | 公开状态页、10 种通知渠道、模板化请求体 | 维护横幅、告警历史 MTTR、渠道密钥脱敏与非对称权限边界 |
 
-## 实施顺序与验收
+## 实施批次
 
-1. **v1.17.0 第一批**：告警降噪 + 资源阈值告警 + 通知渠道模板；服务心跳条 + 公开状态页；系统日志 + 容器日志增强；同步单测、文档、线上部署与 APK。
-2. 本地演示清单（脱敏数据）+ Playwright 验证桌面/移动端无溢出、0 控制台错误、关键交互与状态断言。
-3. 线上真实登录验证 6 台服务器与公开状态页，观察 24h 事件数量是否明显下降。
-4. 隐私扫描、pytest、ruff、CI 全绿，三端同步，更新 README 截图与更新日志。
+### v1.17.0 · 第一批（已完成）
+
+- **告警降噪**：服务器连续 2 次采集失败才判离线、连续 2 次成功才恢复；服务探测默认重试 1 次（`retries` 0–5）。
+- **资源阈值告警**：`inventory.alerts` 规则、5 条默认规则、`alert_state` 持久化、`resource_alert` / `resource_recovered`；`GET /api/alerts` 与设置页规则卡片。
+- **通知渠道模板**：`webhook / feishu / wecom / dingtalk` 请求体、地址脱敏加强。
+- **服务心跳与公开状态页**：48 格 30 分钟心跳桶、7 天可用率；`/api/public/status` 与 `/status` 只读状态页。
+- **journald 系统日志**：unit / 时间范围 / 行数 / 关键词，只读写审计；容器日志弹窗 tail/过滤/刷新/下载。
+- 发布记录：测试 29 passed，本地 + 线上验证，APK v1.17.0。
+
+### v1.18.0 · 第二批（已完成，原 P1/P2 backlog 全覆盖）
+
+- **维护窗口与静默时段**：`maintenance`（单次 ISO 窗口 / 每日重复窗口，支持 `weekdays`、`days_of_month`、跨午夜、`servers` / `services` / `kinds` 范围、`public` 状态页可见）与 `quiet_hours`（按级别 `levels` 静默，默认只静默 `warning/info`）；`/api/maintenance` 与设置页「维护窗口与静默时段」卡片；通知抑制发生在渠道匹配前，事件与告警历史仍完整记录。
+- **告警历史 / 事件闭环**：`incidents` 表记录 server / service / resource / cert 的 `started_ts / last_ts / resolved_ts / peak_value / last_value / threshold / unit`；`/api/incidents` 返回 `summary`（active、last_24h、mttr_30d）；前端「告警历史」页支持状态、类型筛选。
+- **通知渠道扩展**：新增 `email`（SMTP，SSL/STARTTLS/明文、多收件人、主题前缀）、`bark`、`telegram`、`serverchan`、`pushplus`、`ntfy`；钉钉支持 `secret` 加签；`describe_hooks` 只暴露脱敏目标与密钥状态。
+- **监控保留期与降采样**：`metrics_rollup` 保存小时（180 天）与天（730 天）聚合，原始指标 7 天；`db.rollup_metrics()` 由清理循环调用；`/api/servers/{sid}/metrics?hours=` 0.25–8760h 自动切换 `raw / hour / day`；监控页新增 7 天 / 30 天 / 90 天 / 180 天并显示数据源。
+- **批量操作**：`/api/batch/refresh`、`/api/batch/diagnose`、`/api/batch/units/action`（必须输入动作大写确认词 `RESTART/START/STOP`，全项预检白名单与 `control: true`，逐项审计）；服务器页多选与批量操作栏、批量确认弹窗。
+- **服务目录**：Service 新增 `group / icon / order / tags`；`/api/catalog` 分组聚合；前端「服务目录」页支持分组筛选、模糊搜索、健康/维护态与入口跳转。
+- **任务中心**：`tasks`（`backup / refresh / diagnose / quick`，`interval_minutes`、`server_id`、`index`）、`task_runs`、`task_state`；后台 30 秒调度循环，首次启动只写基线、不立刻执行；`/api/tasks`、`POST /api/tasks/{id}/run`、`/api/tasks/runs`；前端「任务中心」页可立即执行并查看完整输出；默认内置每日数据库备份。
+- **Docker 增强**：Compose 栈聚合（按 `com.docker.compose.project` 标签）与栈筛选；inspect 脱敏摘要（环境变量仅键名）；容器内一次性 exec（`sh -lc`，20s 超时，写审计）；修复系统日志刷新后不重载、任务基线误计成功等问题。
+- **界面与导航**：侧栏新增 服务目录 / 告警历史 / 任务中心（共 10 项），顶栏计入进行中事件与维护中数量，总览与目录显示维护横幅，公开状态页展示维护横幅与维护态服务。
+- 发布记录：测试 36 passed；本地 + 线上验证，APK v1.18.0。
+
+## 后续候选（按需再迭代）
+
+- 维护窗口按 cron 表达式与节假日日历（当前单次 / 每日 / 周 / 月已覆盖日常场景）；
+- 通知模板自定义（自定义标题/正文、飞书卡片交互）与更多推送渠道；
+- 容器批量启停 / 重启（沿用确认词与逐项审计模型）；
+- 网络拨测（HTTP/TCP/ICMP/Ping）与延迟探测节点；
+- 监控异常检测 / 趋势预测（仅在数据量与需求明确后引入轻量算法，不引入重型依赖）。

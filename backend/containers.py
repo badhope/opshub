@@ -62,6 +62,12 @@ def parse_ps_output(out: str) -> list[dict]:
         if not cid:
             continue
         state = str(obj.get("State") or "").strip().lower() or "unknown"
+        labels_raw = str(obj.get("Labels") or "").strip()
+        labels: dict[str, str] = {}
+        for pair in labels_raw.split(","):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                labels[k.strip()] = v.strip()
         items.append({
             "id": cid,
             "short_id": cid[:12],
@@ -73,6 +79,8 @@ def parse_ps_output(out: str) -> list[dict]:
             "cpu": None,
             "mem_pct": None,
             "mem_usage": "",
+            "compose_project": labels.get("com.docker.compose.project", ""),
+            "compose_service": labels.get("com.docker.compose.service", ""),
         })
     items.sort(key=lambda c: (c["state"] != "running", c["name"].lower()))
     return items
@@ -121,6 +129,36 @@ def _counts(items: list[dict]) -> dict:
     return {"total": len(items), "running": running, "stopped": len(items) - running}
 
 
+def build_stacks(items: list[dict]) -> list[dict]:
+    """按 Docker Compose project 标签聚合栈（不依赖 docker compose 命令，单容器也可读）。"""
+    stacks: dict[str, dict] = {}
+    for c in items:
+        project = str(c.get("compose_project") or "").strip()
+        if not project:
+            continue
+        st = stacks.setdefault(project, {"name": project, "services": [], "containers": [], "total": 0, "running": 0})
+        svc = str(c.get("compose_service") or c.get("name") or "")
+        if svc and svc not in st["services"]:
+            st["services"].append(svc)
+        st["containers"].append({"id": c.get("id", ""), "name": c.get("name", ""), "state": c.get("state", ""),
+                                 "service": svc, "status": c.get("status", "")})
+        st["total"] += 1
+        if c.get("state") == "running":
+            st["running"] += 1
+    out = []
+    for st in stacks.values():
+        st["services"].sort()
+        if st["running"] == st["total"]:
+            st["state"] = "running"
+        elif st["running"] == 0:
+            st["state"] = "stopped"
+        else:
+            st["state"] = "degraded"
+        out.append(st)
+    out.sort(key=lambda x: x["name"].lower())
+    return out
+
+
 def _err_line(res: sshutil.RunResult) -> str:
     text = (res.err or res.out or "").strip()
     return text.splitlines()[0][:200] if text else "Docker 命令执行失败"
@@ -145,7 +183,8 @@ async def list_containers(server: dict) -> dict:
         stats_res = await _run(server, ["stats", "--no-stream", "--format", "{{json .}}"], timeout=12)
         if stats_res.rc == 0 and not stats_res.timed_out:
             merge_stats(items, parse_stats_output(stats_res.out))
-    return {"available": True, "reason": "", "containers": items, "counts": _counts(items)}
+    return {"available": True, "reason": "", "containers": items, "counts": _counts(items),
+            "stacks": build_stacks(items)}
 
 
 def _check_ref(container_id: str) -> str:
@@ -188,3 +227,97 @@ async def container_logs(server: dict, container_id: str, tail: int = 200) -> di
         raw = text.encode("utf-8", "ignore")[-MAX_LOGS:]
         text = raw.decode("utf-8", "ignore")
     return {"id": cid, "tail": tail, "truncated": truncated, "text": text}
+
+
+def sanitize_inspect(raw: object) -> dict:
+    """将 docker inspect 原始 JSON 缩减为安全的只读摘要：环境变量只保留键名，不返回值。"""
+    if isinstance(raw, list):
+        raw = raw[0] if raw else {}
+    if not isinstance(raw, dict):
+        return {"error": "inspect 返回格式异常"}
+    state = raw.get("State") if isinstance(raw.get("State"), dict) else {}
+    config = raw.get("Config") if isinstance(raw.get("Config"), dict) else {}
+    host = raw.get("HostConfig") if isinstance(raw.get("HostConfig"), dict) else {}
+    netbox = raw.get("NetworkSettings") if isinstance(raw.get("NetworkSettings"), dict) else {}
+    health = state.get("Health") if isinstance(state.get("Health"), dict) else {}
+    ports = []
+    raw_ports = netbox.get("Ports") if isinstance(netbox.get("Ports"), dict) else {}
+    for cport, binds in raw_ports.items():
+        if isinstance(binds, list) and binds:
+            for b in binds:
+                if isinstance(b, dict):
+                    ports.append(f"{b.get('HostIp') or '0.0.0.0'}:{b.get('HostPort')} -> {cport}")
+        else:
+            ports.append(str(cport))
+    mounts = []
+    for m in raw.get("Mounts") or []:
+        if isinstance(m, dict):
+            mounts.append({"type": m.get("Type", ""), "source": m.get("Source", ""),
+                           "destination": m.get("Destination", ""), "rw": bool(m.get("RW", False))})
+    networks = []
+    raw_nets = netbox.get("Networks") if isinstance(netbox.get("Networks"), dict) else {}
+    for name, info in raw_nets.items():
+        ip = info.get("IPAddress", "") if isinstance(info, dict) else ""
+        networks.append({"name": str(name), "ip": ip})
+    env_keys = []
+    for item in config.get("Env") or []:
+        if isinstance(item, str) and item:
+            env_keys.append(item.split("=", 1)[0][:80])
+    labels = config.get("Labels") if isinstance(config.get("Labels"), dict) else {}
+    safe_labels = {k: str(labels[k])[:120] for k in ("com.docker.compose.project", "com.docker.compose.service", "org.opencontainers.image.title", "org.opencontainers.image.version") if k in labels}
+    rp = host.get("RestartPolicy") if isinstance(host.get("RestartPolicy"), dict) else {}
+    return {
+        "id": str(raw.get("Id") or "")[:64],
+        "name": str(raw.get("Name") or "").lstrip("/"),
+        "image": str(config.get("Image") or raw.get("Image") or ""),
+        "created": str(raw.get("Created") or ""),
+        "state": str(state.get("Status") or ""),
+        "running": bool(state.get("Running")),
+        "restarting": bool(state.get("Restarting")),
+        "oom_killed": bool(state.get("OOMKilled")),
+        "dead": bool(state.get("Dead")),
+        "exit_code": state.get("ExitCode"),
+        "health": str(health.get("Status") or ""),
+        "started_at": str(state.get("StartedAt") or ""),
+        "finished_at": str(state.get("FinishedAt") or ""),
+        "restart_count": int(raw.get("RestartCount") or 0),
+        "restart_policy": {"name": str(rp.get("Name") or ""), "max_retry": rp.get("MaximumRetryCount")},
+        "platform": str(raw.get("Platform") or ""),
+        "ports": ports[:60],
+        "mounts": mounts[:50],
+        "networks": networks[:20],
+        "env_keys": env_keys[:80],
+        "labels": safe_labels,
+        "log_driver": str(host.get("LogConfig", {}).get("Type") if isinstance(host.get("LogConfig"), dict) else ""),
+    }
+
+
+async def container_inspect(server: dict, container_id: str) -> dict:
+    cid = _check_ref(container_id)
+    res = await _run(server, ["inspect", cid], timeout=15)
+    if res.timed_out:
+        raise ContainerError(504, "读取容器详情超时")
+    if res.rc != 0:
+        err = (res.err or res.out or "").strip()
+        if res.rc == 127 or "docker: command not found" in err.lower():
+            raise ContainerError(502, "该服务器未安装 Docker")
+        raise ContainerError(502, _err_line(res))
+    try:
+        raw = json.loads(res.out)
+    except json.JSONDecodeError:
+        raise ContainerError(502, "容器详情解析失败") from None
+    return sanitize_inspect(raw)
+
+
+async def container_exec(server: dict, container_id: str, cmd: str) -> dict:
+    cid = _check_ref(container_id)
+    cmd = str(cmd or "").strip()
+    if not cmd or len(cmd) > 500 or "\x00" in cmd:
+        raise ContainerError(400, "命令不能为空且长度不超过 500 字符")
+    inner = shlex.quote(cmd)
+    script = f"out=$(docker exec {shlex.quote(cid)} sh -lc {inner} 2>&1); rc=$?; printf '%s\n' \"$out\"; exit $rc"
+    res = await sshutil.run_script(server, script, timeout=20)
+    if res.timed_out:
+        raise ContainerError(504, "容器命令执行超时（20s）")
+    output = ((res.out or "") + ("\n" + res.err if (res.err or "").strip() else "")).strip()
+    return {"ok": res.rc == 0, "rc": res.rc, "output": output[:8000], "timed_out": False}

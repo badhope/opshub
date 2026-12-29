@@ -33,7 +33,7 @@ import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.17.0"
+VERSION = "1.18.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -235,6 +235,11 @@ def service_item(s: dict, svc: dict) -> dict:
         "server_name": s["name"],
         "name": svc.get("name", svc["id"]),
         "desc": svc.get("desc", ""),
+        "group": svc.get("group", ""),
+        "icon": svc.get("icon", ""),
+        "order": svc.get("order", 0),
+        "tags": svc.get("tags", []),
+        "public": bool(svc.get("public")),
         "unit": svc.get("unit"),
         "unit_scope": svc.get("unit_scope", "system"),
         "health_url": svc.get("health_url"),
@@ -369,6 +374,8 @@ async def api_overview(ses: dict = Depends(require_session)):
     ev_row = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))
     events_24h = int(ev_row["c"]) if ev_row else 0
     alerts_active = sum(1 for st in c.alert_states.values() if st.get("active"))
+    inc = db.incident_summary()
+    maint_active = len(get_inv().active_maintenance(now))
     certs = sorted([v for v in c.certs.values()], key=lambda x: (x.get("days_left") is None, x.get("days_left") or 9999))
     recent_events = db.q("SELECT id, ts, level, kind, server_id, service_key, message FROM events ORDER BY id DESC LIMIT 8")
     return {
@@ -380,12 +387,16 @@ async def api_overview(ses: dict = Depends(require_session)):
             "services_ok": sum(1 for x in services if x["ok"]),
             "events_24h": events_24h,
             "alerts_active": alerts_active,
+            "incidents_active": inc["active"],
+            "incidents_24h": inc["last_24h"],
+            "maintenance_active": maint_active,
             "cert_min_days": min([x["days_left"] for x in certs if x.get("days_left") is not None], default=None),
         },
         "servers": servers,
         "services": services,
         "certs": certs,
         "events": recent_events,
+        "maintenance": get_inv().active_maintenance(now),
     }
 
 
@@ -402,23 +413,11 @@ async def api_server_detail(sid: str, ses: dict = Depends(require_session)):
 @app.get("/api/servers/{sid}/metrics")
 async def api_server_metrics(sid: str, hours: float = 1, ses: dict = Depends(require_session)):
     require_server(sid)
-    hours = max(0.25, min(hours, 72))
+    hours = max(0.25, min(float(hours), 8760.0))
     c = get_coll()
-    since = int(time.time() - hours * 3600)
-    if hours <= 1:
-        bucket = 20
-    elif hours <= 6:
-        bucket = 60
-    elif hours <= 24:
-        bucket = 180
-    else:
-        bucket = 600
-    rows = db.q(
-        "SELECT (ts/?)*? AS ts, AVG(cpu) AS cpu, AVG(mem_pct) AS mem_pct, AVG(disk_pct) AS disk_pct, "
-        "AVG(load1) AS load1 FROM metrics WHERE server_id=? AND ts>=? GROUP BY (ts/?)*? ORDER BY ts ASC",
-        (bucket, bucket, sid, since, bucket, bucket),
-    )
-    return {"hours": hours, "bucket": bucket, "points": rows, "latest": c.latest.get(sid)}
+    res = db.metrics_points(sid, hours)
+    return {"hours": hours, "bucket": res["bucket"], "source": res["source"], "points": res["points"],
+            "latest": c.latest.get(sid)}
 
 
 @app.post("/api/servers/{sid}/refresh")
@@ -486,7 +485,33 @@ async def api_container_logs(sid: str, cid: str, request: Request, tail: int = 2
     return res
 
 
-# ---------------- 事件 Webhook 通知 ----------------
+@app.get("/api/servers/{sid}/containers/{cid}/inspect")
+async def api_container_inspect(sid: str, cid: str, request: Request, ses: dict = Depends(require_session)):
+    s = require_server(sid)
+    res = await containers.container_inspect(s, cid)
+    db.add_audit(ses["username"], "查看容器详情", f"{s['name']} / {cid}", "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/containers/{cid}/exec")
+async def api_container_exec(sid: str, cid: str, body: schemas.ContainerExecIn, request: Request,
+                             ses: dict = Depends(require_csrf)):
+    s = require_server(sid)
+    res = await containers.container_exec(s, cid, body.cmd)
+    db.add_audit(ses["username"], "容器执行命令", f"{s['name']} / {cid}", body.cmd[:300],
+                 client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/stacks")
+async def api_stacks(sid: str, ses: dict = Depends(require_session)):
+    s = require_server(sid)
+    data = await containers.list_containers(s)
+    return {"available": data.get("available", False), "reason": data.get("reason", ""),
+            "stacks": data.get("stacks", [])}
+
+
+# ---------------- 事件 Webhook / 多渠道通知 ----------------
 
 @app.get("/api/notifications")
 async def api_notifications(ses: dict = Depends(require_session)):
@@ -556,6 +581,102 @@ async def api_alerts(ses: dict = Depends(require_session)):
     return {"rules": rules, "states": states, "ts": int(time.time())}
 
 
+@app.get("/api/maintenance")
+async def api_maintenance(ses: dict = Depends(require_session)):
+    now = int(time.time())
+    inv_obj = get_inv()
+    return {"maintenance": inv_obj.maintenance_status(now), "quiet_hours": inv_obj.data.get("quiet_hours") or {},
+            "quiet_active": inv_obj.quiet_hours_active(now), "active": inv_obj.active_maintenance(now), "ts": now}
+
+
+@app.get("/api/incidents")
+async def api_incidents(limit: int = 100, active_only: bool = False, kind: str = "", server_id: str = "",
+                        ses: dict = Depends(require_session)):
+    limit = max(1, min(limit, 500))
+    return {"incidents": db.incident_list(limit=limit, active_only=active_only, kind=kind, server_id=server_id),
+            "summary": db.incident_summary(), "ts": int(time.time())}
+
+
+@app.get("/api/catalog")
+async def api_catalog(ses: dict = Depends(require_session)):
+    now = int(time.time())
+    inv_obj = get_inv()
+    coll_obj = get_coll()
+    items = []
+    for s, svc in inv_obj.services():
+        key = inv_obj.service_key(s["id"], svc["id"])
+        h = (coll_obj.health or {}).get(key) or {}
+        row = db.q1("SELECT COUNT(*) AS total, COALESCE(SUM(ok),0) AS ok FROM service_checks WHERE service_key=? AND ts>=?",
+                    (key, now - 86400))
+        total, ok_n = (int(row["total"]) if row else 0), (int(row["ok"]) if row else 0)
+        link = svc.get("link") or svc.get("health_url") or ""
+        if not link:
+            continue
+        items.append({
+            "key": key, "id": svc["id"], "server_id": s["id"], "server_name": s["name"],
+            "name": svc.get("name") or svc["id"], "desc": svc.get("desc") or "",
+            "link": link, "group": svc.get("group") or "未分组", "icon": svc.get("icon") or "",
+            "order": int(svc.get("order") or 0), "tags": svc.get("tags") or [],
+            "ok": h.get("ok"), "latency_ms": h.get("latency_ms"), "detail": h.get("detail"),
+            "uptime_24h": round(ok_n * 100.0 / total, 1) if total else None,
+            "public": bool(svc.get("public")), "under_maintenance": bool(inv_obj.active_maintenance(now, s["id"], key)),
+        })
+    items.sort(key=lambda x: (x["group"] == "未分组", x["group"], x["order"], x["name"]))
+    groups: dict[str, dict] = {}
+    for it in items:
+        g = groups.setdefault(it["group"], {"name": it["group"], "items": [], "ok": 0, "bad": 0, "total": 0})
+        g["items"].append(it)
+        g["total"] += 1
+        if it["ok"] is True:
+            g["ok"] += 1
+        elif it["ok"] is False:
+            g["bad"] += 1
+    return {"items": items, "groups": list(groups.values()), "total": len(items),
+            "maintenance": [w for w in inv_obj.active_maintenance(now)], "ts": now}
+
+
+@app.get("/api/tasks")
+async def api_tasks(ses: dict = Depends(require_session)):
+    inv_obj = get_inv()
+    coll_obj = get_coll()
+    states = db.task_state_all()
+    runs = db.task_runs_list(limit=80)
+    latest_by_task: dict[str, dict] = {}
+    for r in runs:
+        latest_by_task.setdefault(r["task_id"], r)
+    now = int(time.time())
+    tasks = []
+    for t in inv_obj.data.get("tasks", []):
+        st = states.get(t["id"]) or {}
+        last = st.get("last_run_ts")
+        tasks.append(dict(t, last_run_ts=last, last_ok=st.get("last_ok"), last_summary=st.get("last_summary") or "",
+                          last_duration_ms=st.get("last_duration_ms"), running=coll_obj.task_running(t["id"]),
+                          next_run_ts=(int(last) + int(t.get("interval_minutes") or 1440) * 60) if last and t.get("enabled", True) else None,
+                          latest_run=latest_by_task.get(t["id"])))
+    return {"tasks": tasks, "runs": runs, "ts": now}
+
+
+@app.post("/api/tasks/{tid}/run")
+async def api_task_run(tid: str, request: Request, ses: dict = Depends(require_csrf)):
+    inv_obj = get_inv()
+    task = inv_obj.task(tid)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if not task.get("enabled", True):
+        raise HTTPException(status_code=400, detail="任务已停用")
+    try:
+        res = await get_coll().run_task(tid, manual=True, username=ses["username"], ip=client_ip(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    return res
+
+
+@app.get("/api/tasks/runs")
+async def api_task_runs(task_id: str = "", limit: int = 80, ses: dict = Depends(require_session)):
+    limit = max(1, min(limit, 300))
+    return {"runs": db.task_runs_list(task_id=task_id, limit=limit), "ts": int(time.time())}
+
+
 @app.get("/api/events")
 async def api_events(level: str = "", limit: int = 100, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 300))
@@ -597,6 +718,22 @@ def _unit_action_script(server: dict, unit: str, scope: str, action: str) -> str
     )
 
 
+async def _execute_unit_action(server: dict, unit: str, scope: str, action: str) -> dict:
+    script = _unit_action_script(server, unit, scope, action)
+    res = await sshutil.run_script(server, script, timeout=35)
+    state = ""
+    lines = []
+    for line in res.out.splitlines():
+        if line.startswith("__STATE__="):
+            state = line.split("=", 1)[1].strip()
+        else:
+            lines.append(line)
+    output = "\n".join(lines).strip()
+    if res.err.strip():
+        output = (output + "\n" + res.err.strip()).strip()
+    return {"ok": res.rc == 0, "state": state, "output": output[:4000], "rc": res.rc, "timed_out": res.timed_out}
+
+
 @app.post("/api/servers/{sid}/units/action")
 async def api_unit_action(sid: str, body: schemas.UnitActionIn, request: Request,
                           ses: dict = Depends(require_csrf)):
@@ -610,24 +747,104 @@ async def api_unit_action(sid: str, body: schemas.UnitActionIn, request: Request
         raise HTTPException(status_code=404, detail="该单元不在管理清单内")
     if not meta.get("control", True):
         raise HTTPException(status_code=403, detail="该单元未开放控制（只读监控）")
-    script = _unit_action_script(s, unit, scope, action)
-    res = await sshutil.run_script(s, script, timeout=35)
-    state = ""
-    lines = []
-    for line in res.out.splitlines():
-        if line.startswith("__STATE__="):
-            state = line.split("=", 1)[1].strip()
-        else:
-            lines.append(line)
-    output = "\n".join(lines).strip()
-    if res.err.strip():
-        output = (output + "\n" + res.err.strip()).strip()
-    ok = res.rc == 0
+    res = await _execute_unit_action(s, unit, scope, action)
     db.add_audit(
         ses["username"], ACTION_LABEL[action], f"{s['name']} / {unit}",
-        (output or f"退出码 {res.rc}")[:400], client_ip(request), sid,
+        (res["output"] or f"退出码 {res['rc']}")[:400], client_ip(request), sid,
     )
-    return {"ok": ok, "state": state, "output": output[:4000], "rc": res.rc, "timed_out": res.timed_out}
+    return res
+
+
+# ---------------- 批量操作（只读刷新 / 巡检；白名单批量重启需输入确认词） ----------------
+
+@app.post("/api/batch/refresh")
+async def api_batch_refresh(body: schemas.ServerIdsIn, request: Request, ses: dict = Depends(require_csrf)):
+    inv_obj = get_inv()
+    servers = []
+    for sid in body.server_ids:
+        s = inv_obj.server(sid)
+        if not s:
+            raise HTTPException(status_code=404, detail=f"服务器不存在：{sid}")
+        servers.append(s)
+    await asyncio.gather(*(get_coll().refresh_server(s["id"]) for s in servers), return_exceptions=True)
+    coll_obj = get_coll()
+    items = [{"server_id": s["id"], "name": s["name"], "ok": True, "online": bool(coll_obj.online.get(s["id"])),
+              "error": coll_obj.last_error.get(s["id"], "") if coll_obj.online.get(s["id"]) is False else ""} for s in servers]
+    ok_n = sum(1 for x in items if x["online"])
+    db.add_audit(ses["username"], "批量刷新数据", f"{len(servers)} 台服务器", f"在线 {ok_n}/{len(servers)}",
+                 client_ip(request))
+    return {"items": items, "total": len(items), "ok_count": ok_n, "ts": int(time.time())}
+
+
+@app.post("/api/batch/diagnose")
+async def api_batch_diagnose(body: schemas.ServerIdsIn, request: Request, ses: dict = Depends(require_csrf)):
+    inv_obj = get_inv()
+    servers = []
+    for sid in body.server_ids:
+        s = inv_obj.server(sid)
+        if not s:
+            raise HTTPException(status_code=404, detail=f"服务器不存在：{sid}")
+        servers.append(s)
+
+    async def one(s: dict) -> dict:
+        try:
+            r = await diag.inspect(s)
+            disks = r.get("disks") or []
+            root = next((d.get("use_pct") for d in disks if d.get("mount") == "/"), None)
+            return {"server_id": s["id"], "name": s["name"], "ok": True, "ports": len(r.get("ports") or []),
+                    "processes": len(r.get("processes") or []), "disks": len(disks), "root_disk_pct": root,
+                    "top_proc": (r.get("processes") or [{}])[0].get("comm", "") if r.get("processes") else "",
+                    "error": ""}
+        except Exception as e:
+            return {"server_id": s["id"], "name": s["name"], "ok": False, "ports": 0, "processes": 0, "disks": 0,
+                    "root_disk_pct": None, "top_proc": "", "error": str(getattr(e, "detail", e))[:180]}
+
+    items = await asyncio.gather(*(one(s) for s in servers))
+    ok_n = sum(1 for x in items if x["ok"])
+    db.add_audit(ses["username"], "批量只读巡检", f"{len(servers)} 台服务器", f"成功 {ok_n}/{len(servers)}",
+                 client_ip(request))
+    return {"items": list(items), "total": len(items), "ok_count": ok_n, "ts": int(time.time())}
+
+
+@app.post("/api/batch/units/action")
+async def api_batch_units_action(body: schemas.BatchUnitsIn, request: Request, ses: dict = Depends(require_csrf)):
+    inv_obj = get_inv()
+    actions = {it.action for it in body.items}
+    if len(actions) != 1:
+        raise HTTPException(status_code=400, detail="一次批量操作只能使用同一种动作")
+    action = next(iter(actions))
+    expected = {"restart": "RESTART", "start": "START", "stop": "STOP"}[action]
+    if body.confirm.strip().upper() != expected:
+        raise HTTPException(status_code=400, detail=f"需要输入确认词 {expected} 才能执行批量操作")
+    prepared = []
+    for it in body.items:
+        s = inv_obj.server(it.server_id)
+        if not s:
+            raise HTTPException(status_code=404, detail=f"服务器不存在：{it.server_id}")
+        if not sshutil.valid_unit(it.unit):
+            raise HTTPException(status_code=400, detail=f"单元名不合法：{it.unit}")
+        allowed = {(u["name"], u["scope"]): u for u in inv_obj.all_units(s)}
+        meta = allowed.get((it.unit, it.scope))
+        if not meta:
+            raise HTTPException(status_code=404, detail=f"单元不在管理清单内：{s['name']} / {it.unit}")
+        if not meta.get("control", True):
+            raise HTTPException(status_code=403, detail=f"单元未开放控制：{s['name']} / {it.unit}")
+        prepared.append((s, it))
+    sem = asyncio.Semaphore(3)
+
+    async def one(s: dict, it) -> dict:
+        async with sem:
+            res = await _execute_unit_action(s, it.unit, it.scope, it.action)
+        db.add_audit(ses["username"], ACTION_LABEL[it.action], f"{s['name']} / {it.unit}",
+                     (f"批量操作：{res['output']}" or f"退出码 {res['rc']}")[:400], client_ip(request), s["id"])
+        return {"server_id": s["id"], "server_name": s["name"], "unit": it.unit, "scope": it.scope,
+                "action": it.action, **res}
+
+    items = await asyncio.gather(*(one(s, it) for s, it in prepared))
+    ok_n = sum(1 for x in items if x["ok"])
+    db.add_audit(ses["username"], f"批量{ACTION_LABEL[action]}", f"{len(prepared)} 项白名单操作",
+                 f"成功 {ok_n}/{len(prepared)}", client_ip(request))
+    return {"items": list(items), "total": len(items), "ok_count": ok_n, "action": action, "ts": int(time.time())}
 
 
 @app.post("/api/servers/{sid}/run")

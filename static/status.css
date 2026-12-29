@@ -135,3 +135,13 @@ a { color: inherit; text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+/* 维护窗口横幅 / 分组 / 维护态 */
+.sp-maint { display: flex; align-items: flex-start; gap: 11px; margin: 0 0 18px; padding: 13px 16px; border-radius: 14px; border: 1px solid rgba(227, 161, 38, .34); background: linear-gradient(135deg, rgba(255, 248, 226, .92), rgba(255, 252, 240, .82)); box-shadow: 0 10px 26px -22px rgba(12, 29, 40, .35); }
+.sp-maint-ico { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: #e3a126; color: #fffdf8; font-weight: 800; font-size: 13px; }
+.sp-maint b { display: block; font-size: 13px; color: #6f4b07; }
+.sp-maint span { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.65; color: #8a6a25; }
+.sp-group { font-family: var(--mono, monospace); font-size: 10px; color: #b07a16; letter-spacing: .04em; }
+.sp-pill.maint { color: #8d5c0a; border-color: rgba(227, 161, 38, .36); background: rgba(227, 161, 38, .14); }
+.sp-card.maint { border-color: rgba(227, 161, 38, .28); }
+.sp-heartbeat .hb.partial { background: #e3a126; }
+.sp-legend .hb.partial { background: #e3a126; }

@@ -61,17 +61,25 @@ def build_public_status(inv, coll) -> dict:
     """构造公开状态页数据：只含 public:true 的服务，不返回服务器地址、错误原文、health_url。"""
     now = int(time.time())
     services: list[dict] = []
+    public_pairs = []
     for srv, svc in inv.services():
         if not svc.get("public") or not svc.get("health_url"):
             continue
         key = inv.service_key(srv["id"], svc["id"])
+        public_pairs.append((srv, svc, key))
+    public_pairs.sort(key=lambda x: (int(x[1].get("order") or 0), str(x[1].get("group") or ""), str(x[1].get("name") or x[1].get("id"))))
+    for srv, svc, key in public_pairs:
         h = (coll.health or {}).get(key) or {}
         stats = service_stats(key, now)
+        active_fn = getattr(inv, "active_maintenance", None)
+        under = bool(active_fn(now, srv["id"], key, "service_down")) if callable(active_fn) else False
         services.append({
             "key": key,
             "name": svc.get("name") or svc["id"],
             "desc": svc.get("desc") or "",
+            "group": svc.get("group") or "",
             "link": _safe_public_link(svc.get("link")),
+            "under_maintenance": under,
             "ok": h.get("ok"),
             "status_code": h.get("status_code"),
             "latency_ms": h.get("latency_ms"),
@@ -94,9 +102,17 @@ def build_public_status(inv, coll) -> dict:
     else:
         status = "degraded"
     site = inv.data.get("site") or {}
+    mts = []
+    mfn = getattr(inv, "maintenance_status", None)
+    for w in (mfn(now) if callable(mfn) else []):
+        if w.get("active") and w.get("public", True):
+            mts.append({"id": w["id"], "name": w.get("name") or w["id"], "description": w.get("description") or "",
+                        "end": w.get("end") or w.get("daily_end") or ""})
     return {
         "site": {"name": site.get("name") or "OpsHub"},
         "ts": now,
-        "summary": {"total": total, "ok": ok_count, "bad": bad_count, "status": status},
+        "summary": {"total": total, "ok": ok_count, "bad": bad_count, "status": status,
+                    "maintenance": sum(1 for x in services if x["under_maintenance"])},
+        "maintenance": mts,
         "services": services,
     }

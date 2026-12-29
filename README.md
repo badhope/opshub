@@ -4,11 +4,11 @@
 
 # OpsHub · 统一服务器观测台
 
-**把散落在不同机房的服务器，收进一个网页里。** 一台入口机通过 SSH 纳管其余机器，看状态、看监控、查 journald 系统日志、连 Web 终端、控制 systemd 与 Docker、收降噪告警、管加密凭据；还能把白名单服务发布成只读公开状态页。总览与节点页带真实数据驱动的 3D 观测核心与 Bloom 辉光后处理。
+**把散落在不同机房的服务器，收进一个网页里。** 一台入口机通过 SSH 纳管其余机器，看状态、看 30/90/180 天监控、查 journald 系统日志、连 Web 终端、控制 systemd 与 Docker（Compose 栈 / inspect / exec）、收多渠道降噪告警、管加密凭据，还能把白名单服务发布成只读公开状态页。总览与节点页带真实数据驱动的 3D 观测核心与 Bloom 辉光后处理。
 
 [English](README.en.md) · 简体中文
 
-[![Version](https://img.shields.io/badge/version-v1.17.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.18.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
@@ -46,12 +46,32 @@
 </tr>
 <tr>
 <td width="50%">
-  <img src="docs/assets/screenshots/status.png" alt="公开状态页：48 格心跳条、24h / 7d 可用率" width="100%">
-  <p align="center"><sub><b>公开状态页</b> · <span class="mono">/status</span> 只读展示白名单服务，48 格心跳条与 24h / 7d 可用率，不暴露服务器地址与内部错误</sub></p>
+  <img src="docs/assets/screenshots/status.png" alt="公开状态页：维护横幅、48 格心跳条与 24h / 7d 可用率" width="100%">
+  <p align="center"><sub><b>公开状态页</b> · <span class="mono">/status</span> 只读展示白名单服务、维护窗口、48 格心跳与 24h / 7d 可用率，不暴露服务器地址与内部错误</sub></p>
 </td>
 <td width="50%">
   <img src="docs/assets/screenshots/services.png" alt="服务状态：每个服务带心跳条与 7 天可用率" width="100%">
   <p align="center"><sub><b>服务状态</b> · 每个服务自带 48 格心跳与 7 天可用率；探测失败默认重试，过滤瞬时抖动</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/catalog.png" alt="服务目录：按分组展示服务入口、图标、标签与健康状态" width="100%">
+  <p align="center"><sub><b>服务目录</b> · 按业务分组汇总全部服务入口，支持图标、标签、搜索与一键访问</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/incidents.png" alt="告警历史：事件从触发到恢复的完整记录" width="100%">
+  <p align="center"><sub><b>告警历史</b> · 服务器 / 服务 / 资源阈值 / 证书的完整闭环，含持续时长与 30 天 MTTR</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/tasks.png" alt="任务中心：定时备份、巡检、刷新与快捷命令" width="100%">
+  <p align="center"><sub><b>任务中心</b> · 定时备份 / 巡检 / 刷新 / 白名单快捷命令，可手动执行并查看每次输出</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/containers.png" alt="Docker Compose 栈视图、inspect 与 exec" width="100%">
+  <p align="center"><sub><b>Docker 容器</b> · Compose 栈聚合、inspect 脱敏详情、容器内一次性执行与带过滤下载的日志</sub></p>
 </td>
 </tr>
 </table>
@@ -60,8 +80,9 @@
 
 - **实时观测**：CPU / 内存 / 磁盘 / 负载 / 延迟 / 运行时长，20 秒一轮采样，支持 1h / 6h / 24h / 72h 监控曲线与最近 20 次真实迷你趋势。
 - **3D 夜间观测核心**：总览机群、服务器节点核心、登录信标三套 three.js 场景；本地打包 r160 + OrbitControls + Bloom 后处理，高清贴图，真实状态驱动颜色与数据环。
-- **服务与告警**：应用服务健康巡检、48 格心跳条、24h / 7d 可用率与可配置重试；服务器连续失败防抖；CPU / 内存 / 磁盘 / 负载资源阈值告警（持续时长 + 自动恢复）；Webhook 支持通用 JSON、飞书、企业微信、钉钉机器人；`public: true` 的服务可发布为只读公开状态页 `/status`。
-- **服务器控制**：白名单 systemd 启停、Docker 容器列表 / 启停 / 重启 / 带过滤与下载的 ANSI 着色日志、只读 journald 系统日志（unit / 时间范围 / 行数 / 关键词）、只读文件浏览与语法高亮预览、巡检（端口 / 进程 / 磁盘）、浏览器 Web 终端。
+- **服务与告警**：应用服务健康巡检、48 格心跳条、24h / 7d 可用率与可配置重试；服务器连续失败防抖；CPU / 内存 / 磁盘 / 负载资源阈值告警（持续时长 + 自动恢复）；告警历史闭环与 30 天 MTTR；维护窗口与按级别静默时段；通知支持 Webhook、飞书、企业微信、钉钉（加签）、邮件 SMTP、Bark、Telegram、Server酱、PushPlus、ntfy；`public: true` 的服务可发布为只读公开状态页 `/status`。
+- **服务目录与任务中心**：按分组 / 图标 / 标签汇总服务入口；定时数据库备份、刷新采集、只读巡检与白名单快捷命令，保留每次运行摘要与输出。
+- **服务器与容器控制**：白名单 systemd 启停、批量刷新 / 只读巡检 / 需输入确认词的白名单批量重启；Docker 容器列表 / 启停 / 重启、Compose 栈聚合、inspect 脱敏详情（环境变量值隐藏）、容器内一次性 exec、带过滤与下载的 ANSI 着色日志；只读 journald 系统日志（unit / 时间范围 / 行数 / 关键词）、只读文件浏览与语法高亮预览、巡检（端口 / 进程 / 磁盘）、浏览器 Web 终端。
 - **安全与凭据**：Fernet 加密凭据库（新增 / 编辑 / 删除 / 查看审计）、操作审计、TOTP 二次验证、登录限流、CSRF 与严格安全响应头。
 - **随手可用**：`Ctrl / Cmd + K` 命令面板、Webhook 通知设置、PWA 安装、响应式移动端，以及零第三方依赖的 Android WebView 壳工程。
 
@@ -71,13 +92,16 @@
 |---|---|
 | 总览 | 在线 / 健康 / 证书摘要、3D 机群、资源仪表、服务健康与最近事件 |
 | 云服务器 | 列表搜索与状态筛选、真实指标与迷你趋势 |
-| 服务器详情 | 概览、监控曲线、systemd 服务、Docker 容器、文件浏览与预览、巡检、系统日志、Web 终端、操作记录 |
+| 服务器详情 | 概览、1h–180 天监控曲线（原始 + 小时 / 天降采样）、systemd 服务、Docker 容器（Compose 栈 / inspect / exec / 日志）、文件浏览与预览、巡检、系统日志、Web 终端、操作记录 |
 | 服务状态 | 健康检查、48 格心跳条、24h / 7d 可用率、响应延迟、失败重试 |
-| 公开状态页 | `/status` 无需登录，只展示公开白名单服务的名称 / 描述 / 链接 / 可用率 / 心跳 |
+| 服务目录 | 按分组 / 图标 / 标签展示服务入口、健康状态与一键访问 |
+| 公开状态页 | `/status` 无需登录，只展示公开白名单服务的名称 / 描述 / 链接 / 可用率 / 心跳与公开维护窗口 |
 | 事件告警 | 服务器 / 服务 / 资源 / 证书事件，连续失败防抖、持续时长判定、冷却去重，多渠道推送 |
+| 告警历史 | 事件触发到恢复闭环、持续时长、峰值 / 阈值、30 天 MTTR，按状态与类型筛选 |
+| 任务中心 | 定时备份 / 刷新 / 只读巡检 / 白名单快捷命令，可手动执行并查看历史输出 |
 | 操作审计 | 登录与全部写操作留痕，支持搜索 |
 | 凭据库 | 账号密码加密存储，列表脱敏，查看 / 复制写审计 |
-| 设置 | 修改密码、TOTP 二次验证、资源告警规则与触发状态、事件通知渠道列表与测试 |
+| 设置 | 修改密码、TOTP 二次验证、资源告警规则与触发状态、维护窗口 / 静默时段、多渠道通知列表与测试 |
 | 命令面板 | 全局搜索页面、服务器、节点标签与刷新操作 |
 | 移动端 / 安卓 | PWA + Android WebView 壳；小屏自动降级 3D 为 SVG 资源环 |
 

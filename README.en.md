@@ -4,11 +4,11 @@
 
 # OpsHub · Unified Server Observatory
 
-**Bring servers scattered across data centers into one page.** One entry host manages all your other servers over SSH: live metrics, service health, journald logs, a browser terminal, systemd and Docker controls, noise-reduced alerts, and an encrypted credential vault — plus a read-only public status page for whitelisted services. Data-driven 3D observatory core with Bloom post-processing.
+**Bring servers scattered across data centers into one page.** One entry host manages all your other servers over SSH: live metrics with 30/90/180-day rollups, service health, journald logs, a browser terminal, systemd and Docker controls (Compose stacks, inspect, exec), noise-reduced multi-channel alerts, and an encrypted credential vault — plus a read-only public status page for whitelisted services. Data-driven 3D observatory core with Bloom post-processing.
 
 English · [简体中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v1.17.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.18.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
@@ -46,12 +46,32 @@ English · [简体中文](README.md)
 </tr>
 <tr>
 <td width="50%">
-  <img src="docs/assets/screenshots/status.png" alt="Public status page with 48-slot heartbeats and 24h / 7d uptime" width="100%">
-  <p align="center"><sub><b>Public status page</b> · <span class="mono">/status</span> shows whitelisted services with 48-slot heartbeats and 24h / 7d uptime, never exposing server addresses or internal errors</sub></p>
+  <img src="docs/assets/screenshots/status.png" alt="Public status page with maintenance banner, 48-slot heartbeats and 24h / 7d uptime" width="100%">
+  <p align="center"><sub><b>Public status page</b> · <span class="mono">/status</span> shows whitelisted services, maintenance windows, 48-slot heartbeats and 24h / 7d uptime, never exposing server addresses or internal errors</sub></p>
 </td>
 <td width="50%">
   <img src="docs/assets/screenshots/services.png" alt="Services page with heartbeats and 7-day uptime" width="100%">
   <p align="center"><sub><b>Services</b> · 48-slot heartbeats and 7-day uptime per service; failed probes retry to filter transient blips</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/catalog.png" alt="Service catalog grouped by business with icons, tags and health" width="100%">
+  <p align="center"><sub><b>Service catalog</b> · grouped service entry points with icons, tags, search and quick access</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/incidents.png" alt="Alert history from trigger to recovery" width="100%">
+  <p align="center"><sub><b>Alert history</b> · full incident lifecycle for servers, services, resource thresholds and certificates with 30-day MTTR</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/tasks.png" alt="Task center with scheduled backups, diagnostics, refresh and quick commands" width="100%">
+  <p align="center"><sub><b>Task center</b> · scheduled backup / diagnostics / refresh / whitelisted quick commands with run history</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/containers.png" alt="Docker Compose stacks, inspect and exec" width="100%">
+  <p align="center"><sub><b>Containers</b> · Compose stack grouping, redacted inspect, one-off exec and filtered/downloadable logs</sub></p>
 </td>
 </tr>
 </table>
@@ -60,8 +80,9 @@ English · [简体中文](README.md)
 
 - **Live observability**: CPU, memory, disk, load, latency and uptime sampled every 20s; 1h / 6h / 24h / 72h charts plus 20-point real sparklines.
 - **3D observatory**: fleet, server node core and login beacon built with locally bundled three.js r160 + OrbitControls + Bloom, textured and driven by real status.
-- **Services & alerts**: HTTP health checks, 48-slot heartbeats, 24h / 7d availability and configurable retries; server failure debouncing; CPU / memory / disk / load threshold alerts with sustain windows and auto-recovery; generic Webhook, Feishu, WeCom and DingTalk payloads; whitelisted services can be published on a read-only public `/status` page.
-- **Server controls**: whitelisted systemd units, Docker container list / start / stop / restart / ANSI-colored logs with filtering and download, read-only journald logs (unit / time range / lines / keyword), read-only file browser with syntax highlighting, diagnostics (ports / processes / disks) and a browser terminal.
+- **Services & alerts**: HTTP health checks, 48-slot heartbeats, 24h / 7d availability and configurable retries; server failure debouncing; CPU / memory / disk / load threshold alerts with sustain windows and auto-recovery; incident history with 30-day MTTR; maintenance windows and level-aware quiet hours; notifications via Webhook, Feishu, WeCom, DingTalk (signed), Email SMTP, Bark, Telegram, ServerChan, PushPlus and ntfy; whitelisted services can be published on a read-only public `/status` page.
+- **Catalog & task center**: grouped service directory with icons and tags; scheduled SQLite backups, metric/service refresh, read-only diagnostics and whitelisted quick commands with run history.
+- **Server & container controls**: whitelisted systemd units, batch refresh / diagnostics / confirmation-gated batch restarts, Docker containers with Compose stack grouping, redacted inspect, one-off exec, ANSI logs with filtering and download, read-only journald logs, file browser with syntax highlighting, diagnostics and a browser terminal.
 - **Security**: Fernet-encrypted credential vault with audit log, TOTP 2FA, rate-limited login, CSRF protection and strict security headers.
 - **Everywhere**: `Ctrl / Cmd + K` command palette, PWA install, responsive mobile UI and a zero-dependency Android WebView shell.
 

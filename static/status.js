@@ -40,7 +40,13 @@
     overall.innerHTML = `<span class="dot"></span><span>${esc(item[1])}</span>`;
     $('#sp-sub').textContent = sm.status === 'empty'
       ? '管理员尚未公开任何服务，稍后再来看看。'
-      : `${sm.ok || 0} / ${sm.total || 0} 个公开服务正常${sm.bad ? ` · ${sm.bad} 个异常` : ''} · 每 40 秒探测一次`;
+      : `${sm.ok || 0} / ${sm.total || 0} 个公开服务正常${sm.bad ? ` · ${sm.bad} 个异常` : ''}${sm.maintenance ? ` · ${sm.maintenance} 项维护中` : ''} · 每 40 秒探测一次`;
+    const mts = data.maintenance || [];
+    const mbox = $('#sp-maint');
+    if (mbox) {
+      mbox.hidden = !mts.length;
+      mbox.innerHTML = mts.length ? `<div class="sp-maint-ico">!</div><div><b>${mts.length > 1 ? mts.length + ' 项维护正在进行' : '维护中 · ' + esc(mts[0].name)}</b><span>${mts.map(m => esc((m.name || '') + (m.description ? '：' + m.description : '') + (m.end ? ' · 预计 ' + m.end + ' 结束' : ''))).join(' ｜ ')}</span></div>` : '';
+    }
     const svcs = data.services || [];
     const ups = svcs.map(s => s.uptime_24h).filter(v => v != null);
     const avg = ups.length ? (ups.reduce((a, b) => a + b, 0) / ups.length) : null;
@@ -55,14 +61,13 @@
       return;
     }
     box.innerHTML = svcs.map(s => {
-      const ok = s.ok === true, bad = s.ok === false;
-      const pill = ok ? '<span class="sp-pill ok">运行正常</span>' : bad ? '<span class="sp-pill bad">服务异常</span>' : '<span class="sp-pill">待检查</span>';
-      const dot = ok ? 'ok' : bad ? 'bad' : '';
+      const ok = s.ok === true, bad = s.ok === false, maint = !!s.under_maintenance;
+      const pill = maint ? '<span class="sp-pill maint">维护中</span>' : ok ? '<span class="sp-pill ok">运行正常</span>' : bad ? '<span class="sp-pill bad">服务异常</span>' : '<span class="sp-pill">待检查</span>';
+      const dot = maint ? 'warn' : ok ? 'ok' : bad ? 'bad' : '';
       const link = safeUrl(s.link);
-      const detail = ok ? (s.latency_ms != null ? s.latency_ms + 'ms' : '正常') : bad ? (s.status_code ? 'HTTP ' + s.status_code : '异常') : '待检查';
-      return `<article class="sp-card ${bad ? 'bad' : ''}">
+      return `<article class="sp-card ${bad ? 'bad' : ''} ${maint ? 'maint' : ''}">
         <div class="sp-card-top">
-          <div><div class="sp-name"><span class="dot ${dot}"></span>${esc(s.name)}</div><div class="sp-desc">${esc(s.desc || '')}</div></div>
+          <div><div class="sp-name"><span class="dot ${dot}"></span>${esc(s.name)}</div><div class="sp-desc">${s.group ? `<span class="sp-group">${esc(s.group)}</span> · ` : ''}${esc(s.desc || '')}</div></div>
           ${pill}
         </div>
         <div class="sp-heartbeat" role="img" aria-label="${esc(s.name)} 最近 24 小时心跳">${heartbeatHtml(s.heartbeats)}</div>
@@ -72,7 +77,7 @@
           <div class="sp-metric"><div class="k">7D UPTIME</div><div class="v">${pct(s.uptime_7d)}${s.uptime_7d == null ? '' : '<small>%</small>'}</div></div>
           <div class="sp-metric"><div class="k">LATENCY</div><div class="v">${s.latency_ms != null ? s.latency_ms + '<small>ms</small>' : '—'}</div></div>
         </div>
-        <div class="sp-card-foot"><span>${ok ? '最近探测 ' + (s.latency_ms != null ? s.latency_ms + ' ms · ' : '') + (s.ts ? clock(s.ts) : '—') : (bad ? '当前异常 · ' + (s.status_code ? 'HTTP ' + s.status_code : '探测失败') : '等待首次探测')}</span>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">访问服务 <span aria-hidden="true">↗</span></a>` : ''}</div>
+        <div class="sp-card-foot"><span>${maint ? '维护窗口生效中 · 仍会记录真实探测状态' : ok ? '最近探测 ' + (s.latency_ms != null ? s.latency_ms + ' ms · ' : '') + (s.ts ? clock(s.ts) : '—') : (bad ? '当前异常 · ' + (s.status_code ? 'HTTP ' + s.status_code : '探测失败') : '等待首次探测')}</span>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">访问服务 <span aria-hidden="true">↗</span></a>` : ''}</div>
       </article>`;
     }).join('');
   }

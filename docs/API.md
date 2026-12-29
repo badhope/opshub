@@ -6,25 +6,37 @@
 |---|---|---|
 | GET / HEAD | `/api/health` | 健康检查（名称、版本、时间戳） |
 | GET | `/api/site` | 公开的站点信息：`{name, version}`（登录页展示用，不含敏感配置） |
-| GET | `/api/public/status` | 公开状态页数据（无需登录）：仅返回 `public: true` 且有 `health_url` 的服务，含 24h / 7d 可用率与 48 格心跳桶，不含服务器与错误信息 |
+| GET | `/api/public/status` | 公开状态页数据（无需登录）：仅返回 `public: true` 且有 `health_url` 的服务，含 `group`、`under_maintenance`、24h / 7d 可用率与 48 格心跳桶，以及公开维护窗口 `maintenance`；不含服务器地址与错误信息 |
 | GET, HEAD | `/status` | 公开只读服务状态页（静态 HTML，每 30 秒刷新 `/api/public/status`） |
 | POST | `/api/login` | 登录（账号 + 密码 + 可选 TOTP；失败 5 次锁 10 分钟） |
 | POST | `/api/logout` | 退出 |
 | GET | `/api/me` | 当前用户 / CSRF / 版本 / 站点信息（含可选 `repo_url`） |
-| GET | `/api/overview` | 总览（摘要含 `alerts_active`、服务器、服务、证书、最近事件） |
+| GET | `/api/overview` | 总览（摘要含 `alerts_active`、`incidents_active`、`incidents_24h`、`maintenance_active`、`events_24h`；含服务器、服务、证书、最近事件与生效中的 `maintenance`） |
 | GET | `/api/alerts` | 资源告警规则与当前触发状态（`rules` / `states`） |
+| GET | `/api/incidents?limit=100&active_only=&kind=&server_id=` | 告警历史 / 事件闭环列表 + 摘要（`active`、`last_24h`、`mttr_30d`） |
+| GET | `/api/maintenance` | 维护窗口列表及生效状态、`quiet_hours` 配置与 `quiet_active` |
+| GET | `/api/catalog` | 服务目录：按 `group` 分组返回服务入口、`icon`、`tags`、健康状态、24h 可用率、维护态 |
+| GET | `/api/tasks` | 定时任务定义 + 最近运行状态 + `runs` 最近 80 条运行记录 |
+| POST | `/api/tasks/{id}/run` | 手动立即执行任务（需 CSRF，写审计，返回 `ok/duration_ms/summary/detail`） |
+| GET | `/api/tasks/runs?task_id=&limit=80` | 任务运行历史 |
+| POST | `/api/batch/refresh` | `{server_ids:[...]}` 批量刷新采集与服务健康检查（需 CSRF，写审计） |
+| POST | `/api/batch/diagnose` | `{server_ids:[...]}` 批量只读巡检，返回每台端口 / 进程 / 磁盘数量与根分区使用率（需 CSRF，写审计） |
+| POST | `/api/batch/units/action` | `{confirm, items:[{server_id,unit,scope,action}]}` 白名单批量启停 / 重启；`confirm` 必须等于动作大写（`RESTART`/`START`/`STOP`），需 CSRF，逐项写审计 |
 | GET | `/api/servers`、`/api/servers/{id}` | 服务器列表 / 详情（含单元状态、事件、最近 20 次真实采样 `spark`） |
-| GET | `/api/servers/{id}/metrics?hours=1` | 监控曲线（1–72 小时，自动分桶） |
+| GET | `/api/servers/{id}/metrics?hours=1` | 监控曲线（0.25–8760 小时；≤72h 用原始数据，≤2160h 用小时降采样，更长用天降采样；返回 `source: raw\|hour\|day`） |
 | POST | `/api/servers/{id}/refresh` | 立即重新采集 |
 | GET | `/api/servers/{id}/files?path=/` | 只读浏览服务器目录（本地直读 / 远端 SFTP，最多 500 项） |
 | GET | `/api/servers/{id}/files/preview?path=` | 文本文件预览（≤ 192 KB，二进制标记；≤ 64 KB 时可选 Pygments 高亮） |
 | GET | `/api/servers/{id}/files/download?path=` | 下载文件（≤ 5 MB，写审计） |
-| GET | `/api/servers/{id}/containers` | Docker 容器列表 + 瞬时 CPU / 内存统计（无 Docker 时 `available:false` + 原因） |
+| GET | `/api/servers/{id}/containers` | Docker 容器列表 + 瞬时 CPU / 内存统计 + `stacks`（按 Compose 标签聚合的栈视图）；无 Docker 时 `available:false` + 原因 |
+| GET | `/api/servers/{id}/stacks` | Compose 栈视图摘要（栈名、服务、总 / 运行数量、状态） |
+| GET | `/api/servers/{id}/containers/{cid}/inspect` | 容器只读详情（脱敏摘要：状态 / 健康 / 重启策略 / 端口 / 挂载 / 网络 / 环境变量键名，不返回变量值；写审计） |
+| POST | `/api/servers/{id}/containers/{cid}/exec` | `{cmd}` 在容器内 `sh -lc` 执行一次性命令（≤500 字符，20s 超时，输出 ≤8KB，需 CSRF，写审计） |
 | POST | `/api/servers/{id}/containers/{cid}/action` | `{action: start\|stop\|restart}`，容器标识正则校验，写审计 |
 | GET | `/api/servers/{id}/containers/{cid}/logs?tail=200` | 容器最近 50–500 行日志（保留 ANSI 颜色，最多 96 KB），写审计 |
 | GET | `/api/servers/{id}/diagnostics` | 只读巡检：监听端口、Top 20 进程、磁盘分区快照 |
 | GET | `/api/servers/{id}/journal?unit=&lines=200&since=1h&grep=` | 只读 systemd / journald 系统日志：`since` 支持 15m/1h/6h/24h/7d，`lines` 20–500，`grep` 在本地过滤不拼 shell；写审计 |
-| GET | `/api/notifications` | 事件通知渠道列表（含 `type` / `type_label`，地址脱敏，不返回鉴权头内容）；支持 `webhook` / `feishu` / `wecom` / `dingtalk` 请求体模板 |
+| GET | `/api/notifications` | 事件通知渠道列表（含 `type` / `type_label` / `has_secret`，目标脱敏，不返回密钥 / 鉴权头）；支持 `webhook`、`feishu`、`wecom`、`dingtalk`（可选 `secret` 加签）、`email`（SMTP）、`bark`、`telegram`、`serverchan`、`pushplus`、`ntfy` |
 | POST | `/api/notifications/{id}/test` | 向指定 Webhook 发送 `kind=test` 测试通知（需 CSRF，写审计） |
 | POST | `/api/servers/{id}/units/action` | `{unit, scope, action: restart\|start\|stop}`，白名单校验 |
 | POST | `/api/servers/{id}/run` | `{index}` 执行 inventory 里的快捷命令 |

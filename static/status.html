@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#eef2f4">
   <title>服务状态 · OpsHub</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/status.css?v=1.17.0">
+  <link rel="stylesheet" href="/static/status.css?v=1.18.0">
 </head>
 <body>
   <header class="sp-top">
@@ -25,6 +25,8 @@
       <div class="sp-stats" id="sp-stats"></div>
     </section>
 
+    <div class="sp-maint" id="sp-maint" hidden></div>
+
     <section class="sp-section">
       <div class="sp-sec-head">
         <h2>服务列表</h2>
@@ -39,6 +41,7 @@
       <span><i class="hb ok"></i> 正常</span>
       <span><i class="hb bad"></i> 异常</span>
       <span><i class="hb empty"></i> 暂无探测</span>
+      <span><i class="hb partial"></i> 波动 / 维护</span>
       <span class="sp-legend-note">每 30 分钟一个心跳点 · 数据每 30 秒自动刷新</span>
     </section>
   </main>
@@ -48,6 +51,6 @@
     <span>只读状态页，不包含任何服务器地址或内部配置</span>
   </footer>
 
-  <script src="/static/status.js?v=1.17.0"></script>
+  <script src="/static/status.js?v=1.18.0"></script>
 </body>
 </html>
