@@ -51,6 +51,7 @@ class UnitModel(Loose):
 
 class NotificationModel(BaseModel):
     id: str = Field(pattern=ID_PAT)
+    type: Literal["webhook", "feishu", "wecom", "dingtalk"] = "webhook"
     url: str = Field(pattern=r"^https?://")
     events: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
@@ -60,6 +61,12 @@ class NotificationModel(BaseModel):
     @classmethod
     def _strip(cls, v: Any) -> str:
         return str(v or "").strip()
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _type(cls, v: Any) -> str:
+        t = str(v or "webhook").strip().lower()
+        return t or "webhook"
 
     @field_validator("events", mode="before")
     @classmethod
@@ -89,6 +96,8 @@ class ServiceModel(Loose):
     link: str = ""
     desc: str = ""
     expect_status: list[int] | None = None
+    public: bool = False
+    retries: int = Field(1, ge=0, le=5)
 
     @model_validator(mode="before")
     @classmethod
@@ -102,6 +111,12 @@ class ServiceModel(Loose):
         d["health_url"] = str(d.get("health_url") or "").strip()
         d["link"], d["desc"] = str(d.get("link") or ""), str(d.get("desc") or "")
         d["unit"] = str(d.get("unit") or "").strip() or None
+        pub = d.get("public", False)
+        d["public"] = pub if isinstance(pub, bool) else str(pub).strip().lower() in ("1", "true", "yes", "on")
+        try:
+            d["retries"] = int(d.get("retries", 1))
+        except (TypeError, ValueError):
+            raise ValueError("retries 必须是 0-5 的整数")
         es = d.get("expect_status")
         if isinstance(es, int):
             d["expect_status"] = [es]
@@ -220,6 +235,60 @@ class ServerModel(Loose):
         return self
 
 
+class AlertModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    metric: Literal["cpu", "mem_pct", "disk_pct", "load1", "load5", "load15"]
+    threshold: float = Field(..., gt=0)
+    sustain: int = Field(120, ge=0, le=86400)
+    level: Literal["warning", "critical"] = "warning"
+    label: str = ""
+    servers: list[str] = Field(default_factory=lambda: ["*"])
+    enabled: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("alerts 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["metric"] = str(d.get("metric") or "cpu").strip()
+        d["label"] = str(d.get("label") or "").strip()
+        try:
+            d["threshold"] = float(d.get("threshold"))
+        except (TypeError, ValueError):
+            raise ValueError("threshold 必须是正数")
+        try:
+            d["sustain"] = int(d.get("sustain", 120))
+        except (TypeError, ValueError):
+            raise ValueError("sustain 必须是秒数")
+        d["level"] = str(d.get("level") or "warning").strip().lower()
+        srv = d.get("servers", ["*"])
+        if isinstance(srv, str):
+            srv = [x.strip() for x in srv.split(",") if x.strip()]
+        if not isinstance(srv, (list, tuple)) or not srv:
+            raise ValueError("servers 必须是 [\"*\"] 或服务器 id 列表")
+        out_srv = []
+        for item in srv:
+            item = str(item).strip()
+            if item != "*" and not ID_RE.match(item):
+                raise ValueError(f"alerts.servers 中的服务器 id 非法：{item!r}")
+            out_srv.append(item)
+        d["servers"] = out_srv
+        en = d.get("enabled", True)
+        d["enabled"] = en if isinstance(en, bool) else str(en).strip().lower() in ("1", "true", "yes", "on")
+        return d
+
+
+DEFAULT_ALERTS: list[dict] = [
+    {"id": "disk-critical", "metric": "disk_pct", "threshold": 95, "sustain": 60, "level": "critical", "label": "磁盘使用率严重过高", "servers": ["*"], "enabled": True},
+    {"id": "cpu-high", "metric": "cpu", "threshold": 90, "sustain": 120, "level": "critical", "label": "CPU 使用率过高", "servers": ["*"], "enabled": True},
+    {"id": "mem-high", "metric": "mem_pct", "threshold": 90, "sustain": 180, "level": "warning", "label": "内存使用率过高", "servers": ["*"], "enabled": True},
+    {"id": "disk-high", "metric": "disk_pct", "threshold": 85, "sustain": 300, "level": "warning", "label": "磁盘使用率过高", "servers": ["*"], "enabled": True},
+    {"id": "load1-high", "metric": "load1", "threshold": 8, "sustain": 300, "level": "warning", "label": "1 分钟平均负载过高", "servers": ["*"], "enabled": True},
+]
+
+
 class Inventory:
     def __init__(self, path: Path | None = None):
         self.path = path or INVENTORY_PATH
@@ -253,6 +322,23 @@ class Inventory:
             raise ValueError("inventory.certificates 必须是域名（字符串）列表")
         data["certificates"] = [c.strip() for c in certs]
         data["notifications"] = self._notifications(data.get("notifications"))
+        if "alerts" not in data or data.get("alerts") is None:
+            raw_alerts: Any = DEFAULT_ALERTS
+        else:
+            raw_alerts = data.get("alerts")
+        if not isinstance(raw_alerts, list):
+            raise ValueError("inventory.alerts 必须是列表")
+        alerts, seen_alerts = [], set()
+        for raw_a in raw_alerts:
+            try:
+                a = AlertModel.model_validate(raw_a).model_dump()
+            except ValidationError as e:
+                raise _clean_error(e, "alerts") from None
+            if a["id"] in seen_alerts:
+                raise ValueError(f"alerts id 重复：{a['id']}")
+            seen_alerts.add(a["id"])
+            alerts.append(a)
+        data["alerts"] = alerts
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)
@@ -331,6 +417,9 @@ class Inventory:
             else:
                 seen[key].setdefault("service_id", svc.get("id"))
         return list(seen.values())
+
+    def alert_rules(self, include_disabled: bool = False) -> list[dict]:
+        return [a for a in self.data.get("alerts", []) if include_disabled or a.get("enabled", True)]
 
     def cert_hosts(self) -> list[str]:
         hosts: list[str] = []

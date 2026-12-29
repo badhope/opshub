@@ -26,12 +26,14 @@ import db
 import diag
 import files
 import inventory
+import journal
 import notify
 import schemas
 import sshutil
+import status as status_mod
 import vault
 
-VERSION = "1.16.0"
+VERSION = "1.17.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -126,6 +128,11 @@ async def container_error_handler(request: Request, exc: containers.ContainerErr
 
 @app.exception_handler(diag.DiagError)
 async def diag_error_handler(request: Request, exc: diag.DiagError) -> JSONResponse:
+    return _error_response(exc.status, exc.detail)
+
+
+@app.exception_handler(journal.JournalError)
+async def journal_error_handler(request: Request, exc: journal.JournalError) -> JSONResponse:
     return _error_response(exc.status, exc.detail)
 
 
@@ -339,6 +346,11 @@ async def api_site():
     return {"name": site_info()["name"], "version": VERSION}
 
 
+@app.get("/api/public/status")
+async def api_public_status():
+    return status_mod.build_public_status(get_inv(), get_coll())
+
+
 @app.get("/api/me")
 async def api_me(ses: dict = Depends(require_session)):
     return {
@@ -356,6 +368,7 @@ async def api_overview(ses: dict = Depends(require_session)):
     now = int(time.time())
     ev_row = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))
     events_24h = int(ev_row["c"]) if ev_row else 0
+    alerts_active = sum(1 for st in c.alert_states.values() if st.get("active"))
     certs = sorted([v for v in c.certs.values()], key=lambda x: (x.get("days_left") is None, x.get("days_left") or 9999))
     recent_events = db.q("SELECT id, ts, level, kind, server_id, service_key, message FROM events ORDER BY id DESC LIMIT 8")
     return {
@@ -366,6 +379,7 @@ async def api_overview(ses: dict = Depends(require_session)):
             "services_total": len(services),
             "services_ok": sum(1 for x in services if x["ok"]),
             "events_24h": events_24h,
+            "alerts_active": alerts_active,
             "cert_min_days": min([x["days_left"] for x in certs if x.get("days_left") is not None], default=None),
         },
         "servers": servers,
@@ -499,6 +513,16 @@ async def api_diagnostics(sid: str, ses: dict = Depends(require_session)):
     return await diag.inspect(require_server(sid))
 
 
+@app.get("/api/servers/{sid}/journal")
+async def api_journal(sid: str, request: Request, unit: str = "", lines: int = 150, since: str = "1h",
+                      grep: str = "", ses: dict = Depends(require_session)):
+    s = require_server(sid)
+    res = await journal.read_journal(s, unit=unit, lines=lines, since=since, grep=grep)
+    db.add_audit(ses["username"], "查看系统日志", s["name"], f"unit={unit or 'all'} since={res['since']} lines={res['lines']}",
+                 client_ip(request), sid)
+    return res
+
+
 @app.get("/api/services")
 async def api_services(ses: dict = Depends(require_session)):
     now = int(time.time())
@@ -515,8 +539,21 @@ async def api_services(ses: dict = Depends(require_session)):
         ok_count = int(row["ok"]) if row else 0
         item["uptime_24h"] = round(ok_count * 100.0 / total, 1) if total else None
         item["checks_24h"] = total
+        st = status_mod.service_stats(item["key"], now)
+        item["uptime_7d"] = st["uptime_7d"]
+        item["checks_7d"] = st["checks_7d"]
+        item["heartbeats"] = st["heartbeats"]
+        item["public"] = bool(svc.get("public"))
         out.append(item)
     return {"services": out, "ts": now}
+
+
+@app.get("/api/alerts")
+async def api_alerts(ses: dict = Depends(require_session)):
+    c = get_coll()
+    rules = get_inv().alert_rules(include_disabled=True)
+    states = [dict(st) for st in c.alert_states.values()]
+    return {"rules": rules, "states": states, "ts": int(time.time())}
 
 
 @app.get("/api/events")
@@ -825,6 +862,12 @@ async def index_page():
 @app.head("/")
 async def index_head():
     return Response(status_code=200, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/status")
+@app.get("/status/")
+async def public_status_page():
+    return FileResponse(STATIC_DIR / "status.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/favicon.svg")

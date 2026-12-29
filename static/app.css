@@ -795,3 +795,48 @@ svg { display: block; }
 
 #detail-tab > .card { padding: 16px 20px 12px; }
 #detail-tab > .card > .card-head { margin-bottom: 8px; }
+
+/* ============ 服务心跳条 / 系统日志 / 告警规则 / 容器日志工具栏 ============ */
+.svc-hb { display: flex; align-items: stretch; gap: 2px; height: 24px; margin-top: 10px; }
+.svc-hb .hb { flex: 1 1 0; min-width: 2px; border-radius: 2px; background: rgba(12, 29, 40, .08); display: block; }
+.svc-hb .hb.hb-ok { background: var(--mint); opacity: .84; }
+.svc-hb .hb.hb-bad { background: var(--coral); }
+.svc-hb .hb.hb-partial { background: var(--gold-2); }
+.svc-hb .hb.hb-none { background: rgba(12, 29, 40, .07); }
+.svc-hb .hb:hover { opacity: 1; transform: scaleY(1.08); }
+.svc-hb-scale { display: flex; justify-content: space-between; margin-top: 4px; font-family: var(--mono); font-size: 8px; color: var(--faint); letter-spacing: .03em; }
+
+.journal-card { padding-bottom: 12px; }
+.journal-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 2px 20px 12px; }
+.journal-toolbar .jf { display: flex; flex-direction: column; gap: 5px; min-width: 130px; }
+.journal-toolbar .jf > span { font-family: var(--mono); font-size: 8.5px; letter-spacing: .1em; color: var(--faint); }
+.journal-toolbar select { height: 34px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); font-size: 12px; padding: 0 10px; outline: none; }
+.journal-toolbar select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(217, 154, 36, .12); }
+.journal-toolbar .jf-grep { flex: 1 1 200px; min-width: 180px; }
+.journal-toolbar .search-box { height: 34px; border-radius: 9px; }
+.journal-toolbar .search-box input { height: 32px; font-size: 12px; }
+.journal-toolbar #journal-refresh { height: 34px; }
+#journal-body { margin: 0 20px; }
+.journal-view { margin: 0; max-height: min(58vh, 560px); overflow: auto; padding: 14px 16px; border-radius: 12px; border: 1px solid rgba(12, 29, 40, .12); background: #07141e; color: #d7e5eb; font-family: var(--mono); font-size: 11px; line-height: 1.75; white-space: pre; tab-size: 2; }
+.log-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.log-tools .log-tail { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 9px; color: var(--faint); letter-spacing: .08em; }
+.log-tools select { height: 32px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); font-size: 12px; padding: 0 8px; }
+.log-tools .log-grep { flex: 1 1 180px; min-width: 150px; height: 32px; }
+.log-tools .log-grep input { height: 30px; font-size: 12px; }
+.log-tools .chip { margin-left: auto; }
+.alert-rule-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.alert-rule-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid rgba(12, 29, 40, .08); border-radius: 11px; background: rgba(255, 255, 255, .55); }
+.alert-rule-main { min-width: 0; }
+.alert-rule-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.alert-rule-name .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.alert-rule-sub { margin-top: 4px; font-family: var(--mono); font-size: 9.5px; color: var(--faint); line-height: 1.5; word-break: break-word; }
+.alert-rule-state { flex: none; }
+@media (max-width: 760px) {
+  .journal-toolbar { padding: 2px 14px 10px; gap: 8px; }
+  .journal-toolbar .jf { flex: 1 1 120px; min-width: 110px; }
+  .journal-toolbar .jf-grep { flex-basis: 100%; }
+  #journal-body { margin: 0 14px; }
+  .journal-view { font-size: 10px; padding: 11px 12px; }
+  .log-tools .chip { margin-left: 0; }
+  .alert-rule-row { flex-direction: column; }
+}

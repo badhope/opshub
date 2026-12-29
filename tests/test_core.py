@@ -9,15 +9,18 @@ import pyotp
 import pytest
 
 import auth
+import collector
 import containers
 import db
 import diag
 import files
 import inventory
+import journal
 import metrics
 import notify
 import schemas
 import sshutil
+import status
 import vault
 
 
@@ -503,3 +506,160 @@ def test_inventory_service_and_notification_errors(tmp_path):
     p.write_text("notifications:\n  - id: h1\n    url: ftp://x\n    events: [server_down]\n", encoding="utf-8")
     with pytest.raises(ValueError, match="http"):
         inventory.Inventory(p)
+
+
+def test_inventory_alert_rules_and_service_extras(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "servers:\n"
+        "  - id: a\n"
+        "    host: 203.0.113.5\n"
+        "    services:\n"
+        "      - id: s1\n"
+        "        name: S1\n"
+        "        health_url: https://app.example.com/health\n"
+        "        public: true\n"
+        "        retries: 2\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    svc = inv.server("a")["services"][0]
+    assert svc["public"] is True and svc["retries"] == 2
+    assert [r["id"] for r in inv.alert_rules()] == ["disk-critical", "cpu-high", "mem-high", "disk-high", "load1-high"]
+    p.write_text("alerts: []\nservers:\n  - id: a\n    host: 203.0.113.5\n", encoding="utf-8")
+    assert inventory.Inventory(p).alert_rules() == []
+    p.write_text(
+        "alerts:\n"
+        "  - id: custom\n    metric: disk_pct\n    threshold: 80\n    sustain: 30\n    level: warning\n    servers: a\n"
+        "servers:\n  - id: a\n    host: 203.0.113.5\n",
+        encoding="utf-8",
+    )
+    rules = inventory.Inventory(p).alert_rules()
+    assert rules[0]["servers"] == ["a"] and rules[0]["threshold"] == 80 and rules[0]["sustain"] == 30
+    p.write_text("alerts:\n  - id: bad\n    metric: nope\n    threshold: 10\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="alerts"):
+        inventory.Inventory(p)
+    p.write_text("alerts:\n  - id: x\n    metric: cpu\n    threshold: 1\n  - id: x\n    metric: cpu\n    threshold: 2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="alerts id 重复"):
+        inventory.Inventory(p)
+
+
+def test_notification_provider_payloads_and_url_case(tmp_path):
+    p = tmp_path / "inv.yml"
+    url = "https://open.feishu.cn/open-apis/bot/v2/hook/AbC123"
+    p.write_text(
+        "notifications:\n"
+        f"  - id: fei\n    type: feishu\n    url: {url}\n"
+        "  - id: wecom\n    type: wecom\n    url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=k\n"
+        "  - id: ding\n    type: dingtalk\n    url: https://oapi.dingtalk.com/robot/send?access_token=t\n"
+        "  - id: generic\n    url: https://hooks.example.com/opshub\n"
+        "servers:\n  - id: a\n    host: 203.0.113.5\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    hooks = {h["id"]: h for h in inv.data["notifications"]}
+    assert hooks["fei"]["url"] == url
+    desc = {h["id"]: h for h in notify.describe_hooks(inv.data)}
+    assert desc["fei"]["type"] == "feishu" and desc["fei"]["type_label"] == "飞书机器人"
+    assert "AbC123" not in desc["fei"]["target"] and desc["fei"]["target"].startswith("https://open.feishu.cn/open-apis/bot/…")
+    assert "?…" in desc["wecom"]["target"] and "key=k" not in desc["wecom"]["target"]
+    payload = notify.build_payload("Demo", {"ts": 1700000000, "level": "critical", "kind": "resource_alert",
+                                            "message": "CPU 过高", "server_id": "a", "service_key": None})
+    fei = notify.format_payload(hooks["fei"], payload)
+    assert fei["msg_type"] == "text" and "CPU 过高" in fei["content"]["text"] and "Demo" in fei["content"]["text"]
+    wecom = notify.format_payload(hooks["wecom"], payload)
+    assert wecom["msgtype"] == "text" and "CPU 过高" in wecom["text"]["content"]
+    ding = notify.format_payload(hooks["ding"], payload)
+    assert ding["msgtype"] == "markdown" and "### [CRITICAL] CPU 过高" in ding["markdown"]["text"]
+    generic = notify.format_payload(hooks["generic"], payload)
+    assert generic == payload
+
+
+def test_journal_params_script_and_filtering():
+    with pytest.raises(journal.JournalError):
+        journal.normalize_params(unit="nginx.service; rm -rf /")
+    with pytest.raises(journal.JournalError):
+        journal.normalize_params(since="30d")
+    unit, lines, since, grep = journal.normalize_params("nginx.service", 9999, "6h", "error")
+    assert unit == "nginx.service" and lines == 500 and since == "6h" and grep == "error"
+    script = journal.build_journal_script({"sudo": True}, "nginx.service", 200, "1h")
+    assert "journalctl" in script and "--unit nginx.service" in script and "--since '1 hour ago'" in script
+    assert "sudo -n" in script
+    rows = journal.filter_lines("2026 A Error one\n2026 b info\n2026 c ERROR two\n2026 d error three", "error", 2)
+    assert rows == ["2026 c ERROR two", "2026 d error three"]
+    tiny, cut = journal.clip_bytes("a" * 100, 10)
+    assert cut and len(tiny) == 10
+
+
+def test_status_heartbeats_and_public_payload(fresh_db):
+    now = 1_800_000_000
+    bucket = (now // status.BUCKET_SEC) * status.BUCKET_SEC
+    db.ex("INSERT INTO service_checks(service_key, ts, ok, status_code, latency_ms, detail) VALUES(?,?,?,?,?,?)",
+          ("srv/web", bucket, 1, 200, 12, "HTTP 200"))
+    db.ex("INSERT INTO service_checks(service_key, ts, ok, status_code, latency_ms, detail) VALUES(?,?,?,?,?,?)",
+          ("srv/web", bucket + 30, 0, 502, 18, "HTTP 502"))
+    db.ex("INSERT INTO service_checks(service_key, ts, ok, status_code, latency_ms, detail) VALUES(?,?,?,?,?,?)",
+          ("srv/private", bucket, 0, 500, 25, "secret detail"))
+    hb = status.heartbeats("srv/web", now)
+    assert len(hb) == 48 and hb[-1]["ok_rate"] == 50.0 and hb[-2]["total"] == 0
+    st = status.service_stats("srv/web", now)
+    assert st["uptime_24h"] == 50.0 and st["checks_24h"] == 2
+
+    class FakeInv:
+        data = {"site": {"name": "Demo"}}
+        def services(self):
+            return [
+                ({"id": "srv"}, {"id": "web", "name": "Web", "desc": "Public web", "public": True,
+                                 "health_url": "http://127.0.0.1:17800/health", "link": "https://app.example.com"}),
+                ({"id": "srv"}, {"id": "private", "name": "Hidden", "public": False,
+                                 "health_url": "http://127.0.0.1:17800/private"}),
+            ]
+        @staticmethod
+        def service_key(sid, svc_id): return f"{sid}/{svc_id}"
+    class FakeColl:
+        health = {"srv/web": {"ok": False, "status_code": 502, "latency_ms": 18, "detail": "ConnectError secret", "ts": now},
+                  "srv/private": {"ok": True}}
+    pub = status.build_public_status(FakeInv(), FakeColl())
+    assert pub["site"]["name"] == "Demo" and pub["summary"] == {"total": 1, "ok": 0, "bad": 1, "status": "down"}
+    only = pub["services"][0]
+    assert only["name"] == "Web" and "127.0.0.1" not in json.dumps(only) and "ConnectError" not in json.dumps(only)
+    assert "health_url" not in only and only["link"] == "https://app.example.com"
+
+
+def test_collector_debounce_and_resource_alerts(tmp_path, fresh_db):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "alerts:\n"
+        "  - id: cpu-test\n    metric: cpu\n    threshold: 80\n    sustain: 60\n    level: critical\n    servers: ['*']\n"
+        "servers:\n  - id: srv\n    name: 测试机\n    host: 203.0.113.9\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    server = inv.server("srv")
+    # 服务器采集：连续 2 次失败才离线，连续 2 次成功才恢复
+    col._record_failure(server, "采集超时")
+    assert col.online.get("srv") is None
+    col._record_failure(server, "采集超时")
+    assert col.online["srv"] is False
+    assert db.q1("SELECT COUNT(*) AS c FROM events WHERE kind='server_down'")["c"] == 1
+    col._record_success(server)
+    assert col.online["srv"] is False
+    col._record_success(server)
+    assert col.online["srv"] is True
+    assert db.q1("SELECT COUNT(*) AS c FROM events WHERE kind='server_up'")["c"] == 1
+    # 资源阈值：未达持续时长不告警，达到后告警，回落恢复
+    data = {"cpu": 91.5}
+    col.evaluate_alerts(server, data)
+    assert db.q1("SELECT COUNT(*) AS c FROM events WHERE kind='resource_alert'")["c"] == 0
+    st = col.alert_states[("cpu-test", "srv")]
+    assert st["above_since"] is not None and not st["active"]
+    st["above_since"] -= 61
+    col.evaluate_alerts(server, data)
+    row = db.q1("SELECT * FROM events WHERE kind='resource_alert' ORDER BY id DESC LIMIT 1")
+    assert row and "资源告警：测试机" in row["message"] and row["level"] == "critical"
+    col.evaluate_alerts(server, {"cpu": 20.0})
+    row2 = db.q1("SELECT * FROM events WHERE kind='resource_recovered' ORDER BY id DESC LIMIT 1")
+    assert row2 and "资源恢复：测试机" in row2["message"]
+    saved = db.q1("SELECT active FROM alert_state WHERE rule_id='cpu-test' AND server_id='srv'")
+    assert saved["active"] == 0

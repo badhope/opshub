@@ -14,14 +14,35 @@ certificates:
   - app.example.com
   - status.example.com
 
-# 可选：事件 Webhook 通知。事件类型：server_down / server_up / service_down / service_up / cert_expiring
+# 资源阈值告警（可选）：缺省使用内置默认规则；写 alerts: [] 可关闭全部资源告警
+# metric 支持：cpu / mem_pct / disk_pct / load1 / load5 / load15
+# sustain 为持续超过阈值的秒数；servers 可为 ["*"] 或服务器 id 列表
+alerts:
+  - { id: disk-critical, metric: disk_pct, threshold: 95, sustain: 60, level: critical, label: 磁盘使用率严重过高 }
+  - { id: cpu-high, metric: cpu, threshold: 90, sustain: 120, level: critical, label: CPU 使用率过高 }
+  - { id: mem-high, metric: mem_pct, threshold: 90, sustain: 180, level: warning, label: 内存使用率过高 }
+  - { id: disk-high, metric: disk_pct, threshold: 85, sustain: 300, level: warning, label: 磁盘使用率过高 }
+  - { id: load1-high, metric: load1, threshold: 8, sustain: 300, level: warning, label: 1 分钟平均负载过高 }
+
+# 可选：事件通知渠道。type 支持 webhook（默认）/ feishu / wecom / dingtalk
+# 事件类型：server_down / server_up / service_down / service_up / cert_expiring / resource_alert / resource_recovered
 # events 留空表示订阅全部事件；headers 可放鉴权头（敏感值只写在私有 inventory.yml，不要提交）
 notifications:
   - id: ops-webhook
+    type: webhook
     url: https://hooks.example.com/opshub
-    events: [server_down, server_up, service_down, service_up, cert_expiring]
+    events: [server_down, server_up, service_down, service_up, cert_expiring, resource_alert, resource_recovered]
     # headers:
     #   Authorization: "Bearer <仅放私有 inventory.yml>"
+  # - id: ops-feishu
+  #   type: feishu
+  #   url: https://open.feishu.cn/open-apis/bot/v2/hook/<token>
+  # - id: ops-wecom
+  #   type: wecom
+  #   url: https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<key>
+  # - id: ops-dingtalk
+  #   type: dingtalk
+  #   url: https://oapi.dingtalk.com/robot/send?access_token=<token>
 
 servers:
   # ---------------------------------------------------------------- 1. 本机（部署 OpsHub 的入口机）
@@ -50,6 +71,8 @@ servers:
         health_url: https://gateway.example.com/healthz
         link: https://gateway.example.com
         expect_status: 200
+        public: true                 # true 时出现在公开 /status 状态页（只展示名称/描述/链接/可用率）
+        retries: 1                   # 探测失败后重试次数（0-5），默认 1，用于过滤瞬时抖动
     quick_commands:
       - label: 磁盘占用
         cmd: df -h / | tail -1

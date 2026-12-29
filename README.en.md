@@ -4,11 +4,11 @@
 
 # OpsHub · Unified Server Observatory
 
-**Bring servers scattered across data centers into one page.** One entry host manages all your other servers over SSH: live metrics, service health, a browser terminal, systemd and Docker controls, alerts, and an encrypted credential vault — with a data-driven 3D observatory core and Bloom post-processing.
+**Bring servers scattered across data centers into one page.** One entry host manages all your other servers over SSH: live metrics, service health, journald logs, a browser terminal, systemd and Docker controls, noise-reduced alerts, and an encrypted credential vault — plus a read-only public status page for whitelisted services. Data-driven 3D observatory core with Bloom post-processing.
 
 English · [简体中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v1.16.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.17.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
@@ -44,14 +44,24 @@ English · [简体中文](README.md)
   <p align="center"><sub><b>Mobile</b> · 390px responsive layout; 3D gracefully degrades to a lightweight SVG ring</sub></p>
 </td>
 </tr>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/status.png" alt="Public status page with 48-slot heartbeats and 24h / 7d uptime" width="100%">
+  <p align="center"><sub><b>Public status page</b> · <span class="mono">/status</span> shows whitelisted services with 48-slot heartbeats and 24h / 7d uptime, never exposing server addresses or internal errors</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/services.png" alt="Services page with heartbeats and 7-day uptime" width="100%">
+  <p align="center"><sub><b>Services</b> · 48-slot heartbeats and 7-day uptime per service; failed probes retry to filter transient blips</sub></p>
+</td>
+</tr>
 </table>
 
 ## What it does
 
 - **Live observability**: CPU, memory, disk, load, latency and uptime sampled every 20s; 1h / 6h / 24h / 72h charts plus 20-point real sparklines.
 - **3D observatory**: fleet, server node core and login beacon built with locally bundled three.js r160 + OrbitControls + Bloom, textured and driven by real status.
-- **Services & alerts**: HTTP health checks, 24h availability, server / service / certificate events with deduplication and Webhook notifications.
-- **Server controls**: whitelisted systemd units, Docker container list / start / stop / restart / ANSI-colored logs, read-only file browser with syntax highlighting, diagnostics (ports / processes / disks) and a browser terminal.
+- **Services & alerts**: HTTP health checks, 48-slot heartbeats, 24h / 7d availability and configurable retries; server failure debouncing; CPU / memory / disk / load threshold alerts with sustain windows and auto-recovery; generic Webhook, Feishu, WeCom and DingTalk payloads; whitelisted services can be published on a read-only public `/status` page.
+- **Server controls**: whitelisted systemd units, Docker container list / start / stop / restart / ANSI-colored logs with filtering and download, read-only journald logs (unit / time range / lines / keyword), read-only file browser with syntax highlighting, diagnostics (ports / processes / disks) and a browser terminal.
 - **Security**: Fernet-encrypted credential vault with audit log, TOTP 2FA, rate-limited login, CSRF protection and strict security headers.
 - **Everywhere**: `Ctrl / Cmd + K` command palette, PWA install, responsive mobile UI and a zero-dependency Android WebView shell.
 

@@ -20,7 +20,11 @@ METRICS_INTERVAL = 20
 HEALTH_INTERVAL = 40
 CERT_INTERVAL = 6 * 3600
 CLEANUP_INTERVAL = 6 * 3600
+SERVER_FAIL_THRESHOLD = 2   # 连续采集失败达到该次数才判定离线，过滤瞬时抖动
+SERVER_OK_THRESHOLD = 2     # 离线后连续成功达到该次数才恢复在线
 logger = logging.getLogger("opshub.collector")
+METRIC_LABELS = {"cpu": "CPU 使用率", "mem_pct": "内存使用率", "disk_pct": "磁盘使用率",
+                 "load1": "1 分钟平均负载", "load5": "5 分钟平均负载", "load15": "15 分钟平均负载"}
 
 
 class Collector:
@@ -31,6 +35,9 @@ class Collector:
         self.latest: dict[str, dict] = {}
         self.health: dict[str, dict] = {}
         self.certs: dict[str, dict] = {}
+        self.alert_states: dict[tuple[str, str], dict] = {}
+        self._fail_streak: dict[str, int] = {}
+        self._ok_streak: dict[str, int] = {}
         self._client: httpx.AsyncClient | None = None
         self._tasks: list[asyncio.Task] = []
         self._notify_tasks: set[asyncio.Task] = set()
@@ -60,6 +67,8 @@ class Collector:
                     self.certs = certs
             except Exception:
                 pass
+        for row in db.q("SELECT * FROM alert_state"):
+            self.alert_states[(row["rule_id"], row["server_id"])] = dict(row)
 
     # ---------- 事件（带短窗口去重，避免重启/抖动刷屏） ----------
     def emit(self, level: str, kind: str, message: str, server_id: str | None = None,
@@ -102,11 +111,11 @@ class Collector:
             else:
                 lines = [x.strip() for x in (res.err or res.out or "").splitlines() if x.strip()]
                 err = (lines[-1] if lines else f"ssh 退出码 {res.rc}")[:180]
-            self._set_online(server, False, err)
+            self._record_failure(server, err)
             return
         data = metrics.parse_metrics(res.out)
         if data["cpu"] is None or data["mem_pct"] is None or data["disk_pct"] is None:
-            self._set_online(server, False, "指标解析失败")
+            self._record_failure(server, "指标解析失败")
             return
         data["ts"] = now
         data["latency_ms"] = res.ms
@@ -126,7 +135,87 @@ class Collector:
                 (sid, u["name"], u["scope"], u["state"], now),
             )
         self.latest[sid] = data
-        self._set_online(server, True, "")
+        self._record_success(server)
+        self.evaluate_alerts(server, data)
+
+    def _record_failure(self, server: dict, err: str) -> None:
+        """失败防抖：连续失败达到阈值才置为离线，避免临时超时造成上下线刷屏。"""
+        sid = server["id"]
+        self.last_error[sid] = err
+        self._ok_streak[sid] = 0
+        streak = self._fail_streak.get(sid, 0) + 1
+        self._fail_streak[sid] = streak
+        prev = self.online.get(sid)
+        if prev is False:
+            return
+        if streak >= SERVER_FAIL_THRESHOLD:
+            self._set_online(server, False, err)
+
+    def _record_success(self, server: dict) -> None:
+        sid = server["id"]
+        self._fail_streak[sid] = 0
+        prev = self.online.get(sid)
+        if prev is False:
+            streak = self._ok_streak.get(sid, 0) + 1
+            self._ok_streak[sid] = streak
+            if streak >= SERVER_OK_THRESHOLD:
+                self._set_online(server, True, "")
+        else:
+            self._ok_streak[sid] = 1
+            self._set_online(server, True, "")
+
+    def _save_alert_state(self, st: dict) -> None:
+        db.ex(
+            "INSERT INTO alert_state(rule_id, server_id, active, above_since, active_since, last_value, last_ts) "
+            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(rule_id, server_id) DO UPDATE SET active=excluded.active, "
+            "above_since=excluded.above_since, active_since=excluded.active_since, last_value=excluded.last_value, last_ts=excluded.last_ts",
+            (st["rule_id"], st["server_id"], int(st["active"] or 0), st["above_since"], st["active_since"], st["last_value"], st["last_ts"]),
+        )
+
+    def evaluate_alerts(self, server: dict, data: dict) -> None:
+        """按 inventory.alert 规则评估资源阈值，持续超阈值才告警，回落才恢复。"""
+        sid = server["id"]
+        now = int(time.time())
+        for rule in self.inv.alert_rules():
+            servers = rule.get("servers") or ["*"]
+            if "*" not in servers and sid not in servers:
+                continue
+            metric = rule["metric"]
+            val = data.get(metric)
+            if val is None:
+                continue
+            threshold = float(rule["threshold"])
+            sustain = int(rule.get("sustain", 120))
+            label = rule.get("label") or METRIC_LABELS.get(metric, metric)
+            unit = "%" if metric in ("cpu", "mem_pct", "disk_pct") else ""
+            key = (rule["id"], sid)
+            st = dict(self.alert_states.get(key) or {"rule_id": rule["id"], "server_id": sid, "active": 0,
+                                                     "above_since": None, "active_since": None, "last_value": None, "last_ts": None})
+            if val >= threshold:
+                if not st["active"]:
+                    if st["above_since"] is None:
+                        st["above_since"] = now
+                    held = now - int(st["above_since"])
+                    if sustain <= 0 or held >= sustain:
+                        st["active"] = 1
+                        st["active_since"] = now
+                        self.emit(str(rule.get("level") or "warning"), "resource_alert",
+                                  f"资源告警：{server['name']} {label} {val:.1f}{unit}（阈值 {threshold:g}{unit}，持续 {max(0, held)} 秒）",
+                                  server_id=sid, dedupe=300)
+            else:
+                if st["active"]:
+                    st["active"] = 0
+                    st["above_since"] = None
+                    st["active_since"] = None
+                    self.emit("info", "resource_recovered",
+                              f"资源恢复：{server['name']} {label} 回落至 {val:.1f}{unit}（阈值 {threshold:g}{unit}）",
+                              server_id=sid, dedupe=300)
+                else:
+                    st["above_since"] = None
+            st["last_value"] = round(float(val), 2)
+            st["last_ts"] = now
+            self.alert_states[key] = st
+            self._save_alert_state(st)
 
     def _set_online(self, server: dict, ok: bool, err: str) -> None:
         sid = server["id"]
@@ -147,7 +236,7 @@ class Collector:
         results = await asyncio.gather(*(self.collect_server(s) for s in servers), return_exceptions=True)
         for s, r in zip(servers, results):
             if isinstance(r, Exception):
-                self._set_online(s, False, f"采集异常：{type(r).__name__}")
+                self._record_failure(s, f"采集异常：{type(r).__name__}")
 
     async def refresh_server(self, sid: str) -> None:
         server = self.inv.server(sid)
@@ -158,11 +247,7 @@ class Collector:
                     await self.check_service(server, svc)
 
     # ---------- 服务健康检查 ----------
-    async def check_service(self, server: dict, svc: dict) -> None:
-        key = self.inv.service_key(server["id"], svc["id"])
-        url = svc.get("health_url")
-        if not url:
-            return
+    async def _probe_service(self, svc: dict, url: str) -> tuple[bool, int | None, int, str]:
         assert self._client is not None
         t0 = time.monotonic()
         code = None
@@ -185,6 +270,20 @@ class Collector:
         except Exception as e:
             ms = int((time.monotonic() - t0) * 1000)
             detail = f"{type(e).__name__}: {str(e)[:100]}"
+        return ok, code, ms, detail
+
+    async def check_service(self, server: dict, svc: dict) -> None:
+        key = self.inv.service_key(server["id"], svc["id"])
+        url = svc.get("health_url")
+        if not url:
+            return
+        retries = max(0, min(5, int(svc.get("retries", 1))))
+        ok, code, ms, detail = False, None, 0, ""
+        for attempt in range(retries + 1):
+            ok, code, ms, detail = await self._probe_service(svc, url)
+            if ok or attempt >= retries:
+                break
+            await asyncio.sleep(0.6)
         now = int(time.time())
         prev = self.health.get(key)
         self.health[key] = {"ok": ok, "status_code": code, "latency_ms": ms, "detail": detail, "ts": now}

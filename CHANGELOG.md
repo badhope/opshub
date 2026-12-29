@@ -2,6 +2,19 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.17.0 · 2026-12-30
+
+参考 Uptime Kuma、Beszel、Cockpit、Portainer 等成熟开源项目学做法，补齐运维闭环并治理事件噪声：
+
+- **服务器与服务防抖**：服务器连续 2 次采集失败才判离线、连续 2 次成功才恢复；服务健康检查默认重试 1 次（`retries` 0–5 可配），过滤瞬时超时与 502 抖动。
+- **资源阈值告警**：`inventory.yml` 新增 `alerts` 规则（CPU / 内存 / 磁盘 / 负载、阈值、持续秒数、级别、指定服务器），持久化 `alert_state`，持续超阈值才触发 `resource_alert`，回落触发 `resource_recovered`；内置 5 条默认规则，`alerts: []` 可关闭。
+- **通知渠道模板**：`notifications` 支持 `type: webhook | feishu | wecom | dingtalk`，自动生成对应机器人请求体；地址脱敏加强，隐藏可能携带密钥的后续路径段与 query。
+- **服务心跳条与 7 天可用率**：`/api/services` 返回 48 格 30 分钟心跳桶与 `uptime_7d`；服务状态页展示心跳条与 7 天可用率。
+- **公开状态页 `/status`**：服务配置 `public: true` 后即可匿名访问的只读状态页，展示名称 / 描述 / 链接 / 状态 / 延迟 / 24h·7d 可用率与 48 格心跳；不暴露服务器地址、健康检查 URL 或错误详情。`/api/public/status` 同步开放。
+- **journald 系统日志**：服务器详情新增「日志」标签，按 unit / 时间范围（15m–7d）/ 行数（20–500）/ 关键词查询，只读、写审计，关键词在 Python 侧过滤不拼 shell；支持 `sudo -n journalctl` 回退。
+- **容器日志弹窗增强**：tail 50 / 100 / 200 / 500、关键词过滤、刷新、下载 `.log`，保留 xterm.js ANSI 着色。
+- **设置页**：新增资源告警规则与当前触发状态卡片、通知渠道类型标签与公开状态页入口。
+
 ## v1.16.0 · 2026-12-29
 
 - 3D 观测核心接入 three.js r160 后处理 Bloom：`EffectComposer` + `RenderPass` + `UnrealBloomPass` + 保留透明通道的自定义 `AlphaBloomOutputPass`。

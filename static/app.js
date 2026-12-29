@@ -55,7 +55,7 @@ const S = {
   fileServerId: '', filePath: '/', fileSeq: 0, filePreviewSeq: 0,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '', auditQuery: '',
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
-  notifications: null, logTerm: null,
+  notifications: null, alerts: null, logTerm: null, containerLog: null, journalSeq: 0,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   site: { name: 'OpsHub' },
 };
@@ -320,7 +320,7 @@ function renderLogin(msg) {
       <div class="login-feats">
         ${features.map((f, i) => `<div class="login-feat"><div class="n">0${i + 1}</div><b>${f[1]}</b><span>${f[2]}</span></div>`).join('')}
       </div>
-      <div class="login-foot">${esc(siteName().toUpperCase())} · UNIFIED SERVER OBSERVATORY · 仅授权管理员可访问</div>
+      <div class="login-foot">${esc(siteName().toUpperCase())} · UNIFIED SERVER OBSERVATORY · 仅授权管理员可访问 · <a href="/status" style="color:inherit;text-decoration:underline;text-underline-offset:2px">服务状态 ↗</a></div>
     </section>
     <section class="login-panel">
       <div class="login-card">
@@ -469,7 +469,7 @@ function parseRoute() {
   const seg = p.split('/').filter(Boolean);
   const name = seg[0] || 'dashboard';
   let tab = params.get('tab') || 'overview';
-  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'files', 'diagnostics', 'terminal', 'audit'].includes(tab)) tab = 'overview';
+  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'files', 'diagnostics', 'logs', 'terminal', 'audit'].includes(tab)) tab = 'overview';
   return { name, id: seg[1] || '', tab, params, raw: p };
 }
 
@@ -478,6 +478,9 @@ function cleanupPage() {
     try { S.terminal.dispose && S.terminal.dispose(); } catch (e) {}
     S.terminal = null;
   }
+  if (S.logTerm) { try { S.logTerm.dispose && S.logTerm.dispose(); } catch (e) {} S.logTerm = null; }
+  S.containerLog = null;
+  S.journalSeq += 1;
   disposeMonitorChart();
   if (window.Ops3D) { try { window.Ops3D.unmountAll(); } catch (e) {} }
   if (S.paletteOpen) closePalette();
@@ -569,8 +572,8 @@ async function onRoute() {
       initVaultPage();
       updateNav(r);
     } else if (r.name === 'settings') {
-      try { const nt = await api('/api/notifications'); if (!alive()) return; S.notifications = nt.notifications || []; }
-      catch (e) { if (!alive()) return; S.notifications = S.notifications || []; }
+      try { const [nt, al] = await Promise.all([api('/api/notifications'), api('/api/alerts')]); if (!alive()) return; S.notifications = nt.notifications || []; S.alerts = al; }
+      catch (e) { if (!alive()) return; S.notifications = S.notifications || []; S.alerts = S.alerts || null; }
       if (!alive()) return;
       page.innerHTML = settingsPageHtml();
       initSettingsPage();
@@ -880,6 +883,7 @@ async function renderServerPage(r, alive = () => true) {
   if (r.tab === 'containers') initContainersPage(d);
   if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'diagnostics') initDiagnosticsPage(d);
+  if (r.tab === 'logs') initJournalPage(d);
   if (r.tab === 'terminal') initTerminalPage(d);
 }
 
@@ -894,10 +898,10 @@ function initServer3D(d) {
 
 function serverDetailHtml(d, tab, auditItems) {
   const online = d.online;
-  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['terminal', '终端'], ['audit', '操作记录']];
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']];
   const tabHtml = {
     overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d), containers: containersTabHtml(d),
-    files: filesTabHtml(d), diagnostics: diagnosticsTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
+    files: filesTabHtml(d), diagnostics: diagnosticsTabHtml(d), logs: journalTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
   }[tab] || overviewTabHtml(d);
   return `
   <div class="crumb"><a href="#/servers">云服务器</a>${icon('chevron', 11)}<b>${esc(d.name)}</b></div>
@@ -1129,6 +1133,86 @@ function containerState(c) {
   return { cls: 'neutral', label: st === 'exited' ? '已停止' : st === 'created' ? '已创建' : (st || '未知'), dot: '' };
 }
 
+const LOG_TERM_THEME = {
+  background: '#06101a', foreground: '#d9e6eb', cursor: '#f2b441', selectionBackground: 'rgba(242,180,68,.26)',
+  black: '#06101a', red: '#ff7b70', green: '#63e2c1', yellow: '#f2b441', blue: '#7ab8ff',
+  magenta: '#c7a5ff', cyan: '#6fe0e6', white: '#d9e6eb', brightBlack: '#5f7684', brightRed: '#ff9d93',
+  brightGreen: '#8ff0da', brightYellow: '#ffd580', brightBlue: '#a4d0ff', brightMagenta: '#dfc7ff', brightCyan: '#9beef2', brightWhite: '#f4f8fa',
+};
+function stripAnsi(text) { return String(text || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''); }
+function writeLogTerm(text) {
+  const el = $('#ctr-log-term');
+  if (!el) return;
+  if (S.logTerm) { try { S.logTerm.dispose(); } catch (e) {} S.logTerm = null; }
+  if (typeof Terminal === 'undefined') {
+    el.innerHTML = `<pre class="output-block ctr-logs">${esc(text || '（暂无日志输出）')}</pre>`;
+    return;
+  }
+  const term = new Terminal({ convertEol: true, disableStdin: true, cursorBlink: false, fontSize: 12, lineHeight: 1.25, scrollback: 5000, theme: LOG_TERM_THEME });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit); term.open(el);
+  const fitNow = () => { try { fit.fit(); } catch (e) {} };
+  setTimeout(fitNow, 30);
+  term.write('\x1b[?25l' + (text || '（暂无日志输出）\r\n'));
+  const onResize = () => fitNow();
+  window.addEventListener('resize', onResize);
+  S.logTerm = { dispose: () => { window.removeEventListener('resize', onResize); try { term.dispose(); } catch (e) {} } };
+}
+function openContainerLogsModal(cid, cname) {
+  if (!S.detail) return;
+  const sid = S.detail.id;
+  S.containerLog = { sid, cid, cname, tail: 200, grep: '', raw: '', text: '', seq: 0 };
+  openModal({
+    title: `容器日志 · ${cname}`, wide: true,
+    html: `<div class="log-tools">
+      <label class="log-tail">tail <select id="ctr-log-tail"><option value="50">50 行</option><option value="100">100 行</option><option value="200" selected>200 行</option><option value="500">500 行</option></select></label>
+      <div class="search-box log-grep">${icon('search', 14)}<input id="ctr-log-grep" type="search" placeholder="按关键词过滤日志…" autocomplete="off"></div>
+      <button type="button" class="btn sm" id="ctr-log-refresh">${icon('refresh', 13)} 刷新</button>
+      <button type="button" class="btn sm" id="ctr-log-download">下载 .log</button>
+      <span class="chip" id="ctr-log-meta">加载中…</span>
+    </div><div id="ctr-log-term" class="ctr-log-term"></div>`,
+    foot: `<button class="btn primary" data-action="close-modal">关闭</button>`,
+  });
+  const paint = () => {
+    const st = S.containerLog; if (!st) return;
+    const needle = st.grep.trim().toLowerCase();
+    const lines = (st.raw || '').split('\n');
+    const picked = needle ? lines.filter(l => stripAnsi(l).toLowerCase().includes(needle)) : lines;
+    st.text = picked.join('\n');
+    writeLogTerm(st.text || (needle ? '（没有匹配的日志行）' : '（暂无日志输出）'));
+  };
+  const load = async () => {
+    const st = S.containerLog; if (!st) return;
+    const seq = ++st.seq;
+    const meta = $('#ctr-log-meta'); if (meta) meta.textContent = '读取中…';
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(st.sid)}/containers/${encodeURIComponent(st.cid)}/logs?tail=${st.tail}`);
+      if (seq !== st.seq || !$('#ctr-log-term')) return;
+      st.raw = res.text || '';
+      paint();
+      const m = $('#ctr-log-meta');
+      if (m) m.textContent = `tail ${res.tail}${res.truncated ? ' · 仅显示最近 96 KB' : ''} · ${st.text.split('\n').length} 行`;
+    } catch (e) {
+      if (seq !== st.seq || !$('#ctr-log-term')) return;
+      const metaEl = $('#ctr-log-meta'); if (metaEl) metaEl.textContent = '读取失败';
+      writeLogTerm(`读取日志失败：${e.message}`);
+    }
+  };
+  const tailEl = $('#ctr-log-tail'); if (tailEl) tailEl.addEventListener('change', () => { if (S.containerLog) { S.containerLog.tail = Number(tailEl.value) || 200; load(); } });
+  const grepEl = $('#ctr-log-grep'); if (grepEl) {
+    let timer = null;
+    grepEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { if (S.containerLog) { S.containerLog.grep = grepEl.value; paint(); } }, 180); });
+  }
+  const ref = $('#ctr-log-refresh'); if (ref) ref.addEventListener('click', load);
+  const dl = $('#ctr-log-download'); if (dl) dl.addEventListener('click', () => {
+    const st = S.containerLog; if (!st) return;
+    const blob = new Blob([st.text || ''], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${String(st.cname || 'container').replace(/[^\w.-]+/g, '_')}-tail${st.tail}.log`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  });
+  load();
+}
+
 function containerCard(c) {
   const st = containerState(c);
   const running = c.state === 'running';
@@ -1274,6 +1358,65 @@ async function loadDiagnostics(d, silent) {
   }
   if (seq !== S.diagSeq || !document.body.contains(body)) return;
   renderDiagnostics(data);
+}
+
+function journalTabHtml(d) {
+  const opts = [];
+  const seen = new Set();
+  (d.units || []).forEach(u => {
+    if (!u || !u.name || seen.has(u.name)) return;
+    seen.add(u.name);
+    opts.push(`<option value="${esc(u.name)}">${esc(u.label || u.name)}</option>`);
+  });
+  return `<div class="card journal-card">
+    <div class="ctr-bar">
+      <div><div class="ctr-title">${icon('terminal', 16)} 系统日志 <span class="meta">journald · 只读</span></div><div class="ctr-sub">读取 ${esc(d.name)} 的系统日志（journalctl），可按 unit、时间和关键词过滤</div></div>
+      <div class="ctr-summary" id="journal-meta"><span class="chip">加载中…</span></div>
+    </div>
+    <div class="journal-toolbar">
+      <label class="jf"><span>SYSTEMD 单元</span><select id="journal-unit"><option value="">全部系统日志</option>${opts.join('')}</select></label>
+      <label class="jf"><span>时间范围</span><select id="journal-since"><option value="15m">最近 15 分钟</option><option value="1h" selected>最近 1 小时</option><option value="6h">最近 6 小时</option><option value="24h">最近 24 小时</option><option value="7d">最近 7 天</option></select></label>
+      <label class="jf"><span>行数</span><select id="journal-lines"><option value="100">100 行</option><option value="200" selected>200 行</option><option value="500">500 行</option></select></label>
+      <div class="jf jf-grep"><span>关键词</span><div class="search-box">${icon('search', 14)}<input id="journal-grep" type="search" maxlength="80" placeholder="过滤关键词，回车刷新…" autocomplete="off"></div></div>
+      <button type="button" class="btn sm" id="journal-refresh">${icon('refresh', 13)} 刷新</button>
+    </div>
+    <div id="journal-body"><div class="loading-wrap"><div class="spinner"></div></div></div>
+    <div class="text-note ctr-note">只读快照，不修改服务器；关键词在 OpsHub 本地过滤，不会拼进远程 shell。若读取权限不足，可为 OpsHub 运行用户配置 journal 读取权限或对应的 sudo 规则。</div>
+  </div>`;
+}
+
+function initJournalPage(d) {
+  const seq = ++S.journalSeq;
+  const load = async () => {
+    const body = $('#journal-body'), meta = $('#journal-meta');
+    if (!body || seq !== S.journalSeq) return;
+    const unit = ($('#journal-unit') && $('#journal-unit').value) || '';
+    const since = ($('#journal-since') && $('#journal-since').value) || '1h';
+    const lines = ($('#journal-lines') && $('#journal-lines').value) || '200';
+    const grep = ($('#journal-grep') && $('#journal-grep').value) || '';
+    body.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+    if (meta) meta.innerHTML = '<span class="chip">读取中…</span>';
+    try {
+      const qs = new URLSearchParams({ unit, since, lines, grep });
+      const res = await api(`/api/servers/${encodeURIComponent(d.id)}/journal?${qs.toString()}`);
+      if (seq !== S.journalSeq || !document.body.contains(body)) return;
+      if (meta) meta.innerHTML = `<span class="chip">${esc(res.count)} 条</span><span class="chip">${esc(res.since)}</span>${res.unit ? `<span class="chip mono">${esc(res.unit)}</span>` : ''}${res.truncated ? '<span class="chip">仅显示最近 96 KB</span>' : ''}<span class="chip">${fmtClock(res.ts)}</span>`;
+      body.innerHTML = res.text ? `<pre class="journal-view">${esc(res.text)}</pre>` : `<div class="empty"><b>没有匹配的系统日志</b>${grep ? '换个关键词或时间范围试试' : '该时间范围内没有日志记录'}</div>`;
+    } catch (e) {
+      if (seq !== S.journalSeq || !document.body.contains(body)) return;
+      if (meta) meta.innerHTML = `<span class="pill bad"><span class="dot bad"></span>读取失败</span>`;
+      body.innerHTML = `<div class="empty"><b>读取系统日志失败</b>${esc(e.message)}</div>`;
+    }
+  };
+  ['journal-unit', 'journal-since', 'journal-lines'].forEach(id => { const el = $('#' + id); if (el) el.addEventListener('change', load); });
+  const refresh = $('#journal-refresh'); if (refresh) refresh.addEventListener('click', load);
+  const grepEl = $('#journal-grep');
+  if (grepEl) {
+    let timer = null;
+    grepEl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 350); });
+    grepEl.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(timer); load(); } });
+  }
+  load();
 }
 
 function terminalTabHtml(d) {
@@ -1469,6 +1612,23 @@ function initTerminalPage(d) {
 // ==========================================================================
 // 服务状态
 // ==========================================================================
+function serviceHeartbeatHtml(list) {
+  const rows = (list || []).map(h => {
+    const rate = h.ok_rate;
+    let cls = 'hb-none', label = '暂无探测';
+    if (h.total > 0) {
+      if (rate >= 99.9) { cls = 'hb-ok'; label = `正常 ${rate}%`; }
+      else if (rate <= 0) { cls = 'hb-bad'; label = '异常 0%'; }
+      else { cls = 'hb-partial'; label = `波动 ${rate}%`; }
+    }
+    const t = new Date(h.ts * 1000);
+    const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    const title = `${hm} · ${label}${h.total ? `（${h.ok}/${h.total} 次）` : ''}`;
+    return `<i class="hb ${cls}" title="${esc(title)}"></i>`;
+  }).join('');
+  return `<div class="svc-hb" role="img" aria-label="最近 24 小时心跳">${rows || '<span class="mini-empty">暂无心跳数据</span>'}</div><div class="svc-hb-scale"><span>24H 前</span><span>心跳 · 30 分钟 / 格</span><span>现在</span></div>`;
+}
+
 function servicesPageHtml() {
   const svcs = (S.services && S.services.services) || [];
   const okN = svcs.filter(s => s.ok === true).length;
@@ -1480,12 +1640,13 @@ function servicesPageHtml() {
   const cards = svcs.map(s => `<div class="svc-card ${s.ok === false ? 'bad' : ''}">
       <div class="sc-top"><div><div class="sc-name"><span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>${esc(s.name)}</div><div class="sc-server">${esc(s.server_name)}</div></div><span class="pill ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : 'neutral'}">${s.ok === true ? '正常' : s.ok === false ? '异常' : '待检查'}</span></div>
       <div class="sc-desc">${esc(s.desc || '')}</div>
+      ${serviceHeartbeatHtml(s.heartbeats)}
       <div class="sc-metrics">
         <div class="sc-metric"><div class="k">24H UPTIME</div><div class="v">${s.uptime_24h == null ? '—' : s.uptime_24h + '<small style="font-family:var(--mono);font-size:9px;color:var(--muted);font-weight:400">%</small>'}</div></div>
         <div class="sc-metric"><div class="k">LATENCY</div><div class="v">${s.latency_ms != null ? s.latency_ms + '<small style="font-family:var(--mono);font-size:9px;color:var(--muted);font-weight:400">ms</small>' : '—'}</div></div>
         <div class="sc-metric"><div class="k">CHECK</div><div class="v" style="font-size:12px;font-family:var(--mono);padding-top:4px">${esc(s.detail || '待检查')}</div></div>
       </div>
-      <div class="sc-foot"><span>每 40 秒探测一次 · ${timeAgo(s.ts)}</span>${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
+      <div class="sc-foot"><span>7 天可用率 ${s.uptime_7d == null ? '—' : s.uptime_7d + '%'} · 每 40 秒探测 · ${timeAgo(s.ts)}</span>${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
     </div>`).join('');
   return `<div class="page-head">
       <div><div class="eyebrow">SERVICES · 健康巡检</div><h1>服务状态</h1><p class="sub">共 ${svcs.length} 个服务 · ${okN} 个正常${badN ? ` · <span style="color:var(--coral);font-weight:600">${badN} 个异常</span>` : ''} · 每 40 秒探测一次</p></div>
@@ -1508,7 +1669,7 @@ function eventsPageHtml() {
   const filters = [['', '全部'], ['critical', '严重'], ['warning', '警告'], ['info', '恢复 / 提示']];
   const badge = l => l === 'critical' ? '<span class="level-badge critical">严重</span>' : l === 'warning' ? '<span class="level-badge warning">警告</span>' : '<span class="level-badge info">恢复 / 提示</span>';
   return `<div class="page-head">
-      <div><div class="eyebrow">EVENTS · 警灯</div><h1>事件告警</h1><p class="sub">服务器离线、服务异常、证书临期都会记在这里；只记录状态变化，不刷屏。</p></div>
+      <div><div class="eyebrow">EVENTS · 警灯</div><h1>事件告警</h1><p class="sub">服务器离线 / 恢复、服务异常 / 恢复、资源阈值告警与证书临期都会记在这里；连续失败防抖 + 持续时长判定，只记录状态变化。</p></div>
       <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
     </div>
     <div class="toolbar"><div class="filter-chips">${filters.map(f => `<button class="filter-chip ${S.eventFilter === f[0] ? 'active' : ''}" data-action="event-filter" data-level="${f[0]}">${f[1]}</button>`).join('')}</div></div>
@@ -1696,6 +1857,32 @@ function openVaultForm(item) {
 // ==========================================================================
 // 设置
 // ==========================================================================
+function alertRulesCardHtml() {
+  const data = S.alerts || { rules: [], states: [] };
+  const rules = data.rules || [];
+  const states = data.states || [];
+  const activeByRule = {};
+  states.forEach(st => { if (st.active) { (activeByRule[st.rule_id] = activeByRule[st.rule_id] || []).push(st); } });
+  const unit = m => (m === 'cpu' || m === 'mem_pct' || m === 'disk_pct') ? '%' : '';
+  const label = m => ({ cpu: 'CPU', mem_pct: '内存', disk_pct: '磁盘', load1: '1m 负载', load5: '5m 负载', load15: '15m 负载' }[m] || m);
+  const rows = rules.map(r => {
+    const act = activeByRule[r.id] || [];
+    const sev = r.level === 'critical' ? 'bad' : 'warn';
+    const st = !r.enabled ? '<span class="pill neutral">停用</span>' : act.length ? `<span class="pill ${sev}"><span class="dot ${sev === 'bad' ? 'bad' : 'warn'}"></span>${act.length} 台触发中</span>` : '<span class="pill ok"><span class="dot ok"></span>正常</span>';
+    const serverTxt = (r.servers || ['*']).includes('*') ? '全部服务器' : (r.servers || []).join('、');
+    return `<div class="alert-rule-row">
+      <div class="alert-rule-main"><div class="alert-rule-name"><span class="dot ${r.level === 'critical' ? 'bad' : 'warn'}"></span><b>${esc(r.label || r.id)}</b><span class="chip">${esc(label(r.metric))} ≥ ${esc(r.threshold)}${unit(r.metric)}</span><span class="chip">持续 ${esc(r.sustain)}s</span></div>
+        <div class="alert-rule-sub">${esc(r.id)} · ${esc(serverTxt)}${act.length ? ' · 当前触发：' + act.map(x => esc(x.server_id) + ' ' + (x.last_value == null ? '—' : x.last_value) + unit(r.metric)).join('，') : ''}</div></div>
+      <div class="alert-rule-state">${st}</div>
+    </div>`;
+  }).join('');
+  return `<div class="card set-card">
+    <h3>${icon('shield', 17)} 资源告警规则 <span class="meta" style="margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--faint)">inventory.alerts</span></h3>
+    <p class="set-sub">按 CPU / 内存 / 磁盘 / 负载阈值告警：持续超过设定秒数才触发，回落自动恢复；默认内置规则，可在 <span class="mono">inventory.yml</span> 的 <span class="mono">alerts</span> 中调整或设 <span class="mono">alerts: []</span> 关闭。</p>
+    <div class="alert-rule-list">${rows || '<div class="mini-empty">未配置资源告警规则</div>'}</div>
+  </div>`;
+}
+
 function settingsPageHtml() {
   const tf = S.twofaPending;
   let tfaHtml;
@@ -1751,15 +1938,17 @@ function settingsPageHtml() {
           <div class="kv"><span>版本</span><b>v${esc(S.me.version || '—')}</b></div>
           <div class="kv"><span>当前账号</span><b>${esc(S.me.username)}</b></div>
           ${repoUrl ? `<div class="kv"><span>公开仓库</span><b><a href="${esc(repoUrl)}" target="_blank" rel="noopener">${esc(repoUrl.replace(/^https?:\/\//, ''))}</a></b></div>` : ''}
+          <div class="kv"><span>公开状态页</span><b><a href="/status" target="_blank" rel="noopener">/status</a></b></div>
           <div class="kv"><span>健康检查</span><b class="mono">/api/health</b></div>
           <div class="kv"><span>管理范围</span><b>仅 inventory.yml 中登记的服务器与白名单操作</b></div>
         </div>
       </div>
+      ${alertRulesCardHtml()}
       <div class="card set-card">
-        <h3>${icon('bell', 17)} 事件通知 Webhook</h3>
-        <p class="set-sub">服务器离线、服务异常或证书临期时推送；测试会发送一条 <span class="mono">kind=test</span> 的示例通知。</p>
+        <h3>${icon('bell', 17)} 事件通知渠道</h3>
+        <p class="set-sub">服务器离线、服务异常、资源告警或证书临期时推送；支持通用 Webhook、飞书、企业微信、钉钉机器人。测试会发送一条 <span class="mono">kind=test</span> 的示例通知。</p>
         <div class="hook-list">${(S.notifications || []).length ? (S.notifications || []).map(h => `<div class="hook-row">
-          <div class="hook-main"><div class="hook-id"><span class="dot ${h.enabled ? 'ok' : ''}"></span><b>${esc(h.id)}</b><span class="pill ${h.enabled ? 'ok' : 'neutral'}">${h.enabled ? '启用' : '停用'}</span></div>
+          <div class="hook-main"><div class="hook-id"><span class="dot ${h.enabled ? 'ok' : ''}"></span><b>${esc(h.id)}</b><span class="pill neutral">${esc(h.type_label || '通用 Webhook')}</span><span class="pill ${h.enabled ? 'ok' : 'neutral'}">${h.enabled ? '启用' : '停用'}</span></div>
             <div class="hook-target mono" title="${esc(h.target)}">${esc(h.target)}</div>
             <div class="hook-events">${(h.events && h.events.length ? h.events : ['全部事件']).map(e => `<span class="chip">${esc(e)}</span>`).join('')}${h.has_headers ? '<span class="chip">已配置鉴权头</span>' : ''}</div></div>
           <button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>
@@ -1829,7 +2018,7 @@ function paletteItems(q) {
     items.push({ label: s.name, sub: `${s.host} · ${s.online ? '在线 · CPU ' + pct(s.cpu) + ' · 内存 ' + pct(s.mem_pct) : '离线'}`, href: serverHref(s.id), icon: 'server', tag: s.online ? 'ONLINE' : 'OFFLINE' });
   });
   if (S.detail) {
-    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['terminal', '终端'], ['audit', '操作记录']];
+    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']];
     tabs.forEach(t => items.push({
       label: `${S.detail.name} · ${t[1]}`, sub: `当前节点 · 打开${t[1]}`, href: serverHref(S.detail.id, t[0]),
       icon: t[0] === 'terminal' ? 'terminal' : t[0] === 'containers' ? 'container' : t[0] === 'files' ? 'folder' : t[0] === 'diagnostics' ? 'cpu' : 'server', tag: 'NODE',
@@ -2039,17 +2228,7 @@ document.addEventListener('click', async ev => {
   }
   if (act === 'ctr-logs') {
     if (!S.detail) return;
-    const sid = S.detail.id, cid = t.dataset.cid || '', cname = t.dataset.name || cid;
-    openModal({ title: `容器日志 · ${cname}`, wide: true, html: `<div id="ctr-logs-loading"><div class="loading-wrap"><div class="spinner"></div></div></div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
-    try {
-      const res = await api(`/api/servers/${encodeURIComponent(sid)}/containers/${encodeURIComponent(cid)}/logs?tail=200`);
-      if (!$('#ctr-logs-loading')) return;
-      logModal(`容器日志 · ${cname}`,
-        `<div class="file-preview-meta"><span class="chip mono">${esc(cid)}</span><span class="chip">tail ${res.tail}</span><span class="chip">xterm.js 着色</span>${res.truncated ? '<span class="chip">仅显示最近 96 KB</span>' : ''}</div>`,
-        res.text || '');
-    } catch (e) {
-      if ($('#ctr-logs-loading')) openModal({ title: `容器日志 · ${cname}`, html: `<div class="empty"><b>读取日志失败</b>${esc(e.message)}</div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
-    }
+    openContainerLogsModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || '');
     return;
   }
   if (act === 'vault-new') { openVaultForm(null); return; }

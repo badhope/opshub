@@ -1,0 +1,102 @@
+"""服务可用率、心跳桶与公开状态页数据（只暴露公开必要字段）。"""
+from __future__ import annotations
+
+import time
+from urllib.parse import urlparse
+
+BUCKET_SEC = 1800      # 30 分钟一个心跳桶
+HEARTBEAT_COUNT = 48   # 24 小时 = 48 桶
+
+
+def _range_uptime(key: str, since: int) -> tuple[float | None, int]:
+    import db
+    row = db.q1(
+        "SELECT COUNT(*) AS total, COALESCE(SUM(ok), 0) AS ok FROM service_checks WHERE service_key=? AND ts>=?",
+        (key, since),
+    )
+    total = int(row["total"]) if row else 0
+    ok = int(row["ok"]) if row else 0
+    return (round(ok * 100.0 / total, 1) if total else None), total
+
+
+def heartbeats(key: str, now: int | None = None) -> list[dict]:
+    import db
+    now = now or int(time.time())
+    start_bucket = (now // BUCKET_SEC) * BUCKET_SEC - (HEARTBEAT_COUNT - 1) * BUCKET_SEC
+    since = now - BUCKET_SEC * HEARTBEAT_COUNT
+    rows = db.q(
+        "SELECT (ts / ?) * ? AS b, COUNT(*) AS total, COALESCE(SUM(ok), 0) AS ok "
+        "FROM service_checks WHERE service_key=? AND ts>=? GROUP BY b",
+        (BUCKET_SEC, BUCKET_SEC, key, since),
+    )
+    found = {int(r["b"]): (int(r["total"]), int(r["ok"])) for r in rows}
+    out: list[dict] = []
+    for i in range(HEARTBEAT_COUNT):
+        ts = start_bucket + i * BUCKET_SEC
+        total, ok = found.get(ts, (0, 0))
+        out.append({"ts": ts, "total": total, "ok": ok, "ok_rate": round(ok * 100.0 / total, 1) if total else None})
+    return out
+
+
+def service_stats(key: str, now: int | None = None) -> dict:
+    now = now or int(time.time())
+    up24, total24 = _range_uptime(key, now - 86400)
+    up7d, total7d = _range_uptime(key, now - 7 * 86400)
+    return {"uptime_24h": up24, "checks_24h": total24, "uptime_7d": up7d, "checks_7d": total7d,
+            "heartbeats": heartbeats(key, now)}
+
+
+def _safe_public_link(value: str | None) -> str:
+    raw = str(value or "").strip()
+    try:
+        u = urlparse(raw)
+        if u.scheme in ("http", "https") and u.netloc:
+            return raw[:300]
+    except Exception:
+        pass
+    return ""
+
+
+def build_public_status(inv, coll) -> dict:
+    """构造公开状态页数据：只含 public:true 的服务，不返回服务器地址、错误原文、health_url。"""
+    now = int(time.time())
+    services: list[dict] = []
+    for srv, svc in inv.services():
+        if not svc.get("public") or not svc.get("health_url"):
+            continue
+        key = inv.service_key(srv["id"], svc["id"])
+        h = (coll.health or {}).get(key) or {}
+        stats = service_stats(key, now)
+        services.append({
+            "key": key,
+            "name": svc.get("name") or svc["id"],
+            "desc": svc.get("desc") or "",
+            "link": _safe_public_link(svc.get("link")),
+            "ok": h.get("ok"),
+            "status_code": h.get("status_code"),
+            "latency_ms": h.get("latency_ms"),
+            "ts": h.get("ts"),
+            "uptime_24h": stats["uptime_24h"],
+            "checks_24h": stats["checks_24h"],
+            "uptime_7d": stats["uptime_7d"],
+            "checks_7d": stats["checks_7d"],
+            "heartbeats": stats["heartbeats"],
+        })
+    total = len(services)
+    ok_count = sum(1 for x in services if x["ok"] is True)
+    bad_count = sum(1 for x in services if x["ok"] is False)
+    if total == 0:
+        status = "empty"
+    elif bad_count == 0 and ok_count == total:
+        status = "ok"
+    elif ok_count == 0 and bad_count == total:
+        status = "down"
+    else:
+        status = "degraded"
+    site = inv.data.get("site") or {}
+    return {
+        "site": {"name": site.get("name") or "OpsHub"},
+        "ts": now,
+        "summary": {"total": total, "ok": ok_count, "bad": bad_count, "status": status},
+        "services": services,
+    }

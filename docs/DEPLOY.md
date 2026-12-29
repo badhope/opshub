@@ -9,6 +9,7 @@ OpsHub 是一套可复用的服务器统一管理框架：代码不需要改后�
 3. **环境变量**：按 `deploy/opshub.env.example` 生成 `/etc/opshub.env`（`0600`），至少设置 `OPSHUB_DATA`、`OPSHUB_INVENTORY`、强随机 `OPSHUB_ADMIN_PASSWORD`；凭据库密钥可放 `OPSHUB_VAULT_KEY` 或让程序生成 `$OPSHUB_DATA/vault.key`（**务必备份**）。
 4. **反向代理与 HTTPS**：把 `deploy/nginx-opshub.conf.example` 里的 `ops.example.com` 换成自己的域名，复制到 `/etc/nginx/sites-available/ops`；用 certbot 签发证书；uvicorn 只监听 `127.0.0.1:17800`。模板使用 `http2 on`，需要 **Nginx 1.25.1+**（Debian 13 / Ubuntu 25.04+ 自带版本满足；更早系统请自行升级 Nginx）。
 5. **可选项**：在仓库 `Settings → Secrets and variables → Actions → Variables` 设置 `OPSHUB_URL`，启用 `.github/workflows/uptime.yml` 的外部拨测；设置 `inventory.yml` 里的 `site.repo_url` 让「设置 → 关于」显示你的仓库链接。
+6. **公开状态页与告警（v1.17.0+）**：想公开某个服务，在该服务条目加 `public: true`（只对带 `health_url` 的服务生效），访问 `https://你的域名/status` 即可匿名查看只读状态页；不需要公开任何服务时保持默认即可。`alerts` 不写时使用 5 条内置资源阈值规则，写 `alerts: []` 关闭；通知渠道 `notifications[].type` 支持 `webhook` / `feishu` / `wecom` / `dingtalk`。完整字段见 `config/inventory.example.yml`。
 
 ## 部署到一台 Linux 入口机（systemd + Nginx）
 
@@ -130,11 +131,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.16.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.17.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11600` / `versionName 1.16.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11700` / `versionName 1.17.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名 / 应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
@@ -151,21 +152,21 @@ OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privac
 ```
 
 - `check_privacy.py` 会拦截：`config/inventory.yml`、`.env`、SSH 私钥、`*.pem/key/keystore/apk/db`、私钥块、常见云厂商 / 模型平台 Token、未占位的 `OPSHUB_ADMIN_PASSWORD` / `OPSHUB_VAULT_KEY`、以及非文档 / 私网 / 回环范围的公网 IPv4；还支持用私有禁止词文件检查自己的域名、机房名与内部项目名（禁止词文件不要进仓库）。
-- `.github/workflows/ci.yml` 在每次 push / PR 自动执行：隐私检查、`pytest`、`node --check static/app.js static/opsfx.js static/ops3d.js`。
+- `.github/workflows/ci.yml` 在每次 push / PR 自动执行：隐私检查、`pytest`、`node --check static/app.js static/status.js static/opsfx.js static/ops3d.js`。
 
 ## 测试与检查
 
 ```bash
-.venv/bin/python -m pytest -q      # 24 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / Pydantic inventory 校验与容错 / 请求体模型 / 凭据库 CRUD / 文件浏览 / 容器解析与命令 / 巡检解析 / Webhook 列表与测试 / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
-node --check static/app.js && node --check static/opsfx.js && node --check static/ops3d.js   # 前端语法
+.venv/bin/python -m pytest -q      # 29 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / Pydantic inventory 校验与容错 / 请求体模型 / 凭据库 CRUD / 文件浏览 / 容器解析与命令 / 巡检解析 / Webhook 列表与测试 / 资源告警与防抖 / 通知体模板 / journal 参数与过滤 / 心跳与公开状态页 / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
+node --check static/app.js && node --check static/status.js && node --check static/opsfx.js && node --check static/ops3d.js   # 前端语法
 python3 scripts/check_privacy.py    # 公开仓隐私 / 密钥扫描
 ```
 
 ## 项目结构
 
 ```
-backend/        FastAPI 应用（app.py / schemas.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / notify.py / vault.py / vault_import.py）
-static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js、OrbitControls.js、postprocessing/ + 许可证）
+backend/        FastAPI 应用（app.py / schemas.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / journal.py / status.py / notify.py / vault.py / vault_import.py）
+static/         index.html / app.css / app.js / status.html / status.css / status.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js、OrbitControls.js、postprocessing/ + 许可证）
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
 android/        零依赖 Android WebView 壳源码与 build_apk.sh
@@ -184,4 +185,6 @@ SECURITY.md     漏洞报告与部署安全底线
 - **更改域名 / 版本**：同步改 inventory 的 `site.public_url`、Nginx 模板域名、Android 构建时的 `OPSHUB_SITE_URL/HOST`；发版时同步更新 `backend/app.py` 的 `VERSION`、`static/index.html` 的 `?v=`、`static/sw.js` 的缓存名与 `AndroidManifest.xml` 的版本号。
 - **容器标签显示「未启用」**：确认被管机已安装 Docker 且 SSH 用户属于 `docker` 组（或具备权限）；容器操作只接受 `start / stop / restart`，不会执行任意命令。
 - **3D 核心未出现**：桌面端需浏览器支持 WebGL；移动端（<760px）或 `prefers-reduced-motion` 会自动使用轻量 SVG 资源环与静态背景，不影响数据与操作。连续慢帧时会先降低像素比，仍慢则自动关闭 Bloom 回退直出渲染。
-- **测试 Webhook 失败**：检查入口机到目标 URL 的网络与 TLS、URL 路径以及 `headers` 鉴权配置；设置页显示的是脱敏地址（保留 host / path，隐藏 query 内容与 userinfo），不代表真实请求地址缺参数。
+- **测试 Webhook 失败**：检查入口机到目标 URL 的网络与 TLS、URL 路径以及 `headers` 鉴权配置；设置页显示的是脱敏地址（保留 host 与前两段 path，隐藏后续可能携带密钥的路径、query 内容与 userinfo），不代表真实请求地址缺参数。
+- **系统日志提示无 journalctl 权限**：服务器详情「日志」标签以被管机 SSH 用户读取 journald；把该用户加入 `systemd-journal` 组，或允许其执行 `sudo -n journalctl`（仅查询参数，无 shell），OpsHub 会在 `sudo -n` 可用时自动使用。
+- **公开状态页为空**：确认至少一个服务同时配置了 `health_url` 与 `public: true`，保存 inventory 后等待一轮采集或重启 `opshub.service` 再访问 `/status`。

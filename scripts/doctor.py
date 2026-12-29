@@ -60,6 +60,7 @@ def is_doc_ip(host: str) -> bool:
 def check_static(report: Report) -> None:
     required_static = [
         "app.js", "app.css", "ops3d.js", "opsfx.js", "sw.js",
+        "status.html", "status.css", "status.js",
         "vendor/xterm.js", "vendor/xterm-addon-fit.js", "vendor/xterm.css",
         "vendor/echarts.min.js", "vendor/fuse.min.js", "vendor/three.module.min.js", "vendor/OrbitControls.js", "vendor/three.LICENSE.txt",
         "vendor/postprocessing/EffectComposer.js", "vendor/postprocessing/RenderPass.js", "vendor/postprocessing/ShaderPass.js",

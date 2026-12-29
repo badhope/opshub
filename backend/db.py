@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS service_checks (
 );
 CREATE INDEX IF NOT EXISTS idx_checks_ts ON service_checks(service_key, ts);
 
+CREATE TABLE IF NOT EXISTS alert_state (
+    rule_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 0,
+    above_since INTEGER,
+    active_since INTEGER,
+    last_value REAL,
+    last_ts INTEGER,
+    PRIMARY KEY (rule_id, server_id)
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts INTEGER NOT NULL,
@@ -190,7 +201,7 @@ def add_audit(username: str | None, action: str, target: str = "", detail: str =
     )
 
 
-def cleanup_old(days_metrics: int = 7, days_checks: int = 7, days_events: int = 60, days_audit: int = 90) -> None:
+def cleanup_old(days_metrics: int = 7, days_checks: int = 30, days_events: int = 60, days_audit: int = 90) -> None:
     now = int(time.time())
     ex("DELETE FROM metrics WHERE ts < ?", (now - days_metrics * 86400,))
     ex("DELETE FROM service_checks WHERE ts < ?", (now - days_checks * 86400,))
