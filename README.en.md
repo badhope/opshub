@@ -1,0 +1,142 @@
+<p align="center">
+  <img src="docs/assets/brand/banner.svg" alt="OpsHub · Unified Server Observatory" width="100%">
+</p>
+
+# OpsHub · Unified Server Observatory
+
+**Bring servers scattered across data centers into one page.** One entry host manages all your other servers over SSH: live metrics, service health, a browser terminal, systemd and Docker controls, alerts, and an encrypted credential vault — with a data-driven 3D observatory core and Bloom post-processing.
+
+English · [简体中文](README.md)
+
+[![Version](https://img.shields.io/badge/version-v1.16.0-142a36?style=flat-square)](CHANGELOG.md)
+[![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
+[![three.js](https://img.shields.io/badge/three.js-r160%20%2B%20Bloom-d99a24?style=flat-square)](https://threejs.org/)
+
+> **About the screenshots**: they show the UI with sanitized demo data (`演示云`, `203.0.113.x`, `*.example.com`) and do not represent any real server. No real inventory, IPs, domains or secrets are included in this repository.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/assets/screenshots/overview.png" alt="Overview: 3D observatory, service health and certificates" width="100%">
+</p>
+<p align="center"><sub><b>Overview</b> · A 3D array of server blades reflects real status; drag to rotate, wheel to zoom, double-click to reset. Service health and certificate expiry sit on the right.</sub></p>
+
+<table>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/overview-hover.png" alt="Hover a 3D node to inspect real metrics" width="100%">
+  <p align="center"><sub><b>Hover</b> · CPU / memory / disk and address on a 3D node</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/server.png" alt="Server detail with 3D node core" width="100%">
+  <p align="center"><sub><b>Server detail</b> · Three live rings map CPU / memory / disk, alongside metrics and quick commands</sub></p>
+</td>
+</tr>
+<tr>
+<td width="50%">
+  <img src="docs/assets/screenshots/login.png" alt="Login page with 3D beacon and Bloom" width="100%">
+  <p align="center"><sub><b>Login</b> · 3D observatory beacon with Bloom post-processing and OrbitControls</sub></p>
+</td>
+<td width="50%">
+  <img src="docs/assets/screenshots/mobile.png" alt="Responsive mobile overview" width="100%">
+  <p align="center"><sub><b>Mobile</b> · 390px responsive layout; 3D gracefully degrades to a lightweight SVG ring</sub></p>
+</td>
+</tr>
+</table>
+
+## What it does
+
+- **Live observability**: CPU, memory, disk, load, latency and uptime sampled every 20s; 1h / 6h / 24h / 72h charts plus 20-point real sparklines.
+- **3D observatory**: fleet, server node core and login beacon built with locally bundled three.js r160 + OrbitControls + Bloom, textured and driven by real status.
+- **Services & alerts**: HTTP health checks, 24h availability, server / service / certificate events with deduplication and Webhook notifications.
+- **Server controls**: whitelisted systemd units, Docker container list / start / stop / restart / ANSI-colored logs, read-only file browser with syntax highlighting, diagnostics (ports / processes / disks) and a browser terminal.
+- **Security**: Fernet-encrypted credential vault with audit log, TOTP 2FA, rate-limited login, CSRF protection and strict security headers.
+- **Everywhere**: `Ctrl / Cmd + K` command palette, PWA install, responsive mobile UI and a zero-dependency Android WebView shell.
+
+## Quick start (local)
+
+Requires Python 3.11+ (3.12 recommended).
+
+```bash
+git clone https://github.com/badhope/opshub.git && cd opshub
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp config/inventory.example.yml config/inventory.yml     # edit for your servers; git-ignored
+cd backend
+OPSHUB_DATA=/tmp/opshub-dev \
+OPSHUB_INVENTORY=../config/inventory.yml \
+OPSHUB_ADMIN_PASSWORD='replace-with-a-strong-password' \
+OPSHUB_INSECURE_COOKIE=1 \
+../.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 17800
+```
+
+Open <http://127.0.0.1:17800> and sign in as `admin`. `OPSHUB_INSECURE_COOKIE=1` is for local HTTP debugging only — use HTTPS in production. If `OPSHUB_ADMIN_PASSWORD` is omitted, a random password is written to `$OPSHUB_DATA/initial-password.txt` (0600) on first start.
+
+## Deploy on one Linux host
+
+One entry host manages all other servers over SSH — no agent needed on managed machines. Full steps, Nginx config, environment variables and the complete inventory reference live in **[Deployment Guide (Chinese)](docs/DEPLOY.md)**.
+
+```bash
+sudo useradd --system --create-home --home-dir /opt/opshub --shell /bin/bash opshub
+sudo git clone https://github.com/badhope/opshub.git /opt/opshub
+sudo python3 -m venv /opt/opshub/venv && sudo /opt/opshub/venv/bin/pip install -r /opt/opshub/requirements.txt
+sudo cp /opt/opshub/config/inventory.example.yml /opt/opshub/config/inventory.yml
+sudo chown opshub:opshub /opt/opshub/config/inventory.yml && sudo chmod 600 /opt/opshub/config/inventory.yml
+# Edit /opt/opshub/config/inventory.yml, set /etc/opshub.env (0600), configure Nginx + HTTPS
+# and install deploy/opshub.service, then:
+sudo systemctl enable --now opshub && curl -fsS http://127.0.0.1:17800/api/health
+```
+
+## Configuration at a glance
+
+Only one git-ignored `config/inventory.yml` is needed; the collector reloads it automatically when saved:
+
+```yaml
+site:
+  name: OpsHub
+  public_url: https://ops.example.com
+  repo_url: https://github.com/your-org/opshub   # optional
+
+servers:
+  - id: app-1
+    name: App Server 01
+    provider: Cloud
+    region: East China
+    spec: 2C 4G / 60 GB
+    host: 203.0.113.20
+    user: ubuntu
+    key: /opt/opshub/.ssh/id_ed25519
+    transport: ssh            # use local for the entry host itself
+    short: A1
+    desc: Main app and background jobs
+    units: [app.service, nginx.service]
+    services:
+      - id: app
+        name: App
+        desc: Main application
+        unit: app.service
+        health_url: https://app.example.com/api/health
+```
+
+## Tech stack
+
+| Area | Choice |
+|---|---|
+| Web / validation | FastAPI + uvicorn + httpx; Pydantic v2 inventory and request models |
+| SSH / terminal / highlighting | asyncssh + ptyprocess + xterm.js 5.3; Pygments read-only highlighting |
+| Charts / fuzzy search | ECharts 5.5.1; Fuse.js 7.1.0 |
+| 3D observatory | three.js r160 + OrbitControls + Bloom post-processing (locally bundled PBR textures and a transparency-preserving composite pass) |
+| Security / storage | Argon2id, cryptography.Fernet, pyotp + segno; single-file SQLite (WAL) |
+| Mobile / Android | Responsive PWA; zero-dependency Android WebView shell (`android/`) |
+
+The frontend is a zero-build vanilla JS SPA with every vendor asset bundled locally (no external CDN). Collection runs a read-only POSIX script over SSH — no agent installed on managed hosts.
+
+## Documentation & license
+
+- [Deployment & reuse guide](docs/DEPLOY.md) (Chinese)
+- [API overview](docs/API.md) (Chinese)
+- [Changelog](CHANGELOG.md)
+- [Security](SECURITY.md)
+
+[MIT](LICENSE)

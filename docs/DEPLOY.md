@@ -1,0 +1,187 @@
+# 部署与复用指南
+
+OpsHub 是一套可复用的服务器统一管理框架：代码不需要改后端，只需要提供你自己的配置（服务器清单、SSH 密钥、环境变量与域名）。本文覆盖从本地运行到生产部署、Android 构建与排查的完整步骤。
+
+## 给别人复用：需要改什么
+
+1. **服务器清单**：复制 `config/inventory.example.yml` → `config/inventory.yml`，按自己的机器修改 `site`（`name` 显示在登录页 / 侧栏 / 浏览器标题，`repo_url` 可选）、`certificates`、`servers`。采集器检测文件 mtime，保存后下一轮自动重载，无需重启。
+2. **SSH 密钥**：在部署机上生成一把专用 `ed25519` 密钥（建议 `/opt/opshub/.ssh/id_ed25519`，`0600`），把公钥追加到各被管机对应用户的 `~/.ssh/authorized_keys`；`inventory` 里 `key` 指向它，`known_hosts` 可省略（默认 `~/.ssh/known_hosts`，也可在服务器条目里用 `known_hosts` 指定）。
+3. **环境变量**：按 `deploy/opshub.env.example` 生成 `/etc/opshub.env`（`0600`），至少设置 `OPSHUB_DATA`、`OPSHUB_INVENTORY`、强随机 `OPSHUB_ADMIN_PASSWORD`；凭据库密钥可放 `OPSHUB_VAULT_KEY` 或让程序生成 `$OPSHUB_DATA/vault.key`（**务必备份**）。
+4. **反向代理与 HTTPS**：把 `deploy/nginx-opshub.conf.example` 里的 `ops.example.com` 换成自己的域名，复制到 `/etc/nginx/sites-available/ops`；用 certbot 签发证书；uvicorn 只监听 `127.0.0.1:17800`。模板使用 `http2 on`，需要 **Nginx 1.25.1+**（Debian 13 / Ubuntu 25.04+ 自带版本满足；更早系统请自行升级 Nginx）。
+5. **可选项**：在仓库 `Settings → Secrets and variables → Actions → Variables` 设置 `OPSHUB_URL`，启用 `.github/workflows/uptime.yml` 的外部拨测；设置 `inventory.yml` 里的 `site.repo_url` 让「设置 → 关于」显示你的仓库链接。
+
+## 部署到一台 Linux 入口机（systemd + Nginx）
+
+```bash
+# 1. 代码放到 /opt/opshub（建议使用独立系统用户运行）
+useradd --system --create-home --home-dir /opt/opshub --shell /bin/bash opshub
+git clone https://github.com/badhope/opshub.git /opt/opshub
+python3 -m venv /opt/opshub/venv
+/opt/opshub/venv/bin/pip install -r /opt/opshub/requirements.txt
+
+# 2. 生成 OpsHub 专用 SSH 密钥，并把公钥分发到被管机
+install -d -m 700 -o opshub -g opshub /opt/opshub/.ssh
+ssh-keygen -t ed25519 -N '' -f /opt/opshub/.ssh/id_ed25519 -C opshub@your-host
+chown opshub:opshub /opt/opshub/.ssh/id_ed25519
+
+# 3. 环境变量（仅 root 可读，systemd 读取后注入服务）
+install -m 600 /dev/null /etc/opshub.env
+cat >/etc/opshub.env <<'ENV'
+OPSHUB_DATA=/opt/opshub/data
+OPSHUB_INVENTORY=/opt/opshub/config/inventory.yml
+OPSHUB_ADMIN_USER=admin
+OPSHUB_ADMIN_PASSWORD=<强随机密码>
+# OPSHUB_VAULT_KEY=<Fernet key，可选；不填则自动生成到 $OPSHUB_DATA/vault.key>
+ENV
+chown root:root /etc/opshub.env && chmod 600 /etc/opshub.env
+
+# 4. 清单与站点配置（留在服务器上，不进 Git）
+cp /opt/opshub/config/inventory.example.yml /opt/opshub/config/inventory.yml
+chown opshub:opshub /opt/opshub/config/inventory.yml && chmod 600 /opt/opshub/config/inventory.yml
+sed 's/ops\.example\.com/your.domain.example/g' /opt/opshub/deploy/nginx-opshub.conf.example \
+  > /etc/nginx/sites-available/ops
+ln -sf /etc/nginx/sites-available/ops /etc/nginx/sites-enabled/ops
+certbot certonly --webroot -w /var/www/certbot -d your.domain.example
+nginx -t && systemctl reload nginx
+
+# 5. systemd 服务
+install -m 644 /opt/opshub/deploy/opshub.service /etc/systemd/system/opshub.service
+systemctl daemon-reload && systemctl enable --now opshub
+curl -fsS http://127.0.0.1:17800/api/health
+```
+
+- 服务以非 root 的 `opshub` 用户运行；若要让它在入口机上重启 / 停止系统级 systemd 单元（`transport: local` 且 `sudo: true`），才需要给它配置受限或 NOPASSWD 的 sudoers 规则；不需要本机服务控制时可保持 `sudo: false`。
+- 被管机的用户级 systemd 单元在 `units` 里写 `{ name: xxx.service, scope: user }`；只读展示的单元写 `control: false`；所有可操作单元必须在 inventory 白名单中，接口不会接受未登记单元。
+- 反向代理必须保留 WebSocket 升级头（`Upgrade` / `Connection`），模板已配好；`proxy_read_timeout 3600s` 用于长连接终端。
+- 更新版本时只更新代码与静态文件，**不要覆盖服务器上的 `config/inventory.yml`、`/etc/opshub.env`、`.ssh/` 与 `data/`**。
+
+## 清单字段说明
+
+```yaml
+site:
+  name: OpsHub                       # 站点名（登录页 / 侧栏 / 标题 / 设置页展示）
+  public_url: https://ops.example.com
+  repo_url: https://github.com/your-org/opshub   # 可选：设置页展示的仓库链接
+
+certificates: [app.example.com, status.example.com]   # 检查 443 证书到期时间的域名
+
+notifications:                                   # 可选：事件 Webhook 通知
+  - id: ops-webhook
+    url: https://hooks.example.com/opshub        # 仅支持 http(s)；敏感 token 只放私有 inventory.yml
+    events: [server_down, server_up, service_down, service_up, cert_expiring]  # 留空 = 订阅全部
+    headers: { Authorization: "Bearer <token>" } # 可选：自定义请求头
+    enabled: true
+
+servers:
+  - id: app-1                        # 唯一标识，出现在 URL 中
+    name: 应用服务器 01               # 展示名
+    provider: 云厂商                  # 云厂商 / 机房
+    region: 华东
+    spec: 2C 4G / 60 GB
+    host: 203.0.113.20               # 公网 IP 或域名；文档示例地址，请替换
+    port: 22
+    user: ubuntu
+    key: /opt/opshub/.ssh/id_ed25519 # 可省略，默认同路径
+    known_hosts: /opt/opshub/.ssh/known_hosts   # 可选，默认 ~/.ssh/known_hosts
+    transport: ssh                   # local（本机执行）| ssh（默认）
+    ssh_host: 127.0.0.1              # 可选：实际连接地址（走隧道 / 跳板时用，host 仍作展示）
+    ssh_port: 2222                   # 可选：实际 SSH 端口
+    sudo: true                       # system 单元操作前加 sudo -n
+    short: A1                        # 可选：总览星座图 2-3 字符标签；不填自动取 id 前缀
+    desc: 一句话描述
+    tags: [应用]
+    enabled: true                    # 可选：false 时从纳管中隐藏
+    units:                           # systemd 单元（字符串或对象）
+      - app.service
+      - { name: worker@main.service, scope: user, label: Worker 主实例 }
+      - { name: nginx.service, scope: system, control: false, label: Nginx（只读） }
+    services:                        # 应用级服务；声明 health_url 才参与健康巡检与统计
+      - id: app
+        name: App
+        desc: 主应用
+        unit: app.service            # 关联的 systemd 单元（会合并进 units 列表）
+        unit_scope: system           # system（默认）| user
+        health_url: https://app.example.com/api/health
+        expect_status: 200           # 可选；整数或列表，默认 2xx/3xx
+        expect_contains: '"ok":true' # 可选；响应体需要包含的字符串
+        link: https://app.example.com
+    quick_commands:                  # 白名单只读快捷命令（按数组下标调用）
+      - { label: 磁盘占用, cmd: df -h / | tail -1 }
+```
+
+## 手机 / 安卓
+
+### PWA（安装到桌面）
+
+1. 用 Android Chrome（或 iPhone Safari「添加到主屏幕」）打开你的 OpsHub 域名并登录；
+2. Chrome 右上角菜单 →「安装应用」/「添加到主屏幕」；
+3. 桌面出现 OpsHub 图标，点开即全屏 standalone。
+
+实现：`/manifest.webmanifest`、`/static/icons/*`（192 / 512 / maskable）、`/sw.js`（network-first，只缓存静态外壳，不缓存 `/api/` 与 WebSocket；按版本清理旧缓存）。
+
+### Android APK（零依赖 WebView 壳）
+
+仓库 `android/` 提供原生 Java WebView 壳源码（无 AndroidX / Gradle 依赖）：应用名 `OpsHub`，包名 `top.badhope.opshub`，默认站点地址是模板占位 `https://ops.example.com/`。功能：JS / DOM Storage / Cookie 持久化、同域 HTTPS 内留、外链系统浏览器、拒绝混合内容与 SSL 错误、断网重试页、返回键走 WebView 历史、横竖屏不重载、浅色状态栏。
+
+构建需要 Android SDK `build-tools;35.0.0` 与 `platforms;android-35`、JDK 11+（无 `javac` 时安装 / 设置 `ECJ_JAR` 使用 Eclipse ECJ 编译）：
+
+```bash
+cd android
+OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
+OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
+ECJ_JAR=/path/to/ecj.jar \
+  ./build_apk.sh /path/to/OpsHub-v1.16.0.apk
+```
+
+- `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
+- `versionCode 11600` / `versionName 1.16.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- 自定义包名 / 应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
+- 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
+
+## 自检、防泄漏与 CI
+
+```bash
+# 部署 / 启动前自检：Python 版本、依赖、inventory 占位符、单元名、密钥权限、Cookie/密码/数据目录/vault.key
+.venv/bin/python scripts/doctor.py --inventory config/inventory.yml --env-file /etc/opshub.env
+
+# 公开仓隐私检查（CI 与 pre-commit 共用；默认扫描 git 跟踪文件）
+python3 scripts/check_privacy.py
+git config core.hooksPath .githooks    # 启用提交前检查（只扫描暂存区）
+OPSHUB_PRIVACY_DENY_FILE=/path/to/private-terms.txt python3 scripts/check_privacy.py --deny-file /path/to/private-terms.txt
+```
+
+- `check_privacy.py` 会拦截：`config/inventory.yml`、`.env`、SSH 私钥、`*.pem/key/keystore/apk/db`、私钥块、常见云厂商 / 模型平台 Token、未占位的 `OPSHUB_ADMIN_PASSWORD` / `OPSHUB_VAULT_KEY`、以及非文档 / 私网 / 回环范围的公网 IPv4；还支持用私有禁止词文件检查自己的域名、机房名与内部项目名（禁止词文件不要进仓库）。
+- `.github/workflows/ci.yml` 在每次 push / PR 自动执行：隐私检查、`pytest`、`node --check static/app.js static/opsfx.js static/ops3d.js`。
+
+## 测试与检查
+
+```bash
+.venv/bin/python -m pytest -q      # 24 项单元测试：Argon2id / TOTP / 指标解析 / 单元名校验 / Pydantic inventory 校验与容错 / 请求体模型 / 凭据库 CRUD / 文件浏览 / 容器解析与命令 / 巡检解析 / Webhook 列表与测试 / 备份 / PWA / 示例清单 / 版本一致性 / SQLite WAL
+node --check static/app.js && node --check static/opsfx.js && node --check static/ops3d.js   # 前端语法
+python3 scripts/check_privacy.py    # 公开仓隐私 / 密钥扫描
+```
+
+## 项目结构
+
+```
+backend/        FastAPI 应用（app.py / schemas.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / notify.py / vault.py / vault_import.py）
+static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js、OrbitControls.js、postprocessing/ + 许可证）
+config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
+deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
+android/        零依赖 Android WebView 壳源码与 build_apk.sh
+scripts/        check_privacy.py（防泄漏扫描）、doctor.py（部署自检）
+tests/          pytest 单元测试（conftest.py、test_core.py）
+docs/           部署指南、API 速览与脱敏界面截图
+.github/        ci.yml（测试 + 隐私检查）、uptime.yml（可选外部拨测，读取仓库变量 OPSHUB_URL）
+SECURITY.md     漏洞报告与部署安全底线
+```
+
+## 排查提示
+
+- **启动报找不到 inventory**：确认 `OPSHUB_INVENTORY` 指向已复制的 `config/inventory.yml`（模板文件不会自动生效）。
+- **Web 终端连不上**：确认反向代理保留 `Upgrade` / `Connection` 头，且 `proxy_read_timeout` 足够长；确认被管机 SSH 公钥已授权、`known_hosts` 包含目标主机指纹。
+- **Android WebView 白屏**：确认手机能直接访问 `OPSHUB_SITE_URL`；壳只允许同域 HTTPS 在应用内加载，模板占位 `ops.example.com` 未替换时会打不开。
+- **更改域名 / 版本**：同步改 inventory 的 `site.public_url`、Nginx 模板域名、Android 构建时的 `OPSHUB_SITE_URL/HOST`；发版时同步更新 `backend/app.py` 的 `VERSION`、`static/index.html` 的 `?v=`、`static/sw.js` 的缓存名与 `AndroidManifest.xml` 的版本号。
+- **容器标签显示「未启用」**：确认被管机已安装 Docker 且 SSH 用户属于 `docker` 组（或具备权限）；容器操作只接受 `start / stop / restart`，不会执行任意命令。
+- **3D 核心未出现**：桌面端需浏览器支持 WebGL；移动端（<760px）或 `prefers-reduced-motion` 会自动使用轻量 SVG 资源环与静态背景，不影响数据与操作。连续慢帧时会先降低像素比，仍慢则自动关闭 Bloom 回退直出渲染。
+- **测试 Webhook 失败**：检查入口机到目标 URL 的网络与 TLS、URL 路径以及 `headers` 鉴权配置；设置页显示的是脱敏地址（保留 host / path，隐藏 query 内容与 userinfo），不代表真实请求地址缺参数。
