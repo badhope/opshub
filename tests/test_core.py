@@ -16,6 +16,7 @@ import files
 import inventory
 import metrics
 import notify
+import schemas
 import sshutil
 import vault
 
@@ -456,3 +457,37 @@ def test_notify_describe_and_test_webhook():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_request_schemas_validate():
+    assert schemas.LoginIn.model_validate({"remember": True}).remember is True
+    with pytest.raises(Exception):
+        schemas.LoginIn.model_validate({"remember": "yes"})
+    with pytest.raises(Exception):
+        schemas.QuickRunIn.model_validate({"index": True})
+    with pytest.raises(Exception):
+        schemas.ContainerActionIn.model_validate({"action": "kill"})
+    with pytest.raises(Exception):
+        schemas.UnitActionIn.model_validate({"unit": "x.service", "scope": "bad", "action": "restart"})
+    v = schemas.VaultIn.model_validate({"title": "demo", "username": "alice"})
+    assert v.model_dump(exclude_unset=True) == {"title": "demo", "username": "alice"}
+
+
+def test_inventory_service_and_notification_errors(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "servers:\n"
+        "  - id: a\n"
+        "    host: 203.0.113.5\n"
+        "    services:\n"
+        "      - id: s1\n"
+        "        name: S1\n"
+        "      - id: s1\n"
+        "        name: S2\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="service id 重复"):
+        inventory.Inventory(p)
+    p.write_text("notifications:\n  - id: h1\n    url: ftp://x\n    events: [server_down]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="http"):
+        inventory.Inventory(p)

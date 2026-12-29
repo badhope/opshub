@@ -360,6 +360,7 @@ svg { display: block; }
 .metric-tile .mt-sub { margin-top: 4px; font-size: 10px; color: var(--faint); font-family: var(--mono); letter-spacing: .01em; }
 .metric-tile .progress { position: absolute; left: 20px; right: 20px; bottom: 14px; height: 3px; }
 .metric-tile .spark { position: absolute; right: 15px; top: 22px; width: 96px; height: 36px; opacity: .9; }
+.metric-tile .spark-empty { justify-content: flex-end; align-items: center; display: flex; font-size: 10.5px; color: var(--faint); opacity: .8; }
 .detail-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; align-items: start; }
 .detail-main, .detail-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .info-card { padding: 18px 20px; }

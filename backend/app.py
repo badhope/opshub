@@ -12,7 +12,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -26,10 +27,11 @@ import diag
 import files
 import inventory
 import notify
+import schemas
 import sshutil
 import vault
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -95,6 +97,38 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="OpsHub", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
+def _error_response(status: int, detail: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": detail})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    errs = exc.errors()
+    if errs:
+        first = errs[0]
+        loc = ".".join(str(x) for x in first.get("loc", ()) if x != "body")
+        msg = str(first.get("msg") or "请求参数不合法").removeprefix("Value error, ")
+        detail = f"{loc}: {msg}" if loc else msg
+    else:
+        detail = "请求参数不合法"
+    return _error_response(400, detail)
+
+
+@app.exception_handler(files.FileError)
+async def file_error_handler(request: Request, exc: files.FileError) -> JSONResponse:
+    return _error_response(exc.status, exc.detail)
+
+
+@app.exception_handler(containers.ContainerError)
+async def container_error_handler(request: Request, exc: containers.ContainerError) -> JSONResponse:
+    return _error_response(exc.status, exc.detail)
+
+
+@app.exception_handler(diag.DiagError)
+async def diag_error_handler(request: Request, exc: diag.DiagError) -> JSONResponse:
+    return _error_response(exc.status, exc.detail)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
@@ -122,18 +156,18 @@ def require_session(request: Request) -> dict:
     return ses
 
 
-def check_csrf(request: Request, ses: dict) -> None:
+def require_csrf(request: Request, ses: dict = Depends(require_session)) -> dict:
     tok = request.headers.get("x-csrf-token", "")
     if not tok or not hmac.compare_digest(tok, ses["csrf_token"]):
         raise HTTPException(status_code=403, detail="请求校验失败，请刷新页面后重试")
+    return ses
 
 
-async def read_json(request: Request) -> dict:
-    try:
-        data = await request.json()
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+def require_server(sid: str) -> dict:
+    s = get_inv().server(sid)
+    if not s:
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    return s
 
 
 # ---------------- 数据组装 ----------------
@@ -209,6 +243,10 @@ def service_item(s: dict, svc: dict) -> dict:
 def server_detail(s: dict) -> dict:
     sid = s["id"]
     base = server_summary(s)
+    spark = db.q(
+        "SELECT ts, cpu, mem_pct, disk_pct FROM metrics WHERE server_id=? ORDER BY ts DESC LIMIT 20",
+        (sid,),
+    )
     states = {
         (r["unit"], r["scope"]): r for r in db.q("SELECT unit, scope, state, ts FROM unit_states WHERE server_id=?", (sid,))
     }
@@ -227,6 +265,7 @@ def server_detail(s: dict) -> dict:
     base["units"] = units
     base["services"] = services
     base["events"] = events
+    base["spark"] = list(reversed(spark))
     base["ssh"] = {"host": s["host"], "port": s.get("port", 22), "user": s.get("user", "root")}
     return base
 
@@ -244,16 +283,15 @@ async def api_health_head():
 
 
 @app.post("/api/login")
-async def api_login(request: Request):
+async def api_login(body: schemas.LoginIn, request: Request):
     ip = client_ip(request)
     wait = auth.login_rate_limited(ip)
     if wait > 0:
         raise HTTPException(status_code=429, detail=f"尝试次数过多，请 {wait} 秒后再试")
-    body = await read_json(request)
-    username = str(body.get("username", "")).strip()
-    password = str(body.get("password", ""))
-    code = str(body.get("code", "")).strip()
-    remember = body.get("remember") is True
+    username = body.username.strip()
+    password = body.password
+    code = body.code.strip()
+    remember = body.remember is True
     user = db.q1("SELECT * FROM users WHERE username=?", (username,))
     if not user or not auth.verify_password(password, user["password_hash"]):
         auth.record_login_failure(ip)
@@ -279,9 +317,7 @@ async def api_login(request: Request):
 
 
 @app.post("/api/logout")
-async def api_logout(request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
+async def api_logout(request: Request, ses: dict = Depends(require_csrf)):
     auth.destroy_session(request.cookies.get(auth.SESSION_COOKIE))
     db.add_audit(ses["username"], "退出登录", "控制台", "", client_ip(request))
     resp = JSONResponse({"ok": True})
@@ -304,8 +340,7 @@ async def api_site():
 
 
 @app.get("/api/me")
-async def api_me(request: Request):
-    ses = require_session(request)
+async def api_me(ses: dict = Depends(require_session)):
     return {
         "username": ses["username"], "csrf_token": ses["csrf_token"],
         "totp_enabled": bool(ses["totp_enabled"]), "version": VERSION,
@@ -314,8 +349,7 @@ async def api_me(request: Request):
 
 
 @app.get("/api/overview")
-async def api_overview(request: Request):
-    require_session(request)
+async def api_overview(ses: dict = Depends(require_session)):
     c = get_coll()
     servers = [server_summary(s) for s in get_inv().servers()]
     services = [service_item(s, svc) for s, svc in get_inv().services() if svc.get("health_url")]
@@ -342,25 +376,18 @@ async def api_overview(request: Request):
 
 
 @app.get("/api/servers")
-async def api_servers(request: Request):
-    require_session(request)
+async def api_servers(ses: dict = Depends(require_session)):
     return {"servers": [server_summary(s) for s in get_inv().servers()]}
 
 
 @app.get("/api/servers/{sid}")
-async def api_server_detail(sid: str, request: Request):
-    require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    return server_detail(s)
+async def api_server_detail(sid: str, ses: dict = Depends(require_session)):
+    return server_detail(require_server(sid))
 
 
 @app.get("/api/servers/{sid}/metrics")
-async def api_server_metrics(sid: str, request: Request, hours: float = 1):
-    require_session(request)
-    if not get_inv().server(sid):
-        raise HTTPException(status_code=404, detail="服务器不存在")
+async def api_server_metrics(sid: str, hours: float = 1, ses: dict = Depends(require_session)):
+    require_server(sid)
     hours = max(0.25, min(hours, 72))
     c = get_coll()
     since = int(time.time() - hours * 3600)
@@ -381,12 +408,8 @@ async def api_server_metrics(sid: str, request: Request, hours: float = 1):
 
 
 @app.post("/api/servers/{sid}/refresh")
-async def api_server_refresh(sid: str, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
+async def api_server_refresh(sid: str, request: Request, ses: dict = Depends(require_csrf)):
+    s = require_server(sid)
     await get_coll().refresh_server(sid)
     db.add_audit(ses["username"], "刷新数据", s["name"], "", client_ip(request), sid)
     return server_detail(s)
@@ -395,43 +418,24 @@ async def api_server_refresh(sid: str, request: Request):
 # ---------------- 只读文件浏览 / 预览 / 下载 ----------------
 
 @app.get("/api/servers/{sid}/files")
-async def api_files_list(sid: str, request: Request, path: str = "/"):
-    require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    try:
-        return await files.list_dir(s, path)
-    except files.FileError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+async def api_files_list(sid: str, path: str = "/", ses: dict = Depends(require_session)):
+    return await files.list_dir(require_server(sid), path)
 
 
 @app.get("/api/servers/{sid}/files/preview")
-async def api_file_preview(sid: str, request: Request, path: str = ""):
-    require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
+async def api_file_preview(sid: str, path: str = "", ses: dict = Depends(require_session)):
+    s = require_server(sid)
     if not path:
         raise HTTPException(status_code=400, detail="缺少 path 参数")
-    try:
-        return await files.preview_file(s, path)
-    except files.FileError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+    return await files.preview_file(s, path)
 
 
 @app.get("/api/servers/{sid}/files/download")
-async def api_file_download(sid: str, request: Request, path: str = ""):
-    ses = require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
+async def api_file_download(sid: str, request: Request, path: str = "", ses: dict = Depends(require_session)):
+    s = require_server(sid)
     if not path:
         raise HTTPException(status_code=400, detail="缺少 path 参数")
-    try:
-        name, data = await files.download_file(s, path)
-    except files.FileError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+    name, data = await files.download_file(s, path)
     db.add_audit(ses["username"], "下载文件", f"{s['name']} / {name}", path[:300], client_ip(request), sid)
     return Response(content=data, media_type="application/octet-stream", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
@@ -442,32 +446,16 @@ async def api_file_download(sid: str, request: Request, path: str = ""):
 # ---------------- Docker 容器 ----------------
 
 @app.get("/api/servers/{sid}/containers")
-async def api_containers(sid: str, request: Request):
-    require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    try:
-        return await containers.list_containers(s)
-    except containers.ContainerError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+async def api_containers(sid: str, ses: dict = Depends(require_session)):
+    return await containers.list_containers(require_server(sid))
 
 
 @app.post("/api/servers/{sid}/containers/{cid}/action")
-async def api_container_action(sid: str, cid: str, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    body = await read_json(request)
-    action = str(body.get("action", ""))
-    if action not in containers.ACTIONS:
-        raise HTTPException(status_code=400, detail="不支持的容器操作")
-    try:
-        res = await containers.container_action(s, cid, action)
-    except containers.ContainerError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+async def api_container_action(sid: str, cid: str, body: schemas.ContainerActionIn, request: Request,
+                               ses: dict = Depends(require_csrf)):
+    s = require_server(sid)
+    action = body.action
+    res = await containers.container_action(s, cid, action)
     label = {"start": "启动容器", "stop": "停止容器", "restart": "重启容器"}[action]
     db.add_audit(ses["username"], label, f"{s['name']} / {cid}", (res.get("output") or action)[:400],
                  client_ip(request), sid)
@@ -475,15 +463,10 @@ async def api_container_action(sid: str, cid: str, request: Request):
 
 
 @app.get("/api/servers/{sid}/containers/{cid}/logs")
-async def api_container_logs(sid: str, cid: str, request: Request, tail: int = 200):
-    ses = require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    try:
-        res = await containers.container_logs(s, cid, tail=tail)
-    except containers.ContainerError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+async def api_container_logs(sid: str, cid: str, request: Request, tail: int = 200,
+                             ses: dict = Depends(require_session)):
+    s = require_server(sid)
+    res = await containers.container_logs(s, cid, tail=tail)
     db.add_audit(ses["username"], "查看容器日志", f"{s['name']} / {cid}", f"tail={res['tail']}",
                  client_ip(request), sid)
     return res
@@ -492,15 +475,12 @@ async def api_container_logs(sid: str, cid: str, request: Request, tail: int = 2
 # ---------------- 事件 Webhook 通知 ----------------
 
 @app.get("/api/notifications")
-async def api_notifications(request: Request):
-    require_session(request)
+async def api_notifications(ses: dict = Depends(require_session)):
     return {"notifications": notify.describe_hooks(get_inv().data), "site": site_info()["name"]}
 
 
 @app.post("/api/notifications/{hid}/test")
-async def api_notification_test(hid: str, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
+async def api_notification_test(hid: str, request: Request, ses: dict = Depends(require_csrf)):
     hooks = get_inv().data.get("notifications") or []
     hook = next((h for h in hooks if h.get("id") == hid), None)
     if not hook:
@@ -515,20 +495,12 @@ async def api_notification_test(hid: str, request: Request):
 # ---------------- 只读巡检（端口 / 进程 / 磁盘） ----------------
 
 @app.get("/api/servers/{sid}/diagnostics")
-async def api_diagnostics(sid: str, request: Request):
-    require_session(request)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    try:
-        return await diag.inspect(s)
-    except diag.DiagError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail)
+async def api_diagnostics(sid: str, ses: dict = Depends(require_session)):
+    return await diag.inspect(require_server(sid))
 
 
 @app.get("/api/services")
-async def api_services(request: Request):
-    require_session(request)
+async def api_services(ses: dict = Depends(require_session)):
     now = int(time.time())
     out = []
     for s, svc in get_inv().services():
@@ -548,8 +520,7 @@ async def api_services(request: Request):
 
 
 @app.get("/api/events")
-async def api_events(request: Request, level: str = "", limit: int = 100):
-    require_session(request)
+async def api_events(level: str = "", limit: int = 100, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 300))
     if level in ("critical", "warning", "info"):
         rows = db.q("SELECT * FROM events WHERE level=? ORDER BY id DESC LIMIT ?", (level, limit))
@@ -559,8 +530,7 @@ async def api_events(request: Request, level: str = "", limit: int = 100):
 
 
 @app.get("/api/audit")
-async def api_audit(request: Request, server_id: str = "", limit: int = 100):
-    require_session(request)
+async def api_audit(server_id: str = "", limit: int = 100, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 300))
     if server_id:
         rows = db.q("SELECT * FROM audit WHERE server_id=? ORDER BY id DESC LIMIT ?", (server_id, limit))
@@ -591,19 +561,11 @@ def _unit_action_script(server: dict, unit: str, scope: str, action: str) -> str
 
 
 @app.post("/api/servers/{sid}/units/action")
-async def api_unit_action(sid: str, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    body = await read_json(request)
-    unit = str(body.get("unit", ""))
-    scope = str(body.get("scope", "system"))
-    action = str(body.get("action", ""))
-    if action not in ("restart", "start", "stop"):
-        raise HTTPException(status_code=400, detail="不支持的操作")
-    if not sshutil.valid_unit(unit) or scope not in ("system", "user"):
+async def api_unit_action(sid: str, body: schemas.UnitActionIn, request: Request,
+                          ses: dict = Depends(require_csrf)):
+    s = require_server(sid)
+    unit, scope, action = body.unit, body.scope, body.action
+    if not sshutil.valid_unit(unit):
         raise HTTPException(status_code=400, detail="单元名不合法")
     allowed = {(u["name"], u["scope"]): u for u in get_inv().all_units(s)}
     meta = allowed.get((unit, scope))
@@ -632,16 +594,12 @@ async def api_unit_action(sid: str, request: Request):
 
 
 @app.post("/api/servers/{sid}/run")
-async def api_quick_run(sid: str, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    s = get_inv().server(sid)
-    if not s:
-        raise HTTPException(status_code=404, detail="服务器不存在")
-    body = await read_json(request)
-    idx = body.get("index")
+async def api_quick_run(sid: str, body: schemas.QuickRunIn, request: Request,
+                        ses: dict = Depends(require_csrf)):
+    s = require_server(sid)
+    idx = body.index
     quick = s.get("quick_commands") or []
-    if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < len(quick)):
+    if not (0 <= idx < len(quick)):
         raise HTTPException(status_code=400, detail="快捷命令不存在")
     qc = quick[idx]
     res = await sshutil.run_script(s, qc["cmd"], timeout=30)
@@ -654,8 +612,7 @@ async def api_quick_run(sid: str, request: Request):
 # ---------------- 凭据库 ----------------
 
 @app.get("/api/vault")
-async def api_vault_list(request: Request):
-    require_session(request)
+async def api_vault_list(ses: dict = Depends(require_session)):
     items = vault.list_items()
     cats: list[str] = []
     for it in items:
@@ -665,12 +622,9 @@ async def api_vault_list(request: Request):
 
 
 @app.post("/api/vault")
-async def api_vault_create(request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    body = await read_json(request)
+async def api_vault_create(body: schemas.VaultIn, request: Request, ses: dict = Depends(require_csrf)):
     try:
-        item_id = vault.create_item(body)
+        item_id = vault.create_item(body.model_dump(exclude_unset=True))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     meta = vault.get_meta(item_id) or {}
@@ -680,12 +634,10 @@ async def api_vault_create(request: Request):
 
 
 @app.put("/api/vault/{item_id}")
-async def api_vault_update(item_id: int, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    body = await read_json(request)
+async def api_vault_update(item_id: int, body: schemas.VaultIn, request: Request,
+                           ses: dict = Depends(require_csrf)):
     try:
-        ok = vault.update_item(item_id, body)
+        ok = vault.update_item(item_id, body.model_dump(exclude_unset=True))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not ok:
@@ -697,9 +649,7 @@ async def api_vault_update(item_id: int, request: Request):
 
 
 @app.delete("/api/vault/{item_id}")
-async def api_vault_delete(item_id: int, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
+async def api_vault_delete(item_id: int, request: Request, ses: dict = Depends(require_csrf)):
     meta = vault.get_meta(item_id)
     if not meta:
         raise HTTPException(status_code=404, detail="凭据不存在")
@@ -709,9 +659,7 @@ async def api_vault_delete(item_id: int, request: Request):
 
 
 @app.post("/api/vault/{item_id}/reveal")
-async def api_vault_reveal(item_id: int, request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
+async def api_vault_reveal(item_id: int, request: Request, ses: dict = Depends(require_csrf)):
     it = vault.reveal(item_id)
     if not it:
         raise HTTPException(status_code=404, detail="凭据不存在")
@@ -722,11 +670,9 @@ async def api_vault_reveal(item_id: int, request: Request):
 # ---------------- 设置 ----------------
 
 @app.post("/api/settings/password")
-async def api_change_password(request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    body = await read_json(request)
-    ok, msg = auth.change_password(ses["username"], str(body.get("old", "")), str(body.get("new", "")))
+async def api_change_password(body: schemas.PasswordChangeIn, request: Request,
+                              ses: dict = Depends(require_csrf)):
+    ok, msg = auth.change_password(ses["username"], body.old, body.new)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     db.add_audit(ses["username"], "修改密码", "账号安全", "改密后全部会话失效", client_ip(request))
@@ -736,9 +682,7 @@ async def api_change_password(request: Request):
 
 
 @app.post("/api/settings/2fa/init")
-async def api_2fa_init(request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
+async def api_2fa_init(request: Request, ses: dict = Depends(require_csrf)):
     if ses["totp_enabled"]:
         raise HTTPException(status_code=400, detail="二次验证已开启")
     secret = auth.new_totp_secret()
@@ -750,14 +694,11 @@ async def api_2fa_init(request: Request):
 
 
 @app.post("/api/settings/2fa/enable")
-async def api_2fa_enable(request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    body = await read_json(request)
+async def api_2fa_enable(body: schemas.CodeIn, request: Request, ses: dict = Depends(require_csrf)):
     secret = db.kv_get(f"totp_pending:{ses['user_id']}")
     if not secret:
         raise HTTPException(status_code=400, detail="请先发起绑定")
-    if not auth.verify_totp(secret, str(body.get("code", ""))):
+    if not auth.verify_totp(secret, body.code):
         raise HTTPException(status_code=400, detail="验证码不正确")
     db.ex("UPDATE users SET totp_secret=?, totp_enabled=1 WHERE id=?", (secret, ses["user_id"]))
     db.ex("DELETE FROM kv WHERE key=?", (f"totp_pending:{ses['user_id']}",))
@@ -766,12 +707,9 @@ async def api_2fa_enable(request: Request):
 
 
 @app.post("/api/settings/2fa/disable")
-async def api_2fa_disable(request: Request):
-    ses = require_session(request)
-    check_csrf(request, ses)
-    body = await read_json(request)
+async def api_2fa_disable(body: schemas.PasswordIn, request: Request, ses: dict = Depends(require_csrf)):
     user = db.q1("SELECT * FROM users WHERE id=?", (ses["user_id"],))
-    if not user or not auth.verify_password(str(body.get("password", "")), user["password_hash"]):
+    if not user or not auth.verify_password(body.password, user["password_hash"]):
         raise HTTPException(status_code=400, detail="密码不正确")
     db.ex("UPDATE users SET totp_enabled=0, totp_secret=NULL WHERE id=?", (ses["user_id"],))
     db.ex("DELETE FROM kv WHERE key=?", (f"totp_pending:{ses['user_id']}",))

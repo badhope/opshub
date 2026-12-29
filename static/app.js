@@ -1,4 +1,4 @@
-/* OpsHub 前端 —— 零构建、无依赖（仅本地 xterm.js）。所有交互通过事件委托绑定。 */
+/* OpsHub 前端 —— 零构建；使用本地 vendor 的 xterm.js、ECharts、three.js。所有交互通过事件委托绑定。 */
 'use strict';
 
 // ==========================================================================
@@ -126,10 +126,12 @@ function cnNum(n) {
   const map = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
   return n >= 0 && n <= 10 ? map[n] : String(n);
 }
-function sparkSvg(seed, color) {
-  let x = Math.abs(Math.round(seed * 9301)) % 233280; const pts = [];
-  for (let i = 0; i < 18; i++) { x = (x * 9301 + 49297) % 233280; pts.push([i * (100 / 17), 30 - (x / 233280) * 20 - 4]); }
-  return `<svg class="spark" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts.map(q => q.map(v => v.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>`;
+function sparkSvg(rows, key, color) {
+  const vals = (rows || []).map(p => p && p[key]).filter(v => v != null && Number.isFinite(Number(v))).map(Number);
+  if (vals.length < 2) return '<div class="spark spark-empty">等待采样</div>';
+  const min = Math.min(...vals), max = Math.max(...vals), span = max - min || 1;
+  const pts = vals.map((v, i) => [i * (100 / (vals.length - 1)), 30 - ((v - min) / span) * 20 - 4]);
+  return `<svg class="spark" viewBox="0 0 100 34" preserveAspectRatio="none" role="img" aria-label="最近 ${vals.length} 次采样：当前 ${pct(vals[vals.length - 1])}，最低 ${pct(min)}，最高 ${pct(max)}"><polyline points="${pts.map(q => q.map(v => v.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>`;
 }
 function loginSkySvg() {
   let seed = 7; const dots = [];
@@ -862,7 +864,7 @@ function serverDetailHtml(d, tab, auditItems) {
       <h1>${esc(d.name)} ${online ? '<span class="pill ok"><span class="dot ok"></span>运行中</span>' : '<span class="pill bad"><span class="dot bad"></span>离线</span>'}</h1>
       <div class="hero-desc">${esc(d.desc || '')}</div>
       <div class="hero-meta">
-        <span class="chip">${esc(d.provider || '')}${d.region ? ' · ' + esc(d.region) : ''}</span>
+        ${(d.provider || d.region) ? `<span class="chip">${esc(d.provider || '')}${d.region ? (d.provider ? ' · ' : '') + esc(d.region) : ''}</span>` : ''}
         <span class="chip mono">${esc(d.host)}${d.port && d.port !== 22 ? ':' + d.port : ''}</span>
         <span class="chip">${esc((d.os || d.os_hint || 'Linux').replace(' LTS', ''))}</span>
         ${d.spec ? `<span class="chip">${esc(d.spec)}</span>` : ''}
@@ -899,7 +901,6 @@ function nodeFallbackSvg(d) {
 function overviewTabHtml(d) {
   const memSub = d.mem_total_kb ? `${fmtKB(d.mem_used_kb)} / ${fmtKB(d.mem_total_kb)}` : '—';
   const diskSub = d.disk_total_kb ? `${fmtKB(d.disk_used_kb)} / ${fmtKB(d.disk_total_kb)}` : '—';
-  const seed = String(d.id || 'x').split('').reduce((a, c) => a + c.charCodeAt(0), 0);
   const info = [
     ['主机名', d.hostname || '—'], ['操作系统', d.os || d.os_hint || '—'],
     ['内核版本', d.kernel || '—'], ['CPU 核心', d.cores != null ? d.cores + ' 核' : '—'],
@@ -917,9 +918,9 @@ function overviewTabHtml(d) {
   const quick = (d.quick_commands || []).map((q, i) => `<button class="btn sm" data-action="quick-run" data-index="${i}">${esc(q.label)}</button>`).join('');
   const events = (d.events || []).map(e => `<div class="ev-item"><span class="dot ${eventDot(e.level)}"></span><div class="ev-msg">${esc(e.message)}</div><div class="ev-time">${timeAgo(e.ts)}</div></div>`).join('');
   return `<div class="metric-tiles">
-      <div class="metric-tile"><div class="mt-top">${icon('cpu', 14)}<span>CPU 使用率</span></div><div class="mt-val">${pct(d.cpu)}</div><div class="mt-sub">${d.cores ? d.cores + ' 核心 · ' : ''}负载 ${d.load1 ?? '—'}</div>${sparkSvg(seed * 3 + 1, '#d2921f')}${bar(d.cpu)}</div>
-      <div class="metric-tile"><div class="mt-top">${icon('memory', 14)}<span>内存</span></div><div class="mt-val">${pct(d.mem_pct)}</div><div class="mt-sub">${memSub}</div>${sparkSvg(seed * 5 + 2, '#0f9d82')}${bar(d.mem_pct)}</div>
-      <div class="metric-tile"><div class="mt-top">${icon('disk', 14)}<span>磁盘</span></div><div class="mt-val">${pct(d.disk_pct)}</div><div class="mt-sub">${diskSub}</div>${sparkSvg(seed * 7 + 3, '#8ea2ad')}${bar(d.disk_pct)}</div>
+      <div class="metric-tile"><div class="mt-top">${icon('cpu', 14)}<span>CPU 使用率</span></div><div class="mt-val">${pct(d.cpu)}</div><div class="mt-sub">${d.cores ? d.cores + ' 核心 · ' : ''}负载 ${d.load1 ?? '—'}</div>${sparkSvg(d.spark, 'cpu', '#d2921f')}${bar(d.cpu)}</div>
+      <div class="metric-tile"><div class="mt-top">${icon('memory', 14)}<span>内存</span></div><div class="mt-val">${pct(d.mem_pct)}</div><div class="mt-sub">${memSub}</div>${sparkSvg(d.spark, 'mem_pct', '#0f9d82')}${bar(d.mem_pct)}</div>
+      <div class="metric-tile"><div class="mt-top">${icon('disk', 14)}<span>磁盘</span></div><div class="mt-val">${pct(d.disk_pct)}</div><div class="mt-sub">${diskSub}</div>${sparkSvg(d.spark, 'disk_pct', '#8ea2ad')}${bar(d.disk_pct)}</div>
     </div>
     <div class="detail-grid">
       <div class="detail-main">

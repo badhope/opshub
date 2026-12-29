@@ -1,168 +1,224 @@
-"""读取 inventory.yml（ops 的单一事实源）。"""
+"""读取 inventory.yml（ops 的单一事实源；Pydantic v2 模型校验并归一化）。"""
 from __future__ import annotations
 
 import os
 import re
 import threading
 from pathlib import Path
+from typing import Any, Literal
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 DATA_DIR = Path(os.environ.get("OPSHUB_DATA", "/opt/opshub"))
 INVENTORY_PATH = Path(os.environ.get("OPSHUB_INVENTORY", str(DATA_DIR / "inventory.yml")))
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 UNIT_RE = re.compile(r"^[A-Za-z0-9@_.:\-]+$")
+ID_PAT = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+UNIT_PAT = r"^[A-Za-z0-9@_.:\-]+$"
 
 
-def _norm_units(raw_units, where: str) -> list[dict]:
-    if not isinstance(raw_units, list):
-        raise ValueError(f"{where}: units 必须是列表")
-    out: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-    for raw in raw_units:
-        if isinstance(raw, str):
-            name, scope, control, label = raw.strip(), "system", True, ""
-        elif isinstance(raw, dict):
-            name = str(raw.get("name") or "").strip()
-            scope = str(raw.get("scope") or "system")
-            control = bool(raw.get("control", True))
-            label = str(raw.get("label") or "")
-        else:
-            raise ValueError(f"{where}: units 条目必须是字符串或映射")
+def _clean_error(e: ValidationError, prefix: str = "") -> ValueError:
+    parts = []
+    for err in e.errors():
+        msg = str(err.get("msg") or "校验失败").removeprefix("Value error, ")
+        loc = ".".join(str(x) for x in err.get("loc", ()) if x != "__root__")
+        msg = f"{loc}: {msg}" if loc else msg
+        if msg not in parts:
+            parts.append(msg)
+    text = f"{prefix}: {'；'.join(parts)}" if prefix else ("；".join(parts) or "校验失败")
+    return ValueError(text)
+
+
+class Loose(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class UnitModel(Loose):
+    name: str = Field(pattern=UNIT_PAT)
+    scope: Literal["system", "user"] = "system"
+    control: bool = True
+    label: str = ""
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name(cls, v: Any) -> str:
+        name = str(v or "").strip()
         if not UNIT_RE.match(name):
-            raise ValueError(f"{where}: 非法 systemd 单元名 {name!r}")
-        if scope not in ("system", "user"):
-            raise ValueError(f"{where}: 单元 {name} 的 scope 只能是 system/user")
-        if (name, scope) in seen:
-            continue
-        seen.add((name, scope))
-        out.append({"name": name, "scope": scope, "control": control, "label": label})
-    return out
+            raise ValueError(f"非法 systemd 单元名 {name!r}")
+        return name
 
 
-def _norm_notifications(raw) -> list[dict]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError("notifications 必须是列表")
-    out: list[dict] = []
-    seen: set[str] = set()
-    for idx, item in enumerate(raw, 1):
-        if not isinstance(item, dict):
-            raise ValueError("notifications 条目必须是映射")
-        hid = str(item.get("id") or f"hook-{idx}").strip()
-        if not ID_RE.match(hid):
-            raise ValueError(f"notifications id 非法：{hid!r}")
-        if hid in seen:
-            raise ValueError(f"notifications id 重复：{hid}")
-        seen.add(hid)
-        url = str(item.get("url") or "").strip()
-        if not url.startswith(("http://", "https://")):
-            raise ValueError(f"notification {hid}: url 必须是 http(s) 地址")
-        events = item.get("events") or []
-        if not isinstance(events, list) or any(not isinstance(e, str) for e in events):
-            raise ValueError(f"notification {hid}: events 必须是字符串列表")
-        headers = item.get("headers") or {}
-        if not isinstance(headers, dict):
-            raise ValueError(f"notification {hid}: headers 必须是映射")
-        out.append({
-            "id": hid,
-            "url": url,
-            "events": [e.strip() for e in events if e.strip()],
-            "headers": {str(k): str(v) for k, v in headers.items()},
-            "enabled": bool(item.get("enabled", True)),
-        })
-    return out
+class NotificationModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    url: str = Field(pattern=r"^https?://")
+    events: list[str] = Field(default_factory=list)
+    headers: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+
+    @field_validator("id", "url", mode="before")
+    @classmethod
+    def _strip(cls, v: Any) -> str:
+        return str(v or "").strip()
+
+    @field_validator("events", mode="before")
+    @classmethod
+    def _events(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        if not isinstance(v, list) or any(not isinstance(e, str) for e in v):
+            raise ValueError("events 必须是字符串列表")
+        return [e.strip() for e in v if e.strip()]
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _headers(cls, v: Any) -> dict[str, str]:
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise ValueError("headers 必须是映射")
+        return {str(k): str(x) for k, x in v.items()}
 
 
-def _norm_server(raw: dict) -> dict:
-    if not isinstance(raw, dict):
-        raise ValueError("servers 条目必须是映射")
-    s = dict(raw)
-    sid = str(s.get("id") or "").strip()
-    if not ID_RE.match(sid):
-        raise ValueError(f"server id 非法：{raw.get('id')!r}（仅允许字母数字、_、-，1-64 位）")
-    s["id"] = sid
-    host = str(s.get("host") or "").strip()
-    if not host:
-        raise ValueError(f"server {sid}: 缺少 host")
-    s["host"] = host
-    s["name"] = str(s.get("name") or sid)
-    s["user"] = str(s.get("user") or "root")
-    s["transport"] = str(s.get("transport") or "ssh")
-    if s["transport"] not in ("ssh", "local"):
-        raise ValueError(f"server {sid}: transport 只能是 ssh 或 local")
-    try:
-        s["port"] = int(s.get("port", 22))
-        if not 1 <= s["port"] <= 65535:
-            raise ValueError
-    except (TypeError, ValueError):
-        raise ValueError(f"server {sid}: port 非法") from None
-    if s.get("ssh_port") is not None:
-        try:
-            s["ssh_port"] = int(s["ssh_port"])
-            if not 1 <= s["ssh_port"] <= 65535:
-                raise ValueError
-        except (TypeError, ValueError):
-            raise ValueError(f"server {sid}: ssh_port 非法") from None
-    s["sudo"] = bool(s.get("sudo", False))
-    s["enabled"] = bool(s.get("enabled", True))
-    for key in ("os_hint", "spec", "short", "provider", "desc"):
-        s[key] = str(s.get(key) or "")
-    if "tags" in s and not isinstance(s["tags"], list):
-        raise ValueError(f"server {sid}: tags 必须是列表")
-    s["tags"] = [str(t) for t in (s.get("tags") or [])]
-    s["units"] = _norm_units(s.get("units") or [], f"server {sid}")
+class ServiceModel(Loose):
+    id: str = Field(default="", pattern=ID_PAT)
+    name: str = ""
+    unit: str | None = Field(default=None, pattern=UNIT_PAT)
+    unit_scope: Literal["system", "user"] = "system"
+    health_url: str = ""
+    link: str = ""
+    desc: str = ""
+    expect_status: list[int] | None = None
 
-    raw_services = s.get("services") or []
-    if not isinstance(raw_services, list):
-        raise ValueError(f"server {sid}: services 必须是列表")
-    services: list[dict] = []
-    seen_svc: set[str] = set()
-    for svc in raw_services:
-        if not isinstance(svc, dict):
-            raise ValueError(f"server {sid}: services 条目必须是映射")
-        svc = dict(svc)
-        svcid = str(svc.get("id") or svc.get("name") or "").strip()
-        if not ID_RE.match(svcid):
-            raise ValueError(f"server {sid}: service id 非法 {svcid!r}")
-        if svcid in seen_svc:
-            raise ValueError(f"server {sid}: service id 重复 {svcid}")
-        seen_svc.add(svcid)
-        svc["id"] = svcid
-        svc["name"] = str(svc.get("name") or svcid)
-        scope = str(svc.get("unit_scope") or "system")
-        if scope not in ("system", "user"):
-            raise ValueError(f"server {sid}/{svcid}: unit_scope 只能是 system/user")
-        svc["unit_scope"] = scope
-        if svc.get("unit") and not UNIT_RE.match(str(svc["unit"])):
-            raise ValueError(f"server {sid}/{svcid}: 非法 systemd 单元名 {svc['unit']!r}")
-        url = str(svc.get("health_url") or "").strip()
-        if url and not url.startswith(("http://", "https://")):
-            raise ValueError(f"server {sid}/{svcid}: health_url 必须是 http(s) 地址")
-        svc["health_url"] = url
-        svc["link"] = str(svc.get("link") or "")
-        svc["desc"] = str(svc.get("desc") or "")
-        es = svc.get("expect_status")
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("services 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or d.get("name") or "").strip()
+        d["name"] = str(d.get("name") or d["id"])
+        d["unit_scope"] = str(d.get("unit_scope") or "system")
+        d["health_url"] = str(d.get("health_url") or "").strip()
+        d["link"], d["desc"] = str(d.get("link") or ""), str(d.get("desc") or "")
+        d["unit"] = str(d.get("unit") or "").strip() or None
+        es = d.get("expect_status")
         if isinstance(es, int):
-            svc["expect_status"] = [es]
+            d["expect_status"] = [es]
         elif isinstance(es, str) and es.strip().isdigit():
-            svc["expect_status"] = [int(es.strip())]
+            d["expect_status"] = [int(es.strip())]
         elif isinstance(es, (list, tuple)):
-            svc["expect_status"] = [int(x) if isinstance(x, str) and x.strip().isdigit() else x for x in es]
-        services.append(svc)
-    s["services"] = services
+            d["expect_status"] = [int(x) if str(x).strip().isdigit() else x for x in es]
+        else:
+            d["expect_status"] = None
+        return d
 
-    raw_quick = s.get("quick_commands") or []
-    if not isinstance(raw_quick, list):
-        raise ValueError(f"server {sid}: quick_commands 必须是列表")
-    quick: list[dict] = []
-    for qc in raw_quick:
-        if not isinstance(qc, dict) or not str(qc.get("cmd") or "").strip():
-            raise ValueError(f"server {sid}: quick_commands 条目需要 cmd")
-        quick.append({"label": str(qc.get("label") or "快捷命令"), "cmd": str(qc["cmd"])})
-    s["quick_commands"] = quick
-    return s
+    @field_validator("health_url")
+    @classmethod
+    def _http(cls, v: str) -> str:
+        if v and not v.startswith(("http://", "https://")):
+            raise ValueError("health_url 必须是 http(s) 地址")
+        return v
+
+
+class QuickCommandModel(BaseModel):
+    label: str = "快捷命令"
+    cmd: str
+
+
+class ServerModel(Loose):
+    id: str = Field(pattern=ID_PAT)
+    host: str = ""
+    name: str = ""
+    user: str = "root"
+    transport: Literal["ssh", "local"] = "ssh"
+    port: int = Field(22, ge=1, le=65535)
+    ssh_port: int | None = Field(None, ge=1, le=65535)
+    sudo: bool = False
+    enabled: bool = True
+    os_hint: str = ""
+    spec: str = ""
+    short: str = ""
+    provider: str = ""
+    desc: str = ""
+    tags: list[str] = Field(default_factory=list)
+    units: list[UnitModel] = Field(default_factory=list)
+    services: list[ServiceModel] = Field(default_factory=list)
+    quick_commands: list[QuickCommandModel] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("servers 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["host"] = str(d.get("host") or "").strip()
+        d["name"] = str(d.get("name") or d["id"])
+        d["user"], d["transport"] = str(d.get("user") or "root"), str(d.get("transport") or "ssh")
+        return d
+
+    @field_validator("os_hint", "spec", "short", "provider", "desc", mode="before")
+    @classmethod
+    def _text(cls, v: Any) -> str:
+        return str(v or "")
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _tags(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("tags 必须是列表")
+        return [str(t) for t in v]
+
+    @field_validator("units", mode="before")
+    @classmethod
+    def _units(cls, v: Any) -> list[dict]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("units 必须是列表")
+        out, seen = [], set()
+        for raw in v:
+            if isinstance(raw, str):
+                item = {"name": raw.strip(), "scope": "system", "control": True, "label": ""}
+            elif isinstance(raw, dict):
+                item = {"name": str(raw.get("name") or "").strip(), "scope": str(raw.get("scope") or "system"),
+                        "control": bool(raw.get("control", True)), "label": str(raw.get("label") or "")}
+            else:
+                raise ValueError("units 条目必须是字符串或映射")
+            key = (item["name"], item["scope"])
+            if key not in seen:
+                seen.add(key)
+                out.append(item)
+        return out
+
+    @field_validator("quick_commands", mode="before")
+    @classmethod
+    def _quick(cls, v: Any) -> list[dict]:
+        if v is None:
+            return []
+        if not isinstance(v, list):
+            raise ValueError("quick_commands 必须是列表")
+        out = []
+        for qc in v:
+            if not isinstance(qc, dict) or not str(qc.get("cmd") or "").strip():
+                raise ValueError("quick_commands 条目需要 cmd")
+            out.append({"label": str(qc.get("label") or "快捷命令"), "cmd": str(qc["cmd"])})
+        return out
+
+    @model_validator(mode="after")
+    def _check(self) -> "ServerModel":
+        if not self.host:
+            raise ValueError(f"server {self.id}: 缺少 host")
+        seen: set[str] = set()
+        for svc in self.services:
+            if svc.id in seen:
+                raise ValueError(f"server {self.id}: service id 重复 {svc.id}")
+            seen.add(svc.id)
+        return self
+
 
 class Inventory:
     def __init__(self, path: Path | None = None):
@@ -180,21 +236,49 @@ class Inventory:
         raw_servers = data.get("servers") or []
         if not isinstance(raw_servers, list):
             raise ValueError("inventory.servers 必须是列表")
-        servers = [_norm_server(s) for s in raw_servers]
-        seen_ids: set[str] = set()
-        for srv in servers:
+        servers, seen_ids = [], set()
+        for idx, raw in enumerate(raw_servers, 1):
+            try:
+                srv = ServerModel.model_validate(raw).model_dump(exclude_none=True)
+            except ValidationError as e:
+                prefix = f"server {raw.get('id')}" if isinstance(raw, dict) and raw.get("id") else f"servers[{idx}]"
+                raise _clean_error(e, prefix) from None
             if srv["id"] in seen_ids:
                 raise ValueError(f"server id 重复：{srv['id']}")
             seen_ids.add(srv["id"])
+            servers.append(srv)
         data["servers"] = servers
         certs = data.get("certificates") or []
         if not isinstance(certs, list) or any(not isinstance(c, str) or not c.strip() for c in certs):
             raise ValueError("inventory.certificates 必须是域名（字符串）列表")
         data["certificates"] = [c.strip() for c in certs]
-        data["notifications"] = _norm_notifications(data.get("notifications"))
+        data["notifications"] = self._notifications(data.get("notifications"))
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)
+
+    @staticmethod
+    def _notifications(raw: Any) -> list[dict]:
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ValueError("notifications 必须是列表")
+        out, seen = [], set()
+        for idx, item in enumerate(raw, 1):
+            if not isinstance(item, dict):
+                raise ValueError("notifications 条目必须是映射")
+            d = dict(item)
+            if not str(d.get("id") or "").strip():
+                d["id"] = f"hook-{idx}"
+            try:
+                model = NotificationModel.model_validate(d)
+            except ValidationError as e:
+                raise _clean_error(e, "notifications") from None
+            if model.id in seen:
+                raise ValueError(f"notifications id 重复：{model.id}")
+            seen.add(model.id)
+            out.append(model.model_dump())
+        return out
 
     def maybe_reload(self) -> None:
         try:
@@ -218,17 +302,10 @@ class Inventory:
         return [s for s in self.data["servers"] if include_disabled or s.get("enabled", True)]
 
     def server(self, sid: str) -> dict | None:
-        for s in self.data["servers"]:
-            if s["id"] == sid:
-                return s
-        return None
+        return next((s for s in self.data["servers"] if s["id"] == sid), None)
 
     def services(self) -> list[tuple[dict, dict]]:
-        out = []
-        for s in self.servers():
-            for svc in s.get("services", []):
-                out.append((s, svc))
-        return out
+        return [(s, svc) for s in self.servers() for svc in s.get("services", [])]
 
     @staticmethod
     def service_key(server_id: str, svc_id: str) -> str:
@@ -238,30 +315,21 @@ class Inventory:
         """合并 units 与 services 里声明的 unit，去重。"""
         seen = {}
         for u in server.get("units", []):
-            if isinstance(u, str):
-                item = {"name": u, "scope": "system", "control": True, "label": ""}
-            else:
-                item = {
-                    "name": u["name"],
-                    "scope": u.get("scope", "system"),
-                    "control": u.get("control", True),
-                    "label": u.get("label", ""),
-                }
+            item = {"name": u, "scope": "system", "control": True, "label": ""} if isinstance(u, str) else {
+                "name": u["name"], "scope": u.get("scope", "system"), "control": u.get("control", True),
+                "label": u.get("label", "")}
             seen[(item["name"], item["scope"])] = item
         for svc in server.get("services", []):
             unit = svc.get("unit")
-            if unit:
-                key = (unit, svc.get("unit_scope", "system"))
-                if key not in seen:
-                    seen[key] = {
-                        "name": unit,
-                        "scope": svc.get("unit_scope", "system"),
-                        "control": svc.get("control", True),
-                        "label": svc.get("name", ""),
-                        "service_id": svc.get("id"),
-                    }
-                else:
-                    seen[key].setdefault("service_id", svc.get("id"))
+            if not unit:
+                continue
+            key = (unit, svc.get("unit_scope", "system"))
+            if key not in seen:
+                seen[key] = {"name": unit, "scope": svc.get("unit_scope", "system"),
+                             "control": svc.get("control", True), "label": svc.get("name", ""),
+                             "service_id": svc.get("id")}
+            else:
+                seen[key].setdefault("service_id", svc.get("id"))
         return list(seen.values())
 
     def cert_hosts(self) -> list[str]:
