@@ -9,7 +9,6 @@ import sshutil
 
 ACTIONS = ("start", "stop", "restart")
 CONTAINER_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 MAX_LOGS = 96 * 1024
 
 
@@ -183,7 +182,7 @@ async def container_logs(server: dict, container_id: str, tail: int = 200) -> di
         if res.rc == 127 or "docker: command not found" in err.lower():
             raise ContainerError(502, "该服务器未安装 Docker")
         raise ContainerError(502, _err_line(res))
-    text = ANSI_RE.sub("", (res.out or "") + (res.err or ""))
+    text = (res.out or "") + (res.err or "")
     truncated = len(text.encode("utf-8", "ignore")) > MAX_LOGS
     if truncated:
         raw = text.encode("utf-8", "ignore")[-MAX_LOGS:]

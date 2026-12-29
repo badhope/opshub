@@ -61,7 +61,7 @@ def check_static(report: Report) -> None:
     required_static = [
         "app.js", "app.css", "ops3d.js", "opsfx.js", "sw.js",
         "vendor/xterm.js", "vendor/xterm-addon-fit.js", "vendor/xterm.css",
-        "vendor/echarts.min.js", "vendor/three.module.min.js", "vendor/three.LICENSE.txt",
+        "vendor/echarts.min.js", "vendor/fuse.min.js", "vendor/three.module.min.js", "vendor/three.LICENSE.txt",
         "textures/sky.jpg", "textures/ceramic.jpg", "textures/ceramic-normal.jpg",
         "textures/gold.jpg", "textures/gold-normal.jpg", "textures/vent.jpg", "textures/vent-normal.jpg",
     ]
@@ -69,7 +69,7 @@ def check_static(report: Report) -> None:
     if missing_static:
         report.err("静态资源缺失：" + ", ".join(missing_static) + "（请完整部署 static/ 目录）")
     else:
-        report.ok("静态资源齐全（xterm.js / ECharts / three.js 与 7 张高清贴图）")
+        report.ok("静态资源齐全（xterm.js / ECharts / Fuse.js / three.js 与 7 张高清贴图）")
 
 
 def check_server_placeholders(report: Report, servers: list[dict], certs: list[str]) -> None:
@@ -137,7 +137,7 @@ def main() -> int:
     else:
         r.err(f"需要 Python 3.11+，当前 {sys.version.split()[0]}")
     missing = []
-    for mod in ("fastapi", "uvicorn", "httpx", "yaml", "cryptography", "asyncssh", "pyotp", "argon2", "ptyprocess", "segno", "pydantic", "dotenv"):
+    for mod in ("fastapi", "uvicorn", "httpx", "yaml", "cryptography", "asyncssh", "pyotp", "argon2", "ptyprocess", "segno", "pydantic", "dotenv", "pygments"):
         try:
             __import__(mod)
         except Exception:

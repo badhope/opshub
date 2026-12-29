@@ -447,6 +447,9 @@ svg { display: block; }
 .file-note { padding: 10px 14px; border-top: 1px solid var(--line); }
 .file-preview-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .file-preview { max-height: 52vh; font-size: 11px; }
+.file-highlight { background: #06101a; color: #d6e4ea; padding: 13px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,.08); overflow: auto; white-space: pre; tab-size: 2; font-family: var(--mono); font-size: 11px; line-height: 1.7; outline: none; }
+.ctr-log-term { height: min(58vh, 520px); background: #06101a; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; padding: 10px 8px 6px 10px; overflow: hidden; }
+.ctr-log-term .xterm { height: 100%; }
 
 /* ============ 服务状态 / 事件 / 审计 ============ */
 .group-label { display: flex; align-items: center; gap: 8px; margin: 18px 0 10px; font-family: var(--serif); font-size: 16px; font-weight: 700; color: var(--ink); }

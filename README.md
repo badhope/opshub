@@ -2,7 +2,7 @@
 
 一个部署在单台服务器上的轻量云控制台：把散落在不同机房的服务器收进一个网页里，看状态、看监控、连 Web 终端、控制 systemd 与 Docker 容器、收告警、管加密凭据；总览与节点页带真实数据驱动的 3D 观测核心和高清动态背景。
 
-- 版本：**v1.13.0**
+- 版本：**v1.14.0**
 - 形态：FastAPI + SQLite + 零构建原生前端（xterm.js、ECharts、three.js 本地打包），单进程、单文件数据库、无需在被管机安装 agent
 - 适用：个人 / 小团队的多服务器运维；一台入口机通过 SSH 纳管其余机器，自带 PWA 与零依赖 Android WebView 壳
 - 协议：MIT
@@ -15,7 +15,7 @@
 |---|---|
 | 总览 | 服务器在线数 / 服务健康数 / 24h 事件 / 最早证书到期；3D 观测核心（真实节点刀片阵列，可拖拽旋转、悬停查看数据、点击进入节点；降级为 SVG 星座图）、资源仪表卡、服务健康与最近事件 |
 | 云服务器 | 列表（搜索 / 状态筛选）、CPU / 内存 / 磁盘 / 负载 / 运行时长 / 采集延迟 |
-| 服务器详情 | 概览（含 3D 节点核心，三环实时映射 CPU / 内存 / 磁盘）、监控曲线（1h / 6h / 24h / 72h，ECharts 本地渲染）、systemd 服务启停、Docker 容器（列表 / 启停 / 重启 / 日志）、只读文件浏览/预览/下载、Web 终端、操作记录 |
+| 服务器详情 | 概览（含 3D 节点核心，三环实时映射 CPU / 内存 / 磁盘）、监控曲线（1h / 6h / 24h / 72h，ECharts 本地渲染）、systemd 服务启停、Docker 容器（列表 / 启停 / 重启 / ANSI 着色日志）、只读文件浏览/预览（Pygments 语法高亮）/下载、Web 终端、操作记录 |
 | 服务状态 | 所有声明了 `health_url` 的应用服务健康检查、24h 可用率与响应延迟 |
 | 事件告警 | 服务器离线/恢复、服务异常/恢复、证书临期；状态翻转才记录，带冷却去重；可选 Webhook 推送 |
 | 操作审计 | 登录、退出、单元启停、快捷命令、打开终端、改密、二次验证、凭据增删改查、文件下载，统一留痕；支持搜索 |
@@ -168,7 +168,7 @@ servers:
 
 ```
 backend/        FastAPI 应用（app.py / schemas.py / collector.py / auth.py / db.py / inventory.py / metrics.py / sshutil.py / files.py / containers.py / diag.py / notify.py / vault.py / vault_import.py）
-static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、three.module.min.js + 许可证）
+static/         index.html / app.css / app.js / ops3d.js / opsfx.js / sw.js / manifest.webmanifest / textures（高清贴图与法线图）/ vendor（xterm.js、xterm-addon-fit、echarts.min.js、fuse.min.js、three.module.min.js + 许可证）
 config/         inventory.example.yml（模板）；真实 inventory.yml 与 inventory.local.yml 已被 git 忽略
 deploy/         opshub.service、nginx-opshub.conf.example、opshub.env.example
 android/        零依赖 Android WebView 壳源码与 build_apk.sh
@@ -192,7 +192,9 @@ SECURITY.md     漏洞报告与部署安全底线
 | 凭据加密 | cryptography.Fernet | AES-128-CBC + HMAC，密钥独立存放 0600 |
 | 监控图表 | Apache ECharts 5.5.1 | 本地 `static/vendor/echarts.min.js`（Apache-2.0，附 LICENSE） |
 | 3D 观测核心 | three.js r160 | 本地 `static/vendor/three.module.min.js`（MIT，附 LICENSE）；PBR 贴图放 `static/textures/`，不请求外部 CDN |
-| Web 终端前端 | xterm.js 5.3 + fit addon | 本地 vendor，附 `xterm.LICENSE.txt` |
+| Web 终端 / 日志前端 | xterm.js 5.3 + fit addon | 本地 vendor，附 `xterm.LICENSE.txt`；终端交互与容器日志只读着色（保留 Docker ANSI 颜色） |
+| 模糊搜索 | Fuse.js 7.1.0 | 本地 `static/vendor/fuse.min.js`（Apache-2.0，附 `fuse.LICENSE.txt`）；服务器、审计、凭据与命令面板支持模糊匹配 |
+| 文件语法高亮 | Pygments | 服务端只读高亮（monokai、仅 ≤64 KB、HTML 转义），未知类型降级纯文本 |
 | 配置 / 数据库 | PyYAML / SQLite 标准库 | SQLite 单文件 + WAL，每日在线备份保留 7 天；表结构与查询保持轻量封装 |
 
 刻意保留的轻量边界：前端零构建原生 JS SPA；采集只通过 SSH 执行一段只读 POSIX 脚本，不在被管机安装 agent 或 psutil。已评估但不引入的生态：SQLAlchemy/Alembic（单文件 SQLite 与固定表结构，封装已够小）、Docker Python SDK（远端无 agent，CLI 更通用）、Workbox（当前 service worker 仅网络优先 + 离线回退约 54 行）、UI 组件库（会引入构建链并推翻现有「夜间观测站」视觉）。服务器概览的 CPU/内存/磁盘迷你趋势来自 `/api/servers/{sid}` 返回的最近 20 次真实 `metrics` 采样。
@@ -229,11 +231,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.13.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.14.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11300` / `versionName 1.13.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11400` / `versionName 1.14.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名/应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 

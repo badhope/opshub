@@ -55,7 +55,7 @@ const S = {
   fileServerId: '', filePath: '/', fileSeq: 0, filePreviewSeq: 0,
   vault: null, vaultSecrets: {}, vaultFilter: 'all', vaultQuery: '', auditQuery: '',
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
-  notifications: null,
+  notifications: null, logTerm: null,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   site: { name: 'OpsHub' },
 };
@@ -122,6 +122,15 @@ function fmtBytes(n) {
 function barCls(v) { return v == null ? '' : v >= 88 ? 'bad' : v >= 72 ? 'warn' : ''; }
 function bar(v) { const w = Math.max(0, Math.min(100, v || 0)); return `<div class="progress ${barCls(v)}"><i style="width:${w}%"></i></div>`; }
 function truncate(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function fuzzyFilter(items, query, keys, threshold = 0.42) {
+  const q = String(query || '').trim();
+  if (!q) return items;
+  if (typeof Fuse === 'undefined') {
+    const low = q.toLowerCase();
+    return items.filter(it => keys.some(k => String(it[k] || '').toLowerCase().includes(low)));
+  }
+  return new Fuse(items, { keys, threshold, ignoreLocation: true, minMatchCharLength: 1 }).search(q).map(r => r.item);
+}
 function cnNum(n) {
   const map = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
   return n >= 0 && n <= 10 ? map[n] : String(n);
@@ -210,9 +219,14 @@ function toast(msg, type = '') {
   setTimeout(() => { t.style.transition = 'opacity .3s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 320); }, 3200);
 }
 
-function closeModal() { S.filePreviewSeq += 1; $('#modal-root').innerHTML = ''; if (S._modalResolve) { S._modalResolve(false); S._modalResolve = null; } }
+function disposeLogTerm() {
+  if (S.logTerm) { try { S.logTerm.dispose(); } catch (e) {} S.logTerm = null; }
+}
+
+function closeModal() { S.filePreviewSeq += 1; disposeLogTerm(); $('#modal-root').innerHTML = ''; if (S._modalResolve) { S._modalResolve(false); S._modalResolve = null; } }
 
 function openModal({ title = '', html = '', foot = '', wide = false }) {
+  disposeLogTerm();
   $('#modal-root').innerHTML = `<div class="modal-mask" data-modal-mask>
     <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
       <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('x', 16)}</button></div>
@@ -239,6 +253,38 @@ function outputModal(title, output, ok = true) {
     html: `<div style="padding-bottom:8px">${ok ? '<span class="pill ok">执行成功</span>' : '<span class="pill bad">执行失败</span>'}</div><pre class="output-block">${esc(output || '（无输出）')}</pre>`,
     foot: `<button class="btn primary" data-action="close-modal">关闭</button>`,
   });
+}
+
+function logModal(title, metaHtml, text) {
+  openModal({
+    title, wide: true,
+    html: `${metaHtml}<div id="ctr-log-term" class="ctr-log-term"></div>`,
+    foot: `<button class="btn primary" data-action="close-modal">关闭</button>`,
+  });
+  const el = $('#ctr-log-term');
+  if (!el) return;
+  if (typeof Terminal === 'undefined') {
+    el.className = '';
+    el.innerHTML = `<pre class="output-block ctr-logs">${esc(text || '（暂无日志输出）')}</pre>`;
+    return;
+  }
+  const term = new Terminal({
+    convertEol: true, disableStdin: true, cursorBlink: false, fontSize: 12, lineHeight: 1.25, scrollback: 5000,
+    theme: {
+      background: '#06101a', foreground: '#d9e6eb', cursor: '#f2b441', selectionBackground: 'rgba(242,180,68,.26)',
+      black: '#06101a', red: '#ff7b70', green: '#63e2c1', yellow: '#f2b441', blue: '#7ab8ff',
+      magenta: '#c7a5ff', cyan: '#6fe0e6', white: '#d9e6eb', brightBlack: '#5f7684', brightRed: '#ff9d93',
+      brightGreen: '#8ff0da', brightYellow: '#ffd580', brightBlue: '#a4d0ff', brightMagenta: '#dfc7ff', brightCyan: '#9beef2', brightWhite: '#f4f8fa',
+    },
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit); term.open(el);
+  const fitNow = () => { try { fit.fit(); } catch (e) {} };
+  setTimeout(fitNow, 30);
+  term.write('\x1b[?25l' + (text || '（暂无日志输出）\r\n'));
+  const onResize = () => fitNow();
+  window.addEventListener('resize', onResize);
+  S.logTerm = { dispose: () => { window.removeEventListener('resize', onResize); try { term.dispose(); } catch (e) {} } };
 }
 
 // ==========================================================================
@@ -721,15 +767,12 @@ function updateDashboardLive() {
 // 云服务器列表
 // ==========================================================================
 function filteredServers() {
-  const list = (S.overview && S.overview.servers) || [];
-  const q = S.srvQuery.trim().toLowerCase();
-  return list.filter(s => {
+  const list = ((S.overview && S.overview.servers) || []).filter(s => {
     if (S.srvFilter === 'online' && !s.online) return false;
     if (S.srvFilter === 'offline' && s.online) return false;
-    if (!q) return true;
-    const hay = [s.name, s.host, s.hostname, s.provider, s.region, s.os, (s.tags || []).join(' '), s.desc].join(' ').toLowerCase();
-    return hay.includes(q);
+    return true;
   });
+  return fuzzyFilter(list, S.srvQuery, ['name', 'host', 'hostname', 'provider', 'region', 'os', 'desc', 'tags'], 0.55);
 }
 
 function serversTableView(list) {
@@ -1326,9 +1369,11 @@ async function openFilePreview(d, path) {
     const dl = `/api/servers/${encodeURIComponent(d.id)}/files/download?path=${encodeURIComponent(path)}`;
     const body = res.binary
       ? `<div class="empty"><b>二进制文件</b>无法在网页中预览，请下载后查看</div>`
-      : `<pre class="output-block file-preview">${esc(res.content || '（空文件）')}</pre>`;
+      : res.highlighted
+        ? `<div class="file-preview file-highlight" tabindex="0">${res.highlighted}</div>`
+        : `<pre class="output-block file-preview">${esc(res.content || '（空文件）')}</pre>`;
     openModal({ title: res.name, wide: true,
-      html: `<div class="file-preview-meta"><span class="chip mono">${esc(res.path)}</span><span class="chip">${fmtBytes(res.size)}</span>${res.truncated ? '<span class="chip">仅预览前 192 KB</span>' : ''}${res.binary ? '<span class="chip">二进制</span>' : ''}</div>${body}`,
+      html: `<div class="file-preview-meta"><span class="chip mono">${esc(res.path)}</span><span class="chip">${fmtBytes(res.size)}</span>${res.syntax ? `<span class="chip">${esc(res.syntax)}</span>` : ''}${res.truncated ? '<span class="chip">仅预览前 192 KB</span>' : ''}${res.binary ? '<span class="chip">二进制</span>' : ''}</div>${body}`,
       foot: `<button class="btn" data-action="close-modal">关闭</button><a class="btn primary" href="${dl}" download>${icon('arrow', 14)} 下载文件</a>`,
     });
   } catch (e) {
@@ -1475,9 +1520,7 @@ function eventsPageHtml() {
 // ==========================================================================
 function auditFiltered() {
   const all = (S.audit && S.audit.items) || [];
-  const q = S.auditQuery.trim().toLowerCase();
-  if (!q) return all;
-  return all.filter(a => [a.username, a.action, a.target, a.detail, a.ip].join(' ').toLowerCase().includes(q));
+  return fuzzyFilter(all, S.auditQuery, ['username', 'action', 'target', 'detail', 'ip'], 0.3);
 }
 
 function auditListHtml(items, total, hasQuery) {
@@ -1534,12 +1577,8 @@ async function copyText(text) {
 function vaultFiltered() {
   const v = S.vault;
   if (!v) return [];
-  const q = S.vaultQuery.trim().toLowerCase();
-  return (v.items || []).filter(it => {
-    if (S.vaultFilter !== 'all' && it.category !== S.vaultFilter) return false;
-    if (!q) return true;
-    return [it.title, it.category, it.note, it.url].join(' ').toLowerCase().includes(q);
-  });
+  const items = (v.items || []).filter(it => S.vaultFilter === 'all' || it.category === S.vaultFilter);
+  return fuzzyFilter(items, S.vaultQuery, ['title', 'category', 'note', 'url'], 0.3);
 }
 
 function vaultCardHtml(it) {
@@ -1798,9 +1837,7 @@ function paletteItems(q) {
   }
   items.push({ label: '刷新全部数据', sub: '重新读取服务器总览', action: 'refresh', icon: 'refresh', tag: 'ACTION' });
   items.push({ label: '重新加载当前页', sub: '刷新当前页面内容', action: 'reload', icon: 'refresh', tag: 'ACTION' });
-  const query = String(q || '').trim().toLowerCase();
-  if (!query) return items;
-  return items.filter(it => [it.label, it.sub, it.tag].join(' ').toLowerCase().includes(query));
+  return fuzzyFilter(items, q, ['label', 'sub', 'tag'], 0.45);
 }
 
 function paintPaletteActive(scroll) {
@@ -2007,9 +2044,9 @@ document.addEventListener('click', async ev => {
     try {
       const res = await api(`/api/servers/${encodeURIComponent(sid)}/containers/${encodeURIComponent(cid)}/logs?tail=200`);
       if (!$('#ctr-logs-loading')) return;
-      openModal({ title: `容器日志 · ${cname}`, wide: true,
-        html: `<div class="file-preview-meta"><span class="chip mono">${esc(cid)}</span><span class="chip">tail ${res.tail}</span>${res.truncated ? '<span class="chip">仅显示最近 96 KB</span>' : ''}</div><pre class="output-block ctr-logs">${esc(res.text || '（暂无日志输出）')}</pre>`,
-        foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
+      logModal(`容器日志 · ${cname}`,
+        `<div class="file-preview-meta"><span class="chip mono">${esc(cid)}</span><span class="chip">tail ${res.tail}</span><span class="chip">xterm.js 着色</span>${res.truncated ? '<span class="chip">仅显示最近 96 KB</span>' : ''}</div>`,
+        res.text || '');
     } catch (e) {
       if ($('#ctr-logs-loading')) openModal({ title: `容器日志 · ${cname}`, html: `<div class="empty"><b>读取日志失败</b>${esc(e.message)}</div>`, foot: `<button class="btn primary" data-action="close-modal">关闭</button>` });
     }

@@ -31,7 +31,7 @@ import schemas
 import sshutil
 import vault
 
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"

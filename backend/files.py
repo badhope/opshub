@@ -11,9 +11,20 @@ import asyncssh
 
 import sshutil
 
+try:
+    from pygments import highlight as pygments_highlight
+    from pygments.formatters import HtmlFormatter
+    from pygments.lexers import TextLexer, guess_lexer_for_filename
+    _HL_FORMATTER = HtmlFormatter(style="monokai", noclasses=True, nowrap=True)
+    HAS_PYGMENTS = True
+except ImportError:  # 未安装 pygments 时降级为纯文本预览
+    HAS_PYGMENTS = False
+    _HL_FORMATTER = None
+
 MAX_ENTRIES = 500
 MAX_PREVIEW = 192 * 1024
 MAX_DOWNLOAD = 5 * 1024 * 1024
+MAX_HIGHLIGHT = 64 * 1024
 
 
 class FileError(Exception):
@@ -175,6 +186,19 @@ async def list_dir(server: dict, path: str | None) -> dict:
     return {"path": p, "parent": None if p == "/" else posixpath.dirname(p), "entries": entries, "truncated": truncated}
 
 
+def highlight_text(text: str, filename: str) -> tuple[str, str]:
+    """用 Pygments 做只读语法高亮：返回 (语言名, HTML)；超长/未知类型/未安装时返回 ("", "")。"""
+    if not HAS_PYGMENTS or not text or len(text) > MAX_HIGHLIGHT:
+        return "", ""
+    try:
+        lexer = guess_lexer_for_filename(filename or "", text)
+        if isinstance(lexer, TextLexer):
+            return "", ""
+        return str(lexer.name), str(pygments_highlight(text, lexer, _HL_FORMATTER))
+    except Exception:
+        return "", ""
+
+
 async def preview_file(server: dict, path: str | None) -> dict:
     p = normalize_path(path)
     try:
@@ -195,8 +219,10 @@ async def preview_file(server: dict, path: str | None) -> dict:
                 text = data.decode("utf-8", "ignore")
             else:
                 binary = True
-    return {"path": p, "name": posixpath.basename(p) or "/", "size": size, "binary": binary,
-            "truncated": truncated, "content": text}
+    name = posixpath.basename(p) or "/"
+    syntax, highlighted = ("", "") if binary else highlight_text(text, name)
+    return {"path": p, "name": name, "size": size, "binary": binary, "truncated": truncated,
+            "content": text, "syntax": syntax, "highlighted": highlighted}
 
 
 async def download_file(server: dict, path: str | None) -> tuple[str, bytes]:

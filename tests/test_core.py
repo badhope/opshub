@@ -246,6 +246,11 @@ def test_files_local_browse_preview_download(tmp_path):
     assert res["entries"][names.index("link.txt")]["is_link"] is True
     pv = asyncio.run(files.preview_file(srv, str(tmp_path / "b.txt")))
     assert pv["binary"] is False and "hello 文件" in pv["content"] and pv["name"] == "b.txt"
+    py = tmp_path / "sample.py"
+    py.write_text("def hi():\n    return '<script>alert(1)</script>'\n", encoding="utf-8")
+    hp = asyncio.run(files.preview_file(srv, str(py)))
+    assert hp["syntax"] and "<span" in hp["highlighted"]
+    assert "<script>" not in hp["highlighted"] and "&lt;script&gt;" in hp["highlighted"]
     bv = asyncio.run(files.preview_file(srv, str(tmp_path / "bin.dat")))
     assert bv["binary"] is True
     name, data = asyncio.run(files.download_file(srv, str(tmp_path / "b.txt")))
@@ -337,7 +342,7 @@ def test_containers_commands_and_missing_docker(monkeypatch):
         if "stats" in script:
             return sshutil.RunResult(0, '{"ID":"aaa111bbb222","CPUPerc":"0.5%","MemPerc":"1.2%","MemUsage":"10MiB / 1GiB"}\n', "", 5)
         if "logs" in script:
-            return sshutil.RunResult(0, "line1\nline2\n", "", 4)
+            return sshutil.RunResult(0, "\x1b[31mline1\x1b[0m\nline2\n", "", 4)
         return sshutil.RunResult(0, "aaa111bbb222\n", "", 5)
 
     monkeypatch.setattr(containers.sshutil, "run_script", fake)
@@ -349,7 +354,7 @@ def test_containers_commands_and_missing_docker(monkeypatch):
     out = asyncio.run(containers.container_action({"transport": "local"}, "aaa111bbb222", "restart"))
     assert out["ok"] is True and "docker restart aaa111bbb222" in calls[-1]
     logs = asyncio.run(containers.container_logs({"transport": "local"}, "aaa111bbb222", tail=999))
-    assert logs["tail"] == 500 and "line1" in logs["text"]
+    assert logs["tail"] == 500 and "line1" in logs["text"] and "\x1b[31m" in logs["text"]
     with pytest.raises(containers.ContainerError) as err:
         asyncio.run(containers.container_action({}, "bad id", "restart"))
     assert err.value.status == 400
