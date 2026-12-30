@@ -50,6 +50,7 @@
     const site = (data.site && data.site.name) || 'OpsHub';
     const page = data.page || null;
     applyPage(page, site);
+    document.body.dataset.theme = (page && page.theme) || 'list';
     const sm = data.summary || {};
     const overall = $('#sp-overall');
     const statusMap = {
@@ -99,9 +100,10 @@
       const pill = maint ? '<span class="sp-pill maint">维护中</span>' : ok ? '<span class="sp-pill ok">运行正常</span>' : bad ? '<span class="sp-pill bad">服务异常</span>' : '<span class="sp-pill">待检查</span>';
       const dot = maint ? 'warn' : ok ? 'ok' : bad ? 'bad' : '';
       const link = safeUrl(s.link);
+      const region = page && page.theme === 'regions' ? (((page.regions || {})[s.group]) || s.group || '区域') : '';
       return `<article class="sp-card ${bad ? 'bad' : ''} ${maint ? 'maint' : ''}">
         <div class="sp-card-top">
-          <div><div class="sp-name"><span class="dot ${dot}"></span>${esc(s.name)}</div><div class="sp-desc">${s.group ? `<span class="sp-group">${esc(s.group)}</span> · ` : ''}${esc(s.desc || '')}</div></div>
+          <div><div class="sp-name"><span class="dot ${dot}"></span>${esc(s.name)}</div><div class="sp-desc">${region ? `<span class="sp-group">${esc(region)}</span> · ` : ''}${s.group && page && page.theme !== 'regions' ? `<span class="sp-group">${esc(s.group)}</span> · ` : ''}${esc(s.desc || '')}</div></div>
           ${pill}
         </div>
         <div class="sp-heartbeat" role="img" aria-label="${esc(s.name)} 最近 24 小时心跳">${heartbeatHtml(s.heartbeats)}</div>

@@ -1249,6 +1249,109 @@ class Collector:
         except Exception as e:
             return False, None, int((time.monotonic() - t0) * 1000), f"UDP 探测失败：{type(e).__name__}"
 
+    async def _probe_mongodb(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        import struct
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 27017)
+        timeout = float(svc.get("timeout_seconds") or 5)
+        t0 = time.monotonic()
+        def bson_hello():
+            def cstr(x): return x.encode() + b"\x00"
+            def elem_i32(k, v): return b"\x10" + cstr(k) + struct.pack("<i", v)
+            def elem_str(k, v):
+                b = v.encode() + b"\x00"
+                return b"\x02" + cstr(k) + struct.pack("<i", len(b)) + b
+            body = elem_i32("hello", 1) + elem_str("$db", "admin") + b"\x00"
+            return struct.pack("<i", len(body) + 4) + body
+        doc = bson_hello()
+        body = struct.pack("<i", 0) + b"\x00" + doc
+        msg = struct.pack("<iiii", 16 + len(body), 1, 0, 2013) + body
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+            try:
+                writer.write(msg)
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readexactly(16), timeout=timeout)
+                length = struct.unpack("<i", head[:4])[0]
+                rest = await asyncio.wait_for(reader.readexactly(max(0, min(length - 16, 4096))), timeout=timeout)
+            finally:
+                writer.close()
+            ms = int((time.monotonic() - t0) * 1000)
+            return bool(rest), None, ms, "MongoDB hello 响应正常" if rest else "MongoDB 响应为空"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"MongoDB 探测失败：{type(e).__name__}"
+
+    async def _probe_grpc(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 50051)
+        timeout = float(svc.get("timeout_seconds") or 5)
+        t0 = time.monotonic()
+        try:
+            if svc.get("use_tls"):
+                import ssl
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=ctx), timeout=timeout)
+            else:
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+            try:
+                writer.write(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+                await writer.drain()
+                data = await asyncio.wait_for(reader.read(64), timeout=timeout)
+            finally:
+                writer.close()
+            ms = int((time.monotonic() - t0) * 1000)
+            ok = len(data) >= 9 and data[3] == 0x04
+            return ok, None, ms, "gRPC HTTP/2 SETTINGS 正常" if ok else "gRPC/HTTP2 响应异常"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"gRPC 探测失败：{type(e).__name__}"
+
+    async def _probe_kafka(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        import struct
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 9092)
+        timeout = float(svc.get("timeout_seconds") or 5)
+        t0 = time.monotonic()
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+            try:
+                cid = b"opshub"
+                req = struct.pack(">hhih", 3, 0, 1, len(cid)) + cid + struct.pack(">i", 0)
+                writer.write(struct.pack(">i", len(req)) + req)
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readexactly(4), timeout=timeout)
+                size = struct.unpack(">i", head)[0]
+            finally:
+                writer.close()
+            ms = int((time.monotonic() - t0) * 1000)
+            ok = 0 < size < 100 * 1024 * 1024
+            return ok, None, ms, "Kafka Metadata 响应正常" if ok else "Kafka 响应长度异常"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"Kafka 探测失败：{type(e).__name__}"
+
+    async def _probe_steam(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 27015)
+        timeout = float(svc.get("timeout_seconds") or 5)
+        t0 = time.monotonic()
+        try:
+            loop = asyncio.get_running_loop()
+            class _P(asyncio.DatagramProtocol):
+                def __init__(self): self.data = b""
+                def datagram_received(self, data, addr): self.data += data
+            tr, pr = await asyncio.wait_for(loop.create_datagram_endpoint(_P, remote_addr=(host, port)), timeout=timeout)
+            try:
+                tr.sendto(b"\xFF\xFF\xFF\xFFTSource Engine Query\x00")
+                try:
+                    await asyncio.wait_for(asyncio.sleep(0.6), timeout=timeout)
+                except asyncio.TimeoutError:
+                    pass
+                data = pr.data
+            finally:
+                tr.close()
+            ms = int((time.monotonic() - t0) * 1000)
+            ok = data.startswith(b"\xFF\xFF\xFF\xFF")
+            return ok, None, ms, "Steam A2S 响应正常" if ok else "Steam 服务器无响应"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"Steam 探测失败：{type(e).__name__}"
+
     async def _probe_service(self, server: dict, svc: dict) -> tuple[bool, int | None, int, str]:
         kind = str(svc.get("type") or "http")
         if kind == "http":
@@ -1285,6 +1388,16 @@ class Collector:
             return await self._probe_banner(svc, b"AMQP\x00\x00\x09\x01", (b"AMQP",), "AMQP")
         if kind == "udp":
             return await self._probe_udp(svc)
+        if kind == "mongodb":
+            return await self._probe_mongodb(svc)
+        if kind == "grpc":
+            return await self._probe_grpc(svc)
+        if kind == "kafka":
+            return await self._probe_kafka(svc)
+        if kind == "rabbitmq":
+            return await self._probe_banner(svc, b"AMQP\x00\x00\x09\x01", (b"AMQP",), "RabbitMQ")
+        if kind == "steam":
+            return await self._probe_steam(svc)
         if kind == "websocket":
             return await self._probe_websocket(svc)
         if kind == "docker":

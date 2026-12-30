@@ -1827,7 +1827,7 @@ def test_v125_v126_agent_ddns_sla_and_widgets(fresh_db, monkeypatch):
     sla = edge.sla_summary(30)
     assert sla["services"][0]["checks"] == 2 and sla["services"][0]["uptime_pct"] == 50.0
     # Widget SDK：20 模板、JSONPath、SSRF、缓存
-    assert len(widgets.WIDGET_TEMPLATES) == 20
+    assert len(widgets.WIDGET_TEMPLATES) >= 168 and "adguard" in widgets.WIDGET_TEMPLATES
     assert widgets.extract_json({"data": {"result": [1, 2, 3], "x": 7}}, "data.result.length") == 3
     assert widgets.extract_json({"items": [{"name": "a"}, {"name": "b"}]}, "items[1].name") == "b"
     assert widgets.extract_json({"a": 1}, "missing.x") is None
@@ -1893,7 +1893,7 @@ def test_v128_platform_metrics_sessions_export_and_widgets(tmp_path, fresh_db, m
     # Agent 安装脚本与列表
     r = c.post("/api/agents/s1/script", json={}); assert r.status_code == 200 and r.json()["token"].startswith("opshub_agent_") and "/api/agent/report" in r.json()["script"]  # noqa: E702
     assert len(c.get("/api/agents").json()["agents"]) >= 1
-    assert len(c.get("/api/widgets/templates").json()["templates"]) == 20
+    assert len(c.get("/api/widgets/templates").json()["templates"]) >= 168
     # DDNS 预览
     r = c.post("/api/ddns/preview", json={"provider": "cloudflare", "zone": "z", "record": "r", "record_type": "A", "ip": "192.0.2.88"})
     assert r.status_code == 200 and r.json()["ip"] == "192.0.2.88"
@@ -2067,3 +2067,26 @@ def test_v129_acl_filter_and_api_endpoints(tmp_path, fresh_db, monkeypatch):
     # 关闭 ACL 后重新可见
     c.post("/api/acl/toggle", json={"enabled": False})
     assert len(op.get("/api/servers").json()["servers"]) == 2
+
+
+def test_v130_openapi_recovery_codes_and_widget_registry(monkeypatch):
+    import time as _t
+    from fastapi.testclient import TestClient
+    import app as app_mod
+    import providers
+    db.ex("INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,?,?)",
+          ("recover130", auth.hash_password("recover-pass-123"), "admin", 1, int(_t.time())))
+    user = db.q1("SELECT * FROM users WHERE username=?", ("recover130",))
+    codes = auth.generate_recovery_codes(user["id"], 4)
+    assert len(codes) == 4 and auth.recovery_code_status(user["id"])["unused"] == 4
+    assert auth.verify_recovery_code(user["id"], codes[0].lower()) is True
+    assert auth.verify_recovery_code(user["id"], codes[0]) is False
+    assert auth.recovery_code_status(user["id"])["unused"] == 3
+    c = TestClient(app_mod.app)
+    monkeypatch.delenv("OPSHUB_ENABLE_DOCS", raising=False)
+    assert c.get("/api/openapi.json").status_code == 404
+    monkeypatch.setenv("OPSHUB_ENABLE_DOCS", "1")
+    r = c.get("/api/openapi.json")
+    assert r.status_code == 200 and "/api/overview" in r.json()["paths"]
+    assert len(providers.list_providers()) >= 119
+    assert len(widgets.ALL_WIDGET_NAMES) >= 168

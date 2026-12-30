@@ -145,7 +145,8 @@ def build_public_status(inv, coll, page_slug: str = "") -> dict | None:
         out["page"] = {"slug": page.get("slug"), "title": page.get("title") or page.get("slug"),
                        "description": page.get("description") or "", "logo": _safe_public_link(page.get("logo") or "") or (page.get("logo") if str(page.get("logo") or "").startswith("/") else ""),
                        "custom_css": _safe_css(page.get("custom_css") or ""),
-                       "show_incidents": bool(page.get("show_incidents"))}
+                       "show_incidents": bool(page.get("show_incidents")),
+                       "theme": page.get("theme") or "list", "regions": page.get("regions") or {}}
         if page.get("show_incidents"):
             import db
             out["incidents"] = db.incident_public_recent(15)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 import time
@@ -237,26 +238,63 @@ def delete_user(user_id: int, actor_id: int | None = None) -> None:
 
 # ---------- API Token ----------
 
-def create_api_token(user_id: int, name: str, expires_days: int | None = None) -> tuple[str, dict]:
+TOKEN_SCOPES = ("read", "operate", "admin")
+
+
+def default_scopes(role: str) -> list[str]:
+    if role == "admin":
+        return ["read", "operate", "admin"]
+    if role == "operator":
+        return ["read", "operate"]
+    return ["read"]
+
+
+def parse_scopes(raw, role: str = "viewer") -> list[str]:
+    try:
+        vals = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except Exception:
+        vals = []
+    if not isinstance(vals, list):
+        vals = []
+    allowed = default_scopes(role)
+    out = [x for x in TOKEN_SCOPES if x in vals and x in allowed]
+    return out or ["read"]
+
+
+def create_api_token(user_id: int, name: str, expires_days: int | None = None, scopes: list[str] | None = None) -> tuple[str, dict]:
     title = str(name or "").strip()
     if not title or len(title) > 64:
         raise ValueError("令牌名称需为 1-64 个字符")
     user = db.q1("SELECT id, username, role, active FROM users WHERE id=?", (user_id,))
     if not user or not user.get("active"):
         raise ValueError("用户不存在或已停用")
+    role = user.get("role") or "viewer"
+    allowed = default_scopes(role)
+    if scopes is None:
+        granted = list(allowed)
+    else:
+        if not isinstance(scopes, list):
+            raise ValueError("scopes 必须是列表")
+        bad = [x for x in scopes if x not in TOKEN_SCOPES]
+        if bad:
+            raise ValueError(f"非法 scope：{bad[0]}（可选 read/operate/admin）")
+        granted = [x for x in TOKEN_SCOPES if x in scopes and x in allowed]
+        if not granted:
+            raise ValueError("至少保留一个 scope；不能授予超出当前账号角色的权限")
     raw = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = int(time.time())
     expires_at = now + int(expires_days) * 86400 if expires_days else None
     prefix = raw[:14] + "…" + raw[-4:]
     tid = db.ex(
-        "INSERT INTO api_tokens(user_id, name, token_hash, prefix, created_at, expires_at) VALUES(?,?,?,?,?,?)",
-        (user_id, title, _hash_token(raw), prefix, now, expires_at),
+        "INSERT INTO api_tokens(user_id, name, token_hash, prefix, created_at, expires_at, scopes) VALUES(?,?,?,?,?,?,?)",
+        (user_id, title, _hash_token(raw), prefix, now, expires_at, json.dumps(granted)),
     )
     meta = db.q1(
-        "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip "
+        "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip, t.scopes "
         "FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=?", (tid,)
     )
     meta["expired"] = False
+    meta["scopes"] = granted
     return raw, dict(meta)
 
 
@@ -264,18 +302,19 @@ def list_api_tokens(user_id: int | None = None) -> list[dict]:
     now = int(time.time())
     if user_id is None:
         rows = db.q(
-            "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip "
+            "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip, t.scopes "
             "FROM api_tokens t JOIN users u ON u.id=t.user_id ORDER BY t.id DESC"
         )
     else:
         rows = db.q(
-            "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip "
+            "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip, t.scopes "
             "FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.user_id=? ORDER BY t.id DESC", (user_id,)
         )
     out = []
     for r in rows:
         d = dict(r)
         d["expired"] = bool(d.get("expires_at") and int(d["expires_at"]) < now)
+        d["scopes"] = parse_scopes(d.get("scopes"), d.get("role") or "viewer")
         out.append(d)
     return out
 
@@ -285,7 +324,7 @@ def get_token_session(raw_token: str | None, ip: str = "") -> dict | None:
     if not raw or not raw.startswith(API_TOKEN_PREFIX):
         return None
     row = db.q1(
-        "SELECT t.id AS token_id, t.name AS token_name, t.expires_at, t.last_used_at, "
+        "SELECT t.id AS token_id, t.name AS token_name, t.expires_at, t.last_used_at, t.scopes, "
         "u.id AS user_id, u.username, u.role, u.totp_enabled, u.active "
         "FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash=?",
         (_hash_token(raw),),
@@ -297,10 +336,12 @@ def get_token_session(raw_token: str | None, ip: str = "") -> dict | None:
         return None
     if not row.get("last_used_at") or now - int(row["last_used_at"]) > 60:
         db.ex("UPDATE api_tokens SET last_used_at=?, last_ip=? WHERE id=?", (now, ip[:80], row["token_id"]))
+    scopes = parse_scopes(row.get("scopes"), row.get("role") or "viewer")
     return {
         "token_hash": "", "csrf_token": "", "expires_at": row.get("expires_at") or now + 3600,
         "user_id": row["user_id"], "username": row["username"], "totp_enabled": row["totp_enabled"],
         "role": row.get("role") or "viewer", "via_token": True, "token_id": row["token_id"],
+        "scopes": scopes, "scope": scopes,
     }
 
 
@@ -315,3 +356,30 @@ def revoke_api_token(token_id: int, user_id: int | None = None) -> bool:
         return (cur.rowcount or 0) > 0
     finally:
         conn.close()
+
+
+# ---------- 恢复码（一次性） ----------
+
+def _recovery_hash(code: str) -> str:
+    norm = str(code or "").upper().replace("-", "").replace(" ", "")
+    return hashlib.sha256(("opshub-recovery:" + norm).encode("utf-8")).hexdigest()
+
+
+def generate_recovery_codes(user_id: int, count: int = 10) -> list[str]:
+    codes = []
+    for _ in range(max(1, min(int(count), 20))):
+        raw = secrets.token_hex(5).upper()
+        codes.append(f"{raw[:5]}-{raw[5:]}")
+    db.recovery_codes_replace(user_id, [_recovery_hash(c) for c in codes])
+    return codes
+
+
+def recovery_code_status(user_id: int) -> dict:
+    rows = db.recovery_codes_list(user_id)
+    return {"total": len(rows), "unused": sum(1 for r in rows if not r.get("used_at"))}
+
+
+def verify_recovery_code(user_id: int, code: str) -> bool:
+    if not code:
+        return False
+    return db.recovery_code_consume(user_id, _recovery_hash(code))

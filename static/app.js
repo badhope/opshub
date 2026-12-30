@@ -67,7 +67,7 @@ const S = {
   notifications: null, alerts: null, maintenance: null, catalog: null, catalogQuery: '', catalogGroup: '',
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
   srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '', ctrSub: 'containers', ctrSubData: null, hostSub: 'firewall', hostData: null, toolSub: 'files', toolServerId: '', toolData: null, toolRoots: null,
-  paletteOpen: false, paletteItems: [], paletteIndex: 0,
+  paletteOpen: false, paletteItems: [], paletteIndex: 0, paletteSeq: 0, srvGroup: '', sessions: [], showSessions: false,
   teamUsers: null, tokens: null, _newToken: '', probes: null,
   site: { name: 'OpsHub' },
 };
@@ -646,9 +646,9 @@ async function onRoute() {
     } else if (r.name === 'team') {
       page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
       try {
-        const [us, tk] = await Promise.all([isAdmin() ? api('/api/users') : Promise.resolve(null), api('/api/tokens')]);
+        const [us, tk, ss] = await Promise.all([isAdmin() ? api('/api/users') : Promise.resolve(null), api('/api/tokens'), isAdmin() ? api('/api/sessions') : Promise.resolve(null)]);
         if (!alive()) return;
-        S.teamUsers = us; S.tokens = tk;
+        S.teamUsers = us; S.tokens = tk; S.sessions = (ss && ss.sessions) || [];
         page.innerHTML = teamPageHtml();
         bindTokenForm();
       } catch (e) { if (e.status !== 401 && alive()) page.innerHTML = `<div class="card card-pad"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`; }
@@ -865,6 +865,10 @@ function filteredServers() {
     if (S.srvFilter === 'online' && !s.online) return false;
     if (S.srvFilter === 'offline' && s.online) return false;
     if (S.srvTag && !(s.tags || []).includes(S.srvTag)) return false;
+    if (S.srvGroup) {
+      const g = (((S.overview && S.overview.groups) || []).find(x => x.name === S.srvGroup));
+      if (!g || !(g.server_ids || []).includes(s.id)) return false;
+    }
     return true;
   });
   return fuzzyFilter(list, S.srvQuery, ['name', 'host', 'hostname', 'provider', 'region', 'os', 'desc', 'tags'], 0.55);
@@ -1016,6 +1020,7 @@ function serversPageHtml() {
     <div class="toolbar-right">显示 ${list.length} 台</div>
   </div>
   ${(() => { const tags = [...new Set(all.flatMap(s => s.tags || []))]; if (!tags.length) return ''; if (S.srvTag && !tags.includes(S.srvTag)) S.srvTag = ''; return `<div class="tag-filter-row"><span class="tag-filter-label">标签</span><button class="filter-chip ${!S.srvTag ? 'active' : ''}" data-action="srv-tag" data-tag="">全部</button>${tags.map(t => `<button class="filter-chip ${S.srvTag === t ? 'active' : ''}" data-action="srv-tag" data-tag="${esc(t)}">#${esc(t)}</button>`).join('')}${S.srvTag && canOperate() ? `<button class="btn sm" data-action="srv-tag-select">按 #${esc(S.srvTag)} 全选</button>` : ''}</div>`; })()}
+  ${(() => { const gs = (S.overview && S.overview.groups) || []; if (!gs.length) return ''; if (S.srvGroup && !gs.some(g => g.name === S.srvGroup)) S.srvGroup = ''; return `<div class="tag-filter-row"><span class="tag-filter-label">分组</span><button class="filter-chip ${!S.srvGroup ? 'active' : ''}" data-action="srv-group" data-group="">全部</button>${gs.map(g => `<button class="filter-chip ${S.srvGroup === g.name ? 'active' : ''}" data-action="srv-group" data-group="${esc(g.name)}">${esc(g.name)} (${(g.server_ids || []).length})</button>`).join('')}</div>`; })()}
   ${batchBarHtml()}
   <div id="srv-list">${serversTableView(list)}</div>`;
 }
@@ -1774,8 +1779,10 @@ function renderToolSub(sub, data) {
 
 async function loadDashboardWidgets() {
   const host = $('#page'); if (!host) return;
-  let data, bm;
-  try { [data, bm] = await Promise.all([api('/api/widgets'), api('/api/bookmarks')]); } catch (e) { return; }
+  let data, bm, ly;
+  try { [data, bm, ly] = await Promise.all([api('/api/widgets'), api('/api/bookmarks'), api('/api/layout')]); } catch (e) { return; }
+  const layout = (ly && ly.layout) || {};
+  document.body.classList.toggle('layout-compact', layout.density === 'compact');
   const ws = (data && data.widgets) || [];
   const marks = (bm && bm.bookmarks) || [];
   if ((!ws.length && !marks.length) || !document.body.contains(host)) return;
@@ -2987,14 +2994,15 @@ function teamPageHtml() {
       <div class="table-wrap"><table class="data-table team-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>二次验证</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>
     </div>`;
   }
+  const sessCard = admin ? `<div class="card set-card team-card" style="margin-top:14px"><h3>${icon('terminal', 17)} 活跃会话</h3><p class="set-sub">当前未过期的登录会话；踢出后该浏览器需要重新登录。</p><div class="table-wrap"><table class="data-table"><thead><tr><th>用户</th><th>角色</th><th>创建时间</th><th>到期</th><th>IP</th><th>操作</th></tr></thead><tbody>${(S.sessions || []).map(x => `<tr><td><b>${esc(x.username || '—')}</b></td><td>${esc(x.role || '—')}</td><td class="nowrap">${fmtTime(x.created_at)}</td><td class="nowrap">${fmtTime(x.expires_at)}</td><td class="mono">${esc(x.ip || '—')}</td><td><button class="btn sm danger" data-action="session-kick" data-id="${esc(x.id)}" data-user="${esc(x.username || '')}">踢出</button></td></tr>`).join('') || '<tr><td colspan="6">暂无活跃会话</td></tr>'}</tbody></table></div></div>` : '';
   return `<div class="page-head"><div><div class="eyebrow">ACCESS · 成员与令牌</div><h1>${admin ? '团队与令牌' : 'API 令牌'}</h1><p class="sub">${admin ? '管理成员角色与 API Token，按最小权限原则分配访问范围。' : '管理你自己的 API Token，用于自动化和外部集成。'}</p></div></div>
-  <div class="team-grid">${usersCard}${tokenCard}</div>`;
+  <div class="team-grid">${usersCard}${tokenCard}</div>${sessCard}`;
 }
 
 async function reloadTeamPage() {
   try {
-    const [us, tk] = await Promise.all([isAdmin() ? api('/api/users') : Promise.resolve(null), api('/api/tokens')]);
-    S.teamUsers = us; S.tokens = tk;
+    const [us, tk, ss] = await Promise.all([isAdmin() ? api('/api/users') : Promise.resolve(null), api('/api/tokens'), isAdmin() ? api('/api/sessions') : Promise.resolve(null)]);
+    S.teamUsers = us; S.tokens = tk; S.sessions = (ss && ss.sessions) || [];
     const page = $('#page');
     if (page && S.route && S.route.name === 'team') { page.innerHTML = teamPageHtml(); bindTokenForm(); updateNav(S.route); }
   } catch (e) { toast(e.message, 'err'); }
@@ -3184,13 +3192,12 @@ function paintPaletteActive(scroll) {
   if (scroll) { const a = $('.palette-item.active'); if (a && a.scrollIntoView) a.scrollIntoView({ block: 'nearest' }); }
 }
 
-function updatePaletteList(query) {
-  S.paletteItems = paletteItems(query);
-  if (S.paletteIndex >= S.paletteItems.length) S.paletteIndex = Math.max(0, S.paletteItems.length - 1);
+function renderPaletteDom() {
   const list = $('#palette-list');
   if (!list) return;
+  if (S.paletteIndex >= S.paletteItems.length) S.paletteIndex = Math.max(0, S.paletteItems.length - 1);
   if (!S.paletteItems.length) {
-    list.innerHTML = `<div class="palette-empty">没有找到匹配的服务器或页面<br><span>试试搜索主机名、IP、终端、容器、文件或「刷新」</span></div>`;
+    list.innerHTML = `<div class="palette-empty">没有找到匹配的服务器或页面<br><span>试试搜索主机名、IP、书签、告警、任务，或输入「刷新」</span></div>`;
     return;
   }
   list.innerHTML = S.paletteItems.map((it, i) => `<button type="button" class="palette-item ${i === S.paletteIndex ? 'active' : ''}" data-action="palette-pick" data-palette-idx="${i}">
@@ -3199,6 +3206,24 @@ function updatePaletteList(query) {
     <span class="pi-tag">${esc(it.tag || '')}</span>
   </button>`).join('');
   paintPaletteActive(true);
+}
+
+function updatePaletteList(query) {
+  S.paletteItems = paletteItems(query);
+  const q = String(query || '').trim();
+  const seq = ++S.paletteSeq;
+  renderPaletteDom();
+  if (q.length < 2) return;
+  api(`/api/search?q=${encodeURIComponent(q)}`).then(res => {
+    if (seq !== S.paletteSeq || !S.paletteOpen) return;
+    const seen = new Set(S.paletteItems.map(x => x.href));
+    const typeIcon = { server: 'server', service: 'service', bookmark: 'link', incident: 'history', task: 'tasks' };
+    (res.results || []).forEach(r => {
+      if (seen.has(r.href)) return;
+      S.paletteItems.push({ label: r.title, sub: r.sub || r.type, href: r.href, icon: typeIcon[r.type] || 'search', tag: String(r.type || 'API').toUpperCase() });
+    });
+    renderPaletteDom();
+  }).catch(() => {});
 }
 
 function openPalette() {
@@ -3854,6 +3879,11 @@ ${res.body}`, true);
     if (S.containers) renderContainers(S.containers);
     return;
   }
+  if (act === 'srv-group') {
+    S.srvGroup = t.dataset.group || '';
+    if (S.route && S.route.name === 'servers') { $('#page').innerHTML = serversPageHtml(); }
+    return;
+  }
   if (act === 'srv-tag') {
     S.srvTag = t.dataset.tag || '';
     if (S.route && S.route.name === 'servers') { $('#page').innerHTML = serversPageHtml(); }
@@ -3943,6 +3973,15 @@ ${res.body}`, true);
     if (!S._newToken) { toast('没有可复制的令牌', 'err'); return; }
     const ok = await copyText(S._newToken);
     toast(ok ? '令牌已复制到剪贴板' : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+    return;
+  }
+  if (act === 'session-kick') {
+    if (!guardAdmin()) return;
+    const sid = t.dataset.id || '', uname = t.dataset.user || '';
+    const ok = await confirmDialog({ title: '踢出登录会话？', message: `将立即让 <b>${esc(uname)}</b> 的该会话失效，需要重新登录。`, okText: '踢出会话', danger: true });
+    if (!ok) return;
+    try { await api(`/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' }); toast('会话已踢出', 'ok'); await reloadTeamPage(); }
+    catch (e) { toast(e.message, 'err'); }
     return;
   }
   if (act === 'token-revoke') {

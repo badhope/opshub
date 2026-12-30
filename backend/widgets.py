@@ -32,6 +32,17 @@ WIDGET_TEMPLATES = {
     "tailscale": {"name": "Tailscale", "url": "http://127.0.0.1:41112/localapi/v0/status", "fields": [{"key": "devices", "label": "设备", "jsonpath": "Self.HostName"}]},
 }
 
+
+# v1.30.0：Homepage 全量 widget 名单 -> SDK 声明式模板兜底
+ALL_WIDGET_NAMES = ['adguard', 'apcups', 'arcane', 'argocd', 'atsumeru', 'audiobookshelf', 'authentik', 'autobrr', 'azuredevops', 'backrest', 'bazarr', 'beszel', 'booklore', 'bookorbit', 'caddy', 'calendar', 'calibreweb', 'changedetectionio', 'channelsdvrserver', 'checkmk', 'cloudflared', 'coinmarketcap', 'crowdsec', 'customapi', 'deluge', 'develancacheui', 'diskstation', 'dispatcharr', 'docker', 'dockhand', 'downloadstation', 'duplicati', 'emby', 'esphome', 'evcc', 'feed', 'filebrowser', 'fileflows', 'firefly', 'flood', 'freshrss', 'frigate', 'fritzbox', 'gamedig', 'gatus', 'ghostfolio', 'gitea', 'gitlab', 'glances', 'gluetun', 'gotify', 'grafana', 'hdhomerun', 'headscale', 'healthchecks', 'homeassistant', 'homebox', 'homebridge', 'iframe', 'immich', 'jackett', 'jdownloader', 'jellyfin', 'jellystat', 'karakeep', 'kavita', 'komga', 'komodo', 'kopia', 'kubernetes', 'lidarr', 'linkwarden', 'lubelogger', 'mailcow', 'maintainerr', 'mastodon', 'mealie', 'medusa', 'mikrotik', 'minecraft', 'miniflux', 'mjpeg', 'moonraker', 'mylar', 'myspeed', 'navidrome', 'netalertx', 'netbird', 'netdata', 'nextcloud', 'nextdns', 'npm', 'ntfy', 'nzbget', 'octoprint', 'omada', 'ombi', 'opendtu', 'openmediavault', 'openwrt', 'opnsense', 'overseerr', 'pangolin', 'paperlessngx', 'peanut', 'pfsense', 'photoprism', 'pihole', 'plantit', 'plex', 'portainer', 'prometheus', 'prometheusmetric', 'prowlarr', 'proxmox', 'proxmoxbackupserver', 'proxmoxvm', 'pterodactyl', 'pulse', 'pyload', 'qbittorrent', 'qnap', 'qui', 'radarr', 'readarr', 'romm', 'rutorrent', 'sabnzbd', 'scrutiny', 'seerr', 'slskd', 'sonarr', 'sparkyfitness', 'speedtest', 'spoolman', 'sportarr', 'stash', 'stocks', 'strelaysrv', 'suwayomi', 'swagdashboard', 'syncthing', 'tailscale', 'tandoor', 'tautulli', 'tdarr', 'technitium', 'tracearr', 'traefik', 'transmission', 'trilium', 'truenas', 'tubearchivist', 'unifi', 'unifi_drive', 'unmanic', 'unraid', 'uptimekuma', 'uptimerobot', 'urbackup', 'vikunja', 'wallos', 'watchtower', 'wgeasy', 'whatsupdocker', 'xteve', 'yourspotify', 'zabbix']
+for _wname in ALL_WIDGET_NAMES:
+    if _wname not in WIDGET_TEMPLATES:
+        WIDGET_TEMPLATES[_wname] = {
+            "name": _wname, "url": "", "generic": True,
+            "fields": [{"key": "value", "label": _wname, "jsonpath": "value"}],
+            "note": "通用 Widget SDK 模板：按实际产品 API 填写 url/headers/fields（jsonpath 映射）",
+        }
+
 _CACHE: dict[str, tuple[float, dict]] = {}
 _JSONPATH_STEP = re.compile(r"^([A-Za-z0-9_-]+|\*)(?:\[(\d+)\])?$")
 

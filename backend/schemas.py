@@ -85,6 +85,7 @@ class UserUpdateIn(BaseModel):
 class TokenCreateIn(BaseModel):
     name: str = ""
     expires_days: StrictInt | None = None
+    scopes: list[str] | None = None
 
 
 class StackActionIn(BaseModel):

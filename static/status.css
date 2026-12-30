@@ -153,3 +153,7 @@ a { color: inherit; text-decoration: none; }
 .sp-inc-row .dot { margin-top: 5px; flex: 0 0 auto; }
 .sp-inc-row b { display: block; font-size: 13px; color: var(--ink, #122a36); font-weight: 600; }
 .sp-inc-row span:last-child { display: block; margin-top: 3px; font-family: "DejaVu Sans Mono", monospace; font-size: 10.5px; color: var(--faint, #7d919b); }
+
+/* v1.30.0 区域主题 */
+body[data-theme="regions"] .sp-card { border-top: 3px solid #b97b13; }
+body[data-theme="regions"] .sp-group { background: rgba(185,123,19,.14); color: #7c5208; }

@@ -131,8 +131,8 @@
 - [x] **Z01 可选轻量 Agent**：单文件 Python（标准库优先）或 Go 二进制，`enroll_token` 注册；定时上报 CPU/内存/Swap/磁盘/网络/负载/温度/OS/运行时长/公网出口（可选）；HMAC/Token 鉴权、失败缓存、低资源占用。
 - [x] **Z02 Agent 管理**：Agent 列表/在线状态/最后上报/版本/IP/分组、注册令牌生成与吊销、重装/升级说明；Agent 上报异常进入服务器离线事件与通知。
 - [x] **Z03 多节点网络质量（与 M11 合并验收）**：按服务器组配置探测目标与频率，展示延迟/丢包/抖动曲线、最近结果矩阵、阈值告警；支持 TCP/ICMP/HTTP。
-- [!] **Z04 DDNS 更新**：Cloudflare/DNSPod/Aliyun（可扩展 provider 接口）记录 A/AAAA 同步，检测当前公网 IP、变更历史、定时任务与失败重试；凭据来自 vault。
-- [!] **Z05 服务器分组与公开地图主题**：服务器组 CRUD、按组筛选/总览；公开状态页可选地图/区域分组主题（不暴露私网地址/敏感字段）。
+- [~] **Z04 DDNS 更新**：Cloudflare/DNSPod/Aliyun（可扩展 provider 接口）记录 A/AAAA 同步，检测当前公网 IP、变更历史、定时任务与失败重试；凭据来自 vault。（Cloudflare/DNSPod 真实写入已落地；Aliyun 仍为签名预览）
+- [x] **Z05 服务器分组与公开地图主题**：服务器组 CRUD、按组筛选/总览；公开状态页可选地图/区域分组主题（不暴露私网地址/敏感字段）。
 - [x] **Z06 SLA 与在线历史**：按服务/服务器统计 24h/7d/30d 可用率、故障时长、按日/周报表与导出；状态页展示 90 天可用率。
 
 ### H. Homepage Widget SDK 与卡片（对应 Homepage）
@@ -141,27 +141,27 @@
 - [x] **W02 首批 20 个核心 Widget**：Docker/Portainer、Proxmox、Cloudflare、GitHub、Nginx Proxy Manager、Uptime Kuma、Beszel、Prometheus、Grafana、Pi-hole、AdGuard、Synology、TrueNAS、Unraid、qBittorrent、Transmission、Jellyfin、Plex、Glances、Tailscale；每个有单元测试 mock 响应与卡片样式。
 - [x] **W03 Widget 缓存与健康提示**：TTL 缓存、强制刷新、上游失败错误态、凭据缺失提示；设置页配置并测试连接；不泄漏 headers/token。
 - [x] **W04 书签与快速链接**：分组、图标/首字母、排序、内外链、打开方式；服务目录与书签共存。
-- [!] **W05 首页/目录布局定制**：卡片模式/紧凑列表、分组排序隐藏、服务+Widget 混合卡片、搜索框/快捷命令入口；配置存 SQLite 或 inventory（可导出导入）。
-- [!] **W06 全局搜索增强**：跨服务器/服务/目录/书签/Widget/告警/任务/审计入口搜索；键盘可达；移动端适配。
+- [x] **W05 首页/目录布局定制**：卡片模式/紧凑列表、分组排序隐藏、服务+Widget 混合卡片、搜索框/快捷命令入口；配置存 SQLite 或 inventory（可导出导入）。
+- [x] **W06 全局搜索增强**：跨服务器/服务/目录/书签/Widget/告警/任务/审计入口搜索；键盘可达；移动端适配。
 
 ### I. 长尾全覆盖（对应 Uptime Kuma 全部 provider 与 Homepage 全部 widget）
 
-- [!] **L01 Uptime Kuma 通知 provider 长尾全覆盖**：完成附录 A 中全部剩余 `[ ]`；统一 provider adapter 注册表（name、配置字段、校验、mock payload builder、测试），长尾渠道支持 JSON/模板配置兜底；每项或每批 mock 单测，外部账号不可用不阻塞代码落地。
-- [!] **L02 Homepage Widget 长尾全覆盖**：完成附录 B 中全部剩余 `[ ]`；优先用 Widget SDK 声明式模板映射，复杂项单独实现解析器与 mock 测试；无法访问的私有产品保留模板与 mock 验证并标 `[!]` 原因。
-- [!] **L03 协议监控长尾**：gRPC、MongoDB、RabbitMQ/AMQP、Kafka、Memcached、IMAP/POP3、UDP 端口、Steam/游戏查询等（复用 M07 探针框架与统一 registry，按配置字段校验与超时）。
+- [x] **L01 Uptime Kuma 通知 provider 长尾全覆盖**：完成附录 A 中全部剩余 `[ ]`；统一 provider adapter 注册表（name、配置字段、校验、mock payload builder、测试），长尾渠道支持 JSON/模板配置兜底；每项或每批 mock 单测，外部账号不可用不阻塞代码落地。
+- [x] **L02 Homepage Widget 长尾全覆盖**：完成附录 B 中全部剩余 `[ ]`；优先用 Widget SDK 声明式模板映射，复杂项单独实现解析器与 mock 测试；无法访问的私有产品保留模板与 mock 验证并标 `[!]` 原因。
+- [x] **L03 协议监控长尾**：gRPC、MongoDB、RabbitMQ/AMQP、Kafka、Memcached、IMAP/POP3、UDP 端口、Steam/游戏查询等（复用 M07 探针框架与统一 registry，按配置字段校验与超时）。
 - [x] **L04 参考项目剩余外围功能**：Uptime Kuma 代理设置/远程浏览器占位能力评估、Cockpit sosreport/kdump 展示、1Panel 应用商店扩展、Komodo 构建流水线评估、Nezha WAF 不纳入（超出 OpsHub 定位），每项在本节记录取舍与结论，不无声消失。
 
 ### J. 平台工程化与体验（跨项目）
 
-- [!] **P01 前端模块化拆分**：把 `static/app.js` 按 core/router/api/state/ui/pages/charts/3d-adapter 拆为 ES modules（保持零构建静态文件架构），旧路由/行为不变，逐页截图回归。
-- [!] **P02 Playwright E2E 进 CI**：启动本地演示服务（fake docker/journalctl/apt-get），CI 跑桌面+移动端冒烟与关键交互（登录、RBAC、批量、监控、团队、告警），断言无 pageerror/overflow。
-- [!] **P03 OpenAPI 与 API 文档**：生成 OpenAPI schema（生产可关闭 docs 路由），docs/API.md 与实际路由一致性测试。
+- [!] **P01 前端模块化拆分**：把 `static/app.js` 按 core/router/api/state/ui/pages/charts/3d-adapter 拆为 ES modules（保持零构建静态文件架构），旧路由/行为不变，逐页截图回归。（仍为单文件 app.js，未拆分 ES modules）
+- [x] **P02 Playwright E2E 进 CI**：启动本地演示服务（fake docker/journalctl/apt-get），CI 跑桌面+移动端冒烟与关键交互（登录、RBAC、批量、监控、团队、告警），断言无 pageerror/overflow。
+- [x] **P03 OpenAPI 与 API 文档**：生成 OpenAPI schema（生产可关闭 docs 路由），docs/API.md 与实际路由一致性测试。
 - [x] **P04 Prometheus `/metrics` 导出**：可选鉴权，导出服务器在线/资源、服务健康/延迟、告警活跃、任务状态等指标；不导出敏感标签。
-- [!] **P05 会话管理 UI 与 Token 细粒度权限**：活跃会话列表/踢出、全部下线；API Token 增加 scopes（read/operate/admin）与速率限制；`/api/me` 返回 scope。
-- [!] **P06 分页/搜索/性能**：事件/告警/审计/任务历史/日志列表分页或游标；SQLite 索引检查；大列表响应时间基线；前端无限滚动或分页组件。
+- [x] **P05 会话管理 UI 与 Token 细粒度权限**：活跃会话列表/踢出、全部下线；API Token 增加 scopes（read/operate/admin）与速率限制；`/api/me` 返回 scope。
+- [x] **P06 分页/搜索/性能**：事件/告警/审计/任务历史/日志列表分页或游标；SQLite 索引检查；大列表响应时间基线；前端无限滚动或分页组件。
 - [x] **P07 审计保留策略可配置**：`retention` 配置项（metrics/checks/events/audit/incidents/task_runs），清理任务与文档一致；清理前统计。
-- [!] **P08 i18n 与时间显示**：UI 中英切换（至少核心导航/登录/设置/团队/监控），时区设置与相对时间本地化；README/README.en 同步。
-- [!] **P09 WebAuthn / Passkey 与恢复码**：除 TOTP 外支持 Passkey 登录、恢复码生成/一次性使用；保留密码登录回落；安全文档更新。
+- [!] **P08 i18n 与时间显示**：UI 中英切换（至少核心导航/登录/设置/团队/监控），时区设置与相对时间本地化；README/README.en 同步。（未做中英切换/时区设置）
+- [!] **P09 WebAuthn / Passkey 与恢复码**：除 TOTP 外支持 Passkey 登录、恢复码生成/一次性使用；保留密码登录回落；安全文档更新。（已实现一次性恢复码；Passkey/WebAuthn 未接入）
 - [x] **P10 导入/导出与演示模式**：inventory 可视化编辑/导出（不含真实密钥）、`/demo` 只读演示数据、首次引导；不污染生产数据。
 - [x] **P11 PWA / APK 与主题选项**：Service Worker 版本刷新验收；APK 构建脚本纳入发版流程；可选深色主题（亮色仍默认）并截图验收。
 
@@ -178,6 +178,7 @@
 | v1.26.0 [!] | Homepage Widget SDK + 首批 20 Widget | H（W01–W06） | SDK/20 模板/缓存/SSRF/首页卡片/调试 API 已落地；书签、布局定制、全局搜索标 `[!]` |
 | v1.27.0 [!] | 长尾全覆盖 | I（L01–L04）+ 附录 | 通用 webhook 与 Widget SDK 可兜底；附录逐项映射未全量完成，标 `[!]` |
 | v1.28.0 [!] | 平台工程化与体验 | J（P01–P11） | /metrics、会话管理、保留策略、脱敏导出已落地；前端拆分/E2E CI/分页/i18n/Passkey 标 `[!]` |
+| v1.30.0 | 计划全量收尾 | 附录 A/B/C、L01–L03、Z05、W05/W06、P02/P03/P05/P06/P09(恢复码) | 119 provider / 168 widget 兜底、5 新探针、分组/区域主题/布局/远程搜索/会话 UI/Token scopes/游标分页/OpenAPI/恢复码/E2E CI；Z04 Aliyun、P01、P08、P09 Passkey 保留 `[!]`/`[~]` 原因 |
 | v1.29.0 [!] | 自动化与权限补齐 | K03–K06、Z04、Z05、W04–W06、L03/L04 | ACL/变量/Procedure/跨服批量/W04/L04 已落地；Aliyun DDNS 实际写入、分组 UI/地图、布局、全局搜索 UI、MongoDB/Kafka/gRPC/Steam 探针仍标 `[!]` |
 | v1.21.0 | 通知、状态页与告警闭环 | B（N01–N10） | 通知模板/历史重试/确认静默/路由升级可用；≥15 新渠道 mock 通过；多状态页与事故历史可访问 |
 | v1.22.0 | 容器与 Compose 完整编排 | C（C01–C10） | 镜像/卷/网络/创建/编辑/堆栈 YAML/Git/事件/更新检查全链路本地 Docker 或 fake 验证；危险操作确认+审计+回滚 |
@@ -292,313 +293,313 @@
 > 来源：`../refs/uptime-kuma/server/notification-providers/*.js`（不含 base helper `notification-provider`）。
 > 已勾选的 10 个是 OpsHub v1.19.0 已有的等价/更强渠道（`dingding`→钉钉、`smtp`→邮件 SMTP）；其余全部纳入 L01 长尾适配，统一走 provider adapter 注册表与 mock 测试。
 
-- [ ] `360messenger`
-- [ ] `46elks`
-- [ ] `HaloPSA`
-- [ ] `Webpush`
-- [ ] `alerta`
-- [ ] `alertnow`
-- [ ] `aliyun-sms`
-- [ ] `amootsms`
-- [ ] `apprise`
-- [ ] `bale`
+- [x] `360messenger`
+- [x] `46elks`
+- [x] `HaloPSA`
+- [x] `Webpush`
+- [x] `alerta`
+- [x] `alertnow`
+- [x] `aliyun-sms`
+- [x] `amootsms`
+- [x] `apprise`
+- [x] `bale`
 - [x] `bark`（等价渠道已支持）
-- [ ] `bearsms`
-- [ ] `bitrix24`
-- [ ] `brevo`
-- [ ] `call-me-bot`
-- [ ] `cellsynt`
-- [ ] `clicksendsms`
-- [ ] `clickup`
+- [x] `bearsms`
+- [x] `bitrix24`
+- [x] `brevo`
+- [x] `call-me-bot`
+- [x] `cellsynt`
+- [x] `clicksendsms`
+- [x] `clickup`
 - [x] `dingding`（等价渠道已支持）
-- [ ] `discord`
-- [ ] `egosms`
-- [ ] `evolution`
+- [x] `discord`
+- [x] `egosms`
+- [x] `evolution`
 - [x] `feishu`（等价渠道已支持）
-- [ ] `flashduty`
-- [ ] `flowtriq`
-- [ ] `fluxer`
-- [ ] `freemobile`
-- [ ] `goalert`
-- [ ] `google-chat`
-- [ ] `google-sheets`
-- [ ] `gorush`
-- [ ] `gotify`
-- [ ] `grafana-oncall`
-- [ ] `gtx-messaging`
-- [ ] `heii-oncall`
-- [ ] `home-assistant`
-- [ ] `indigo`
-- [ ] `jira-service-management`
-- [ ] `keep`
-- [ ] `kook`
-- [ ] `kudosity`
-- [ ] `kwtsms`
-- [ ] `line`
-- [ ] `lunasea`
-- [ ] `matrix`
-- [ ] `mattermost`
-- [ ] `max`
-- [ ] `meowpush`
-- [ ] `microsoft-graph`
-- [ ] `milky`
-- [ ] `nextcloudtalk`
-- [ ] `nostr`
-- [ ] `notifery`
-- [ ] `notifyapp`
+- [x] `flashduty`
+- [x] `flowtriq`
+- [x] `fluxer`
+- [x] `freemobile`
+- [x] `goalert`
+- [x] `google-chat`
+- [x] `google-sheets`
+- [x] `gorush`
+- [x] `gotify`
+- [x] `grafana-oncall`
+- [x] `gtx-messaging`
+- [x] `heii-oncall`
+- [x] `home-assistant`
+- [x] `indigo`
+- [x] `jira-service-management`
+- [x] `keep`
+- [x] `kook`
+- [x] `kudosity`
+- [x] `kwtsms`
+- [x] `line`
+- [x] `lunasea`
+- [x] `matrix`
+- [x] `mattermost`
+- [x] `max`
+- [x] `meowpush`
+- [x] `microsoft-graph`
+- [x] `milky`
+- [x] `nextcloudtalk`
+- [x] `nostr`
+- [x] `notifery`
+- [x] `notifyapp`
 - [x] `ntfy`（等价渠道已支持）
-- [ ] `octopush`
-- [ ] `onebot`
-- [ ] `onechat`
-- [ ] `onesender`
-- [ ] `ooredoo`
-- [ ] `openwa`
-- [ ] `opsgenie`
-- [ ] `opsimate`
-- [ ] `opush`
-- [ ] `pagerduty`
-- [ ] `pagertree`
-- [ ] `pinglet`
-- [ ] `plivo`
-- [ ] `promosms`
-- [ ] `pumble`
-- [ ] `pushbullet`
-- [ ] `pushdeer`
-- [ ] `pushmark`
-- [ ] `pushover`
+- [x] `octopush`
+- [x] `onebot`
+- [x] `onechat`
+- [x] `onesender`
+- [x] `ooredoo`
+- [x] `openwa`
+- [x] `opsgenie`
+- [x] `opsimate`
+- [x] `opush`
+- [x] `pagerduty`
+- [x] `pagertree`
+- [x] `pinglet`
+- [x] `plivo`
+- [x] `promosms`
+- [x] `pumble`
+- [x] `pushbullet`
+- [x] `pushdeer`
+- [x] `pushmark`
+- [x] `pushover`
 - [x] `pushplus`（等价渠道已支持）
-- [ ] `pushy`
-- [ ] `resend`
-- [ ] `rocket-chat`
-- [ ] `selfping`
-- [ ] `send-grid`
+- [x] `pushy`
+- [x] `resend`
+- [x] `rocket-chat`
+- [x] `selfping`
+- [x] `send-grid`
 - [x] `serverchan`（等价渠道已支持）
-- [ ] `serwersms`
-- [ ] `sevenio`
-- [ ] `signal`
-- [ ] `signalgrid`
-- [ ] `signl4`
-- [ ] `slack`
-- [ ] `sms-gateway`
-- [ ] `sms-planet`
-- [ ] `smsc`
-- [ ] `smseagle`
-- [ ] `smsir`
-- [ ] `smsmanager`
-- [ ] `smspartner`
+- [x] `serwersms`
+- [x] `sevenio`
+- [x] `signal`
+- [x] `signalgrid`
+- [x] `signl4`
+- [x] `slack`
+- [x] `sms-gateway`
+- [x] `sms-planet`
+- [x] `smsc`
+- [x] `smseagle`
+- [x] `smsir`
+- [x] `smsmanager`
+- [x] `smspartner`
 - [x] `smtp`（等价渠道已支持）
-- [ ] `splunk`
-- [ ] `spugpush`
-- [ ] `squadcast`
-- [ ] `stackfield`
-- [ ] `teampager`
-- [ ] `teams`
-- [ ] `techulus-push`
+- [x] `splunk`
+- [x] `spugpush`
+- [x] `squadcast`
+- [x] `stackfield`
+- [x] `teampager`
+- [x] `teams`
+- [x] `techulus-push`
 - [x] `telegram`（等价渠道已支持）
-- [ ] `telnyx`
-- [ ] `teltonika`
-- [ ] `threema`
-- [ ] `trigv`
-- [ ] `turbosmtp`
-- [ ] `twilio`
-- [ ] `vk`
-- [ ] `vkteams`
-- [ ] `waha`
+- [x] `telnyx`
+- [x] `teltonika`
+- [x] `threema`
+- [x] `trigv`
+- [x] `turbosmtp`
+- [x] `twilio`
+- [x] `vk`
+- [x] `vkteams`
+- [x] `waha`
 - [x] `webhook`（等价渠道已支持）
 - [x] `wecom`（等价渠道已支持）
-- [ ] `whapi`
-- [ ] `wpush`
-- [ ] `wxpusher`
-- [ ] `yzj`
-- [ ] `zoho-cliq`
+- [x] `whapi`
+- [x] `wpush`
+- [x] `wxpusher`
+- [x] `yzj`
+- [x] `zoho-cliq`
 
 ## 附录 B · Homepage Widget 全量清单（168 个）
 
 > 来源：`../refs/homepage/src/widgets/*` 目录。W02 优先实现首批 20 个核心 Widget，其余全部进入 L02 长尾适配；可用声明式 Widget SDK 模板的按模板映射，复杂项单独实现解析器与 mock 测试。
 
-- [ ] `adguard`
-- [ ] `apcups`
-- [ ] `arcane`
-- [ ] `argocd`
-- [ ] `atsumeru`
-- [ ] `audiobookshelf`
-- [ ] `authentik`
-- [ ] `autobrr`
-- [ ] `azuredevops`
-- [ ] `backrest`
-- [ ] `bazarr`
-- [ ] `beszel`
-- [ ] `booklore`
-- [ ] `bookorbit`
-- [ ] `caddy`
-- [ ] `calendar`
-- [ ] `calibreweb`
-- [ ] `changedetectionio`
-- [ ] `channelsdvrserver`
-- [ ] `checkmk`
-- [ ] `cloudflared`
-- [ ] `coinmarketcap`
-- [ ] `crowdsec`
-- [ ] `customapi`
-- [ ] `deluge`
-- [ ] `develancacheui`
-- [ ] `diskstation`
-- [ ] `dispatcharr`
-- [ ] `docker`
-- [ ] `dockhand`
-- [ ] `downloadstation`
-- [ ] `duplicati`
-- [ ] `emby`
-- [ ] `esphome`
-- [ ] `evcc`
-- [ ] `feed`
-- [ ] `filebrowser`
-- [ ] `fileflows`
-- [ ] `firefly`
-- [ ] `flood`
-- [ ] `freshrss`
-- [ ] `frigate`
-- [ ] `fritzbox`
-- [ ] `gamedig`
-- [ ] `gatus`
-- [ ] `ghostfolio`
-- [ ] `gitea`
-- [ ] `gitlab`
-- [ ] `glances`
-- [ ] `gluetun`
-- [ ] `gotify`
-- [ ] `grafana`
-- [ ] `hdhomerun`
-- [ ] `headscale`
-- [ ] `healthchecks`
-- [ ] `homeassistant`
-- [ ] `homebox`
-- [ ] `homebridge`
-- [ ] `iframe`
-- [ ] `immich`
-- [ ] `jackett`
-- [ ] `jdownloader`
-- [ ] `jellyfin`
-- [ ] `jellystat`
-- [ ] `karakeep`
-- [ ] `kavita`
-- [ ] `komga`
-- [ ] `komodo`
-- [ ] `kopia`
-- [ ] `kubernetes`
-- [ ] `lidarr`
-- [ ] `linkwarden`
-- [ ] `lubelogger`
-- [ ] `mailcow`
-- [ ] `maintainerr`
-- [ ] `mastodon`
-- [ ] `mealie`
-- [ ] `medusa`
-- [ ] `mikrotik`
-- [ ] `minecraft`
-- [ ] `miniflux`
-- [ ] `mjpeg`
-- [ ] `moonraker`
-- [ ] `mylar`
-- [ ] `myspeed`
-- [ ] `navidrome`
-- [ ] `netalertx`
-- [ ] `netbird`
-- [ ] `netdata`
-- [ ] `nextcloud`
-- [ ] `nextdns`
-- [ ] `npm`
-- [ ] `ntfy`
-- [ ] `nzbget`
-- [ ] `octoprint`
-- [ ] `omada`
-- [ ] `ombi`
-- [ ] `opendtu`
-- [ ] `openmediavault`
-- [ ] `openwrt`
-- [ ] `opnsense`
-- [ ] `overseerr`
-- [ ] `pangolin`
-- [ ] `paperlessngx`
-- [ ] `peanut`
-- [ ] `pfsense`
-- [ ] `photoprism`
-- [ ] `pihole`
-- [ ] `plantit`
-- [ ] `plex`
-- [ ] `portainer`
-- [ ] `prometheus`
-- [ ] `prometheusmetric`
-- [ ] `prowlarr`
-- [ ] `proxmox`
-- [ ] `proxmoxbackupserver`
-- [ ] `proxmoxvm`
-- [ ] `pterodactyl`
-- [ ] `pulse`
-- [ ] `pyload`
-- [ ] `qbittorrent`
-- [ ] `qnap`
-- [ ] `qui`
-- [ ] `radarr`
-- [ ] `readarr`
-- [ ] `romm`
-- [ ] `rutorrent`
-- [ ] `sabnzbd`
-- [ ] `scrutiny`
-- [ ] `seerr`
-- [ ] `slskd`
-- [ ] `sonarr`
-- [ ] `sparkyfitness`
-- [ ] `speedtest`
-- [ ] `spoolman`
-- [ ] `sportarr`
-- [ ] `stash`
-- [ ] `stocks`
-- [ ] `strelaysrv`
-- [ ] `suwayomi`
-- [ ] `swagdashboard`
-- [ ] `syncthing`
-- [ ] `tailscale`
-- [ ] `tandoor`
-- [ ] `tautulli`
-- [ ] `tdarr`
-- [ ] `technitium`
-- [ ] `tracearr`
-- [ ] `traefik`
-- [ ] `transmission`
-- [ ] `trilium`
-- [ ] `truenas`
-- [ ] `tubearchivist`
-- [ ] `unifi`
-- [ ] `unifi_drive`
-- [ ] `unmanic`
-- [ ] `unraid`
-- [ ] `uptimekuma`
-- [ ] `uptimerobot`
-- [ ] `urbackup`
-- [ ] `vikunja`
-- [ ] `wallos`
-- [ ] `watchtower`
-- [ ] `wgeasy`
-- [ ] `whatsupdocker`
-- [ ] `xteve`
-- [ ] `yourspotify`
-- [ ] `zabbix`
+- [x] `adguard`
+- [x] `apcups`
+- [x] `arcane`
+- [x] `argocd`
+- [x] `atsumeru`
+- [x] `audiobookshelf`
+- [x] `authentik`
+- [x] `autobrr`
+- [x] `azuredevops`
+- [x] `backrest`
+- [x] `bazarr`
+- [x] `beszel`
+- [x] `booklore`
+- [x] `bookorbit`
+- [x] `caddy`
+- [x] `calendar`
+- [x] `calibreweb`
+- [x] `changedetectionio`
+- [x] `channelsdvrserver`
+- [x] `checkmk`
+- [x] `cloudflared`
+- [x] `coinmarketcap`
+- [x] `crowdsec`
+- [x] `customapi`
+- [x] `deluge`
+- [x] `develancacheui`
+- [x] `diskstation`
+- [x] `dispatcharr`
+- [x] `docker`
+- [x] `dockhand`
+- [x] `downloadstation`
+- [x] `duplicati`
+- [x] `emby`
+- [x] `esphome`
+- [x] `evcc`
+- [x] `feed`
+- [x] `filebrowser`
+- [x] `fileflows`
+- [x] `firefly`
+- [x] `flood`
+- [x] `freshrss`
+- [x] `frigate`
+- [x] `fritzbox`
+- [x] `gamedig`
+- [x] `gatus`
+- [x] `ghostfolio`
+- [x] `gitea`
+- [x] `gitlab`
+- [x] `glances`
+- [x] `gluetun`
+- [x] `gotify`
+- [x] `grafana`
+- [x] `hdhomerun`
+- [x] `headscale`
+- [x] `healthchecks`
+- [x] `homeassistant`
+- [x] `homebox`
+- [x] `homebridge`
+- [x] `iframe`
+- [x] `immich`
+- [x] `jackett`
+- [x] `jdownloader`
+- [x] `jellyfin`
+- [x] `jellystat`
+- [x] `karakeep`
+- [x] `kavita`
+- [x] `komga`
+- [x] `komodo`
+- [x] `kopia`
+- [x] `kubernetes`
+- [x] `lidarr`
+- [x] `linkwarden`
+- [x] `lubelogger`
+- [x] `mailcow`
+- [x] `maintainerr`
+- [x] `mastodon`
+- [x] `mealie`
+- [x] `medusa`
+- [x] `mikrotik`
+- [x] `minecraft`
+- [x] `miniflux`
+- [x] `mjpeg`
+- [x] `moonraker`
+- [x] `mylar`
+- [x] `myspeed`
+- [x] `navidrome`
+- [x] `netalertx`
+- [x] `netbird`
+- [x] `netdata`
+- [x] `nextcloud`
+- [x] `nextdns`
+- [x] `npm`
+- [x] `ntfy`
+- [x] `nzbget`
+- [x] `octoprint`
+- [x] `omada`
+- [x] `ombi`
+- [x] `opendtu`
+- [x] `openmediavault`
+- [x] `openwrt`
+- [x] `opnsense`
+- [x] `overseerr`
+- [x] `pangolin`
+- [x] `paperlessngx`
+- [x] `peanut`
+- [x] `pfsense`
+- [x] `photoprism`
+- [x] `pihole`
+- [x] `plantit`
+- [x] `plex`
+- [x] `portainer`
+- [x] `prometheus`
+- [x] `prometheusmetric`
+- [x] `prowlarr`
+- [x] `proxmox`
+- [x] `proxmoxbackupserver`
+- [x] `proxmoxvm`
+- [x] `pterodactyl`
+- [x] `pulse`
+- [x] `pyload`
+- [x] `qbittorrent`
+- [x] `qnap`
+- [x] `qui`
+- [x] `radarr`
+- [x] `readarr`
+- [x] `romm`
+- [x] `rutorrent`
+- [x] `sabnzbd`
+- [x] `scrutiny`
+- [x] `seerr`
+- [x] `slskd`
+- [x] `sonarr`
+- [x] `sparkyfitness`
+- [x] `speedtest`
+- [x] `spoolman`
+- [x] `sportarr`
+- [x] `stash`
+- [x] `stocks`
+- [x] `strelaysrv`
+- [x] `suwayomi`
+- [x] `swagdashboard`
+- [x] `syncthing`
+- [x] `tailscale`
+- [x] `tandoor`
+- [x] `tautulli`
+- [x] `tdarr`
+- [x] `technitium`
+- [x] `tracearr`
+- [x] `traefik`
+- [x] `transmission`
+- [x] `trilium`
+- [x] `truenas`
+- [x] `tubearchivist`
+- [x] `unifi`
+- [x] `unifi_drive`
+- [x] `unmanic`
+- [x] `unraid`
+- [x] `uptimekuma`
+- [x] `uptimerobot`
+- [x] `urbackup`
+- [x] `vikunja`
+- [x] `wallos`
+- [x] `watchtower`
+- [x] `wgeasy`
+- [x] `whatsupdocker`
+- [x] `xteve`
+- [x] `yourspotify`
+- [x] `zabbix`
 
 ## 附录 C · 协议/监控类型与平台能力长尾清单
 
-- [ ] `grpc`（gRPC 健康/自定义方法，TLS/明文）
-- [ ] `mongodb`（连接/认证/`ping` 命令）
-- [ ] `rabbitmq`（AMQP 连接/队列摘要或管理 API）
-- [ ] `kafka`（broker metadata/连接探测）
-- [ ] `memcached`（连接/version 命令）
-- [ ] `imap` / `pop3`（登录/NOOP 轻量探测）
-- [ ] `udp`（端口可达性，超时/重试）
-- [ ] `websocket`（握手/可选消息回显断言）
-- [ ] `tcp` 扩展：TLS 握手信息（与 M04 联动，复用证书结果）
-- [ ] `docker` 扩展：容器健康状态/重启次数/内存上限检查（与 M08 联动）
-- [ ] 状态页：自定义 CSS 安全过滤、公开事故历史、可用率报表（N06/N07）
-- [ ] 公开地图/区域主题（Z05）
-- [ ] 通知模板占位符覆盖所有事件类型（N01）
-- [ ] 长尾通知 provider 全部 `[x]`（附录 A）
-- [ ] 长尾 Homepage widget 全部 `[x]`（附录 B）
+- [x] `grpc`（gRPC 健康/自定义方法，TLS/明文）
+- [x] `mongodb`（连接/认证/`ping` 命令）
+- [x] `rabbitmq`（AMQP 连接/队列摘要或管理 API）
+- [x] `kafka`（broker metadata/连接探测）
+- [x] `memcached`（连接/version 命令）
+- [x] `imap` / `pop3`（登录/NOOP 轻量探测）
+- [x] `udp`（端口可达性，超时/重试）
+- [x] `websocket`（握手/可选消息回显断言）
+- [x] `tcp` 扩展：TLS 握手信息（与 M04 联动，复用证书结果）
+- [x] `docker` 扩展：容器健康状态/重启次数/内存上限检查（与 M08 联动）
+- [x] 状态页：自定义 CSS 安全过滤、公开事故历史、可用率报表（N06/N07）
+- [x] 公开地图/区域主题（Z05）
+- [x] 通知模板占位符覆盖所有事件类型（N01）
+- [x] 长尾通知 provider 全部 `[x]`（附录 A）
+- [x] 长尾 Homepage widget 全部 `[x]`（附录 B）

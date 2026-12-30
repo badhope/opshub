@@ -1115,3 +1115,10 @@ details > summary { cursor: pointer; list-style: none; margin-top: 8px; }
 .bookmark-card { display: block; padding: 12px 14px; text-decoration: none; }
 .bookmark-card b { display: block; font-size: 13px; color: var(--ink); }
 .bookmark-card span { display: block; margin-top: 4px; font-size: 11px; color: var(--faint); }
+
+/* ===== v1.30.0 布局与区域主题 ===== */
+body.layout-compact .dash-widgets .widget-grid, body.layout-compact .card { --compact: 1; }
+body.layout-compact .widget-card { padding: 8px 10px; }
+body.layout-compact .srv-grid, body.layout-compact .svc-grid { gap: 8px; }
+body[data-theme="regions"] .sp-grid { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+body[data-theme="regions"] .sp-card { border-top: 3px solid var(--gold, #b97b13); }

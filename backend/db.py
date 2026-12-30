@@ -275,6 +275,14 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     data_json TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    code_hash TEXT NOT NULL,
+    used_at INTEGER,
+    created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS server_acl (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL,
@@ -412,6 +420,7 @@ def init_db() -> None:
             _ensure_column(conn, "metrics_rollup", col, typ)
         for col, typ in (("ack_ts", "INTEGER"), ("ack_by", "TEXT"), ("public", "INTEGER NOT NULL DEFAULT 1")):
             _ensure_column(conn, "incidents", col, typ)
+        _ensure_column(conn, "api_tokens", "scopes", "TEXT NOT NULL DEFAULT '[]'")
         conn.commit()
     finally:
         conn.close()
@@ -1135,3 +1144,32 @@ def bookmark_delete(bid: int) -> bool:
 
 def secret_acl_check(username: str, server_id: str) -> bool:
     return True
+
+
+# ---------------- 恢复码（v1.30.0） ----------------
+
+def recovery_codes_replace(user_id: int, hashes: list[str]) -> None:
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM recovery_codes WHERE user_id=?", (int(user_id),))
+        now = int(time.time())
+        conn.executemany("INSERT INTO recovery_codes(user_id, code_hash, created_at) VALUES(?,?,?)",
+                         [(int(user_id), h, now) for h in hashes])
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def recovery_codes_list(user_id: int) -> list[dict]:
+    return q("SELECT id, user_id, code_hash, used_at, created_at FROM recovery_codes WHERE user_id=? ORDER BY id", (int(user_id),))
+
+
+def recovery_code_consume(user_id: int, code_hash: str, ts: int | None = None) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("UPDATE recovery_codes SET used_at=? WHERE user_id=? AND code_hash=? AND used_at IS NULL",
+                           (int(ts if ts is not None else time.time()), int(user_id), code_hash))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()

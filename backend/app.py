@@ -44,8 +44,9 @@ import vault
 import widgets
 
 _CUR_SES: contextvars.ContextVar = contextvars.ContextVar("cur_ses", default=None)
+_TOKEN_HITS: dict[int, list[float]] = {}
 
-VERSION = "1.29.0"
+VERSION = "1.30.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -203,6 +204,16 @@ async def require_session(request: Request) -> dict:
     ses = auth.get_token_session(raw, client_ip(request))
     if not ses:
         raise HTTPException(status_code=401, detail="未登录或登录已过期")
+    # API Token 速率限制：每令牌 120 次/分钟（滑动窗口）
+    now_s = time.time()
+    hits = _TOKEN_HITS.get(ses["token_id"])
+    if hits is None:
+        hits = _TOKEN_HITS[ses["token_id"]] = []
+    while hits and now_s - hits[0] > 60:
+        hits.pop(0)
+    if len(hits) >= 120:
+        raise HTTPException(status_code=429, detail="API Token 请求过于频繁（120 次/分钟）")
+    hits.append(now_s)
     _CUR_SES.set(ses)
     return ses
 
@@ -220,6 +231,11 @@ def _need_role(ses: dict, roles: tuple[str, ...], action: str = "执行此操作
     role = ses.get("role") or "admin"
     if role not in roles:
         raise HTTPException(status_code=403, detail=f"当前账号（{auth.ROLE_LABELS.get(role, role)}）无权{action}")
+    if ses.get("via_token"):
+        scopes = ses.get("scopes") or ["read"]
+        need = "admin" if roles == ("admin",) else ("operate" if "operator" in roles else "read")
+        if need not in scopes:
+            raise HTTPException(status_code=403, detail=f"API Token 缺少 scope：{need}")
     return ses
 
 
@@ -422,8 +438,9 @@ async def api_login(body: schemas.LoginIn, request: Request):
         if not code:
             raise HTTPException(status_code=401, detail="请输入二次验证码", headers={"X-Require-Totp": "1"})
         if not auth.verify_totp(user["totp_secret"] or "", code):
-            auth.record_login_failure(ip)
-            raise HTTPException(status_code=401, detail="二次验证码不正确")
+            if not auth.verify_recovery_code(user["id"], code):
+                auth.record_login_failure(ip)
+                raise HTTPException(status_code=401, detail="二次验证码不正确")
     auth.clear_login_failures(ip)
     if auth.needs_rehash(user["password_hash"]):
         db.ex("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(password), user["id"]))
@@ -549,8 +566,21 @@ async def api_me(ses: dict = Depends(require_session)):
         "role_label": auth.ROLE_LABELS.get(role, role), "csrf_token": ses["csrf_token"],
         "via_token": bool(ses.get("via_token")), "totp_enabled": bool(ses["totp_enabled"]),
         "permissions": {"admin": role == "admin", "operate": role in ("admin", "operator")},
+        "scopes": ses.get("scopes") or ["read", "operate"] if role == "operator" else (ses.get("scopes") or ["read", "operate", "admin"] if role == "admin" else ["read"]),
         "version": VERSION, "site": site_info(),
     }
+
+
+@app.get("/api/me/recovery-codes")
+async def api_recovery_status(ses: dict = Depends(require_session)):
+    return auth.recovery_code_status(ses["user_id"])
+
+
+@app.post("/api/me/recovery-codes")
+async def api_recovery_generate(request: Request, ses: dict = Depends(require_csrf)):
+    codes = auth.generate_recovery_codes(ses["user_id"], 10)
+    db.add_audit(ses["username"], "生成恢复码", "10 个一次性恢复码", "", client_ip(request))
+    return {"ok": True, "codes": codes}
 
 
 @app.get("/api/users")
@@ -613,7 +643,7 @@ async def api_token_create(body: schemas.TokenCreateIn, request: Request, ses: d
     if ses.get("via_token"):
         raise HTTPException(status_code=403, detail="API Token 不能用于创建新令牌，请使用登录会话")
     try:
-        raw, meta = auth.create_api_token(ses["user_id"], body.name, body.expires_days)
+        raw, meta = auth.create_api_token(ses["user_id"], body.name, body.expires_days, body.scopes)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from None
     db.add_audit(ses["username"], "创建 API Token", f"{meta['name']} / {meta['prefix']}", "", client_ip(request))
@@ -631,6 +661,14 @@ async def api_token_revoke(tid: int, request: Request, ses: dict = Depends(requi
         raise HTTPException(status_code=404, detail="令牌不存在或无权吊销")
     db.add_audit(ses["username"], "吊销 API Token", f"#{tid}", "", client_ip(request))
     return {"ok": True}
+
+
+def _json_loads_list(raw) -> list:
+    try:
+        v = json.loads(raw or "[]")
+        return v if isinstance(v, list) else []
+    except Exception:
+        return []
 
 
 @app.get("/api/overview")
@@ -667,6 +705,7 @@ async def api_overview(ses: dict = Depends(require_session)):
         "certs": certs,
         "events": recent_events,
         "maintenance": get_inv().active_maintenance(now),
+        "groups": [dict(g, server_ids=_json_loads_list(g.get("server_ids"))) for g in db.group_list()],
     }
 
 
@@ -1318,6 +1357,37 @@ async def api_panel_download(sid: str, request: Request, path: str = "", ses: di
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"})
 
 
+# ---------------- v1.30.0：布局定制 / OpenAPI / Token scopes / 分页 ----------------
+
+@app.get("/api/layout")
+async def api_layout_get(ses: dict = Depends(require_session)):
+    raw = db.kv_get("ui_layout") or ""
+    try:
+        data = json.loads(raw) if raw else {}
+    except Exception:
+        data = {}
+    layout = {"density": "card", "hidden_groups": [], "group_order": [], **(data if isinstance(data, dict) else {})}
+    return {"layout": layout}
+
+
+@app.post("/api/layout")
+async def api_layout_set(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    density = "compact" if str(body.get("density") or "card") == "compact" else "card"
+    hidden = [str(x)[:60] for x in (body.get("hidden_groups") or []) if isinstance(x, str)][:100]
+    order = [str(x)[:60] for x in (body.get("group_order") or []) if isinstance(x, str)][:100]
+    layout = {"density": density, "hidden_groups": hidden, "group_order": order}
+    db.kv_set("ui_layout", json.dumps(layout, ensure_ascii=False))
+    db.add_audit(ses["username"], "保存首页布局", density, f"hidden={len(hidden)} order={len(order)}", client_ip(request))
+    return {"ok": True, "layout": layout}
+
+
+@app.get("/api/openapi.json")
+async def api_openapi_json():
+    if os.environ.get("OPSHUB_ENABLE_DOCS", "0") != "1":
+        raise HTTPException(status_code=404, detail="OpenAPI 文档未启用（设置 OPSHUB_ENABLE_DOCS=1 开启）")
+    return JSONResponse(app.openapi())
+
+
 # ---------------- v1.29.0 ACL / 变量 / Procedure / 批量资源 / DDNS / 分组 / 书签 ----------------
 
 @app.get("/api/acl")
@@ -1865,10 +1935,13 @@ async def api_maintenance(ses: dict = Depends(require_session)):
 
 @app.get("/api/incidents")
 async def api_incidents(limit: int = 100, active_only: bool = False, kind: str = "", server_id: str = "",
-                        ses: dict = Depends(require_session)):
+                        before_id: int = 0, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 500))
-    return {"incidents": db.incident_list(limit=limit, active_only=active_only, kind=kind, server_id=server_id),
-            "summary": db.incident_summary(), "ts": int(time.time())}
+    rows = db.incident_list(limit=limit + 1, active_only=active_only, kind=kind, server_id=server_id, before_id=before_id)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {"incidents": rows, "next_before_id": rows[-1]["id"] if more and rows else None,
+            "has_more": more, "summary": db.incident_summary(), "ts": int(time.time())}
 
 
 @app.post("/api/incidents/{iid}/ack")
@@ -2059,29 +2132,54 @@ async def api_task_run(tid: str, request: Request, ses: dict = Depends(require_c
 
 
 @app.get("/api/tasks/runs")
-async def api_task_runs(task_id: str = "", limit: int = 80, ses: dict = Depends(require_session)):
+async def api_task_runs(task_id: str = "", limit: int = 80, before_id: int = 0, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 300))
-    return {"runs": db.task_runs_list(task_id=task_id, limit=limit), "ts": int(time.time())}
+    where, args = [], []
+    if task_id:
+        where.append("task_id=?")
+        args.append(task_id)
+    if before_id and before_id > 0:
+        where.append("id<?")
+        args.append(int(before_id))
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    rows = db.q(f"SELECT * FROM task_runs{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit + 1,))
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {"runs": rows, "next_before_id": rows[-1]["id"] if more and rows else None, "has_more": more, "ts": int(time.time())}
 
 
 @app.get("/api/events")
-async def api_events(level: str = "", limit: int = 100, ses: dict = Depends(require_session)):
+async def api_events(level: str = "", limit: int = 100, before_id: int = 0, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 300))
+    where, args = [], []
     if level in ("critical", "warning", "info"):
-        rows = db.q("SELECT * FROM events WHERE level=? ORDER BY id DESC LIMIT ?", (level, limit))
-    else:
-        rows = db.q("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
-    return {"events": rows}
+        where.append("level=?")
+        args.append(level)
+    if before_id and before_id > 0:
+        where.append("id<?")
+        args.append(int(before_id))
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    rows = db.q(f"SELECT * FROM events{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit + 1,))
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {"events": rows, "next_before_id": rows[-1]["id"] if more and rows else None, "has_more": more}
 
 
 @app.get("/api/audit")
-async def api_audit(server_id: str = "", limit: int = 100, ses: dict = Depends(require_session)):
+async def api_audit(server_id: str = "", limit: int = 100, before_id: int = 0, ses: dict = Depends(require_session)):
     limit = max(1, min(limit, 300))
+    where, args = [], []
     if server_id:
-        rows = db.q("SELECT * FROM audit WHERE server_id=? ORDER BY id DESC LIMIT ?", (server_id, limit))
-    else:
-        rows = db.q("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))
-    return {"items": rows}
+        where.append("server_id=?")
+        args.append(server_id)
+    if before_id and before_id > 0:
+        where.append("id<?")
+        args.append(int(before_id))
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    rows = db.q(f"SELECT * FROM audit{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit + 1,))
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {"items": rows, "next_before_id": rows[-1]["id"] if more and rows else None, "has_more": more}
 
 
 # ---------------- 单元控制 ----------------

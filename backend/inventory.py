@@ -75,9 +75,7 @@ NOTIFY_TYPES = ("webhook", "feishu", "wecom", "dingtalk", "email", "bark", "tele
 
 class NotificationModel(Loose):
     id: str = Field(pattern=ID_PAT)
-    type: Literal["webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy",
-                  "slack", "discord", "teams", "googlechat", "gotify", "pushover", "pagerduty", "opsgenie", "matrix",
-                  "mattermost", "rocketchat", "nextcloud", "pushbullet", "pushdeer", "wxpusher", "resend", "line"] = "webhook"
+    type: str = "webhook"
     url: str = ""
     events: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
@@ -159,6 +157,10 @@ class NotificationModel(Loose):
                 raise ValueError(f"type={t} 需要 token（或 webhook url）")
             if t == "line" and not (self.token and self.chat_id):
                 raise ValueError("type=line 需要 channel access token 与 chat_id（用户/群组 id）")
+        else:
+            # 长尾 provider：统一走通用 HTTP/JSON 适配器，必须配置 http(s) url
+            if not self.url.startswith(("http://", "https://")):
+                raise ValueError(f"type={t} 为长尾通用适配器，需要 http(s) url（可配 headers/title_template/body_template）")
         return self
 
     @field_validator("type", mode="before")
@@ -241,6 +243,8 @@ class StatusPageModel(BaseModel):
     services: list[str] = Field(default_factory=lambda: ["*"])
     show_incidents: bool = False
     custom_css: str = ""
+    theme: Literal["list", "regions"] = "list"
+    regions: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
 
     @model_validator(mode="before")
@@ -268,6 +272,12 @@ class StatusPageModel(BaseModel):
             v = d.get(key, key == "enabled")
             d[key] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
         d["custom_css"] = str(d.get("custom_css") or "")[:4000]
+        th = str(d.get("theme") or "list").strip().lower()
+        d["theme"] = th if th in ("list", "regions") else "list"
+        reg = d.get("regions") or {}
+        if not isinstance(reg, dict):
+            reg = {}
+        d["regions"] = {str(k)[:60]: str(v)[:60] for k, v in list(reg.items())[:50]}
         return d
 
     @model_validator(mode="after")
@@ -297,7 +307,7 @@ class ServiceModel(Loose):
     # 监控类型与高级参数（http 兼容旧配置；其余为主动/被动探针）
     type: Literal["http", "tcp", "ping", "dns", "push", "tls", "mysql", "postgresql", "redis",
                   "mqtt", "smtp", "ftp", "sftp", "websocket", "docker", "udp", "memcached", "imap",
-                  "pop3", "amqp"] = "http"
+                  "pop3", "amqp", "mongodb", "grpc", "kafka", "rabbitmq", "steam"] = "http"
     method: Literal["GET", "HEAD", "POST"] = "GET"
     headers: dict[str, str] = Field(default_factory=dict)
     body: str = ""
@@ -443,10 +453,11 @@ class ServiceModel(Loose):
             if self.health_url and not self.health_url.startswith(("http://", "https://")):
                 raise ValueError("type=http 的 health_url 必须是 http(s) 地址")
         elif self.type in ("tcp", "ping", "dns", "tls", "mysql", "postgresql", "redis", "mqtt",
-                           "smtp", "ftp", "sftp", "udp", "memcached", "imap", "pop3", "amqp"):
+                           "smtp", "ftp", "sftp", "udp", "memcached", "imap", "pop3", "amqp",
+                           "mongodb", "grpc", "kafka", "rabbitmq", "steam"):
             if not host_ok:
                 raise ValueError(f"type={self.type} 需要合法的 target_host（域名或 IP）")
-            if self.type in ("tcp", "udp", "memcached", "imap", "pop3", "amqp") and (self.port is None or not (1 <= self.port <= 65535)):
+            if self.type in ("tcp", "udp", "memcached", "imap", "pop3", "amqp", "mongodb", "grpc", "kafka", "rabbitmq", "steam") and (self.port is None or not (1 <= self.port <= 65535)):
                 raise ValueError(f"type={self.type} 需要 port（1-65535）")
             if self.port is not None and not (1 <= self.port <= 65535):
                 raise ValueError("port 必须是 1-65535 的整数")

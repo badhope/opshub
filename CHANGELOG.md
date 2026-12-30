@@ -2,6 +2,16 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.30.0 · 2026-12-30
+
+- 全量收尾：119 个通知 provider 注册表与通用 HTTP/JSON 兜底、168 个 Homepage Widget 模板兜底。
+- 新增 MongoDB/gRPC/Kafka/RabbitMQ/Steam 探针，服务监控类型覆盖附录 C 全部协议项。
+- 公开状态页支持区域主题与区域徽标映射；服务器列表支持按分组筛选；首页布局支持紧凑模式。
+- 命令面板接入服务端 /api/search；团队页新增活跃会话列表与一键踢出；API Token 支持 read/operate/admin scopes 与 120 次/分钟限速。
+- 事件/告警/审计/任务历史支持 before_id 游标分页；新增可选 OpenAPI 输出（OPSHUB_ENABLE_DOCS=1）与一致性测试。
+- 新增一次性恢复码生成/登录回退；新增 Playwright 冒烟脚本并接入 CI。
+- 仍未拆分前端 localStorage 单文件与中英切换、Passkey 登录，已在计划书标 [!] 并说明原因。
+
 ## v1.29.0 · 2026-12-30
 
 自动化与权限补齐（部分完成）：
