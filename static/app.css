@@ -1094,3 +1094,9 @@ svg { display: block; }
 .update-list { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
 .update-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
 @media (max-width: 760px) { .compose-grid { grid-template-columns: 1fr; } }
+
+
+/* ===== v1.23.0 · Cockpit 主机管理 ===== */
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chips .chip { font-size: 11px; }
+details > summary { cursor: pointer; list-style: none; margin-top: 8px; }

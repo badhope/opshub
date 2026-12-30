@@ -28,6 +28,7 @@ import containers
 import db
 import diag
 import files
+import hostmgr
 import inventory
 import journal
 import notify
@@ -36,7 +37,7 @@ import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.22.0"
+VERSION = "1.23.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -139,6 +140,11 @@ async def file_error_handler(request: Request, exc: files.FileError) -> JSONResp
 
 @app.exception_handler(containers.ContainerError)
 async def container_error_handler(request: Request, exc: containers.ContainerError) -> JSONResponse:
+    return _error_response(exc.status, exc.detail)
+
+
+@app.exception_handler(hostmgr.HostError)
+async def host_error_handler(request: Request, exc: hostmgr.HostError) -> JSONResponse:
     return _error_response(exc.status, exc.detail)
 
 
@@ -755,7 +761,7 @@ async def api_stacks(sid: str, ses: dict = Depends(require_session)):
             "stacks": data.get("stacks", [])}
 
 
-# ---------------- v1.22.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
+# ---------------- v1.23.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
 
 def _compose_root(requested: str = "") -> str:
     roots = get_inv().compose_roots()
@@ -1000,6 +1006,100 @@ async def api_registry_logout(sid: str, body: schemas.RegistryLogoutIn, request:
     res = await containers.registry_logout(s, body.registry)
     db.add_audit(ses["username"], "Registry 登出", f"{s['name']} / {body.registry}", "", client_ip(request), sid)
     return res
+
+
+# ---------------- v1.23.0 Cockpit 主机管理 ----------------
+
+@app.get("/api/servers/{sid}/host/firewall")
+async def api_host_firewall(sid: str, ses: dict = Depends(require_session)):
+    return await hostmgr.firewall_status(require_server(sid))
+
+
+@app.post("/api/servers/{sid}/host/firewall/preview")
+async def api_host_firewall_preview(sid: str, body: schemas.FirewallApplyIn, ses: dict = Depends(require_csrf_operator)):
+    return await hostmgr.firewall_preview(require_server(sid), body.action, body.port, body.proto, body.source)
+
+
+@app.post("/api/servers/{sid}/host/firewall/apply")
+async def api_host_firewall_apply(sid: str, body: schemas.FirewallApplyIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await hostmgr.firewall_apply(s, body.action, body.port, body.proto, body.source, body.confirm, ses["username"])
+    db.add_audit(ses["username"], "变更防火墙白名单", f"{s['name']} / {body.action} {body.port}/{body.proto}",
+                 f"from={body.source or '*'} result={'ok' if res.get('ok') else 'fail'} cmd={res.get('command', '')[:120]}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/host/firewall/rollback")
+async def api_host_firewall_rollback(sid: str, body: schemas.ConfirmWordIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await hostmgr.firewall_rollback(s, body.confirm)
+    db.add_audit(ses["username"], "回滚防火墙变更", s["name"], str(res.get("reverted", {}).get("inverse", ""))[:200], client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/host/storage")
+async def api_host_storage(sid: str, ses: dict = Depends(require_session)):
+    return await hostmgr.storage_overview(require_server(sid))
+
+
+@app.get("/api/servers/{sid}/host/smart")
+async def api_host_smart(sid: str, ses: dict = Depends(require_session)):
+    return await hostmgr.smart_devices(require_server(sid))
+
+
+@app.post("/api/servers/{sid}/host/smart/test")
+async def api_host_smart_test(sid: str, body: schemas.SmartTestIn, request: Request, ses: dict = Depends(require_csrf_admin)):
+    s = require_server(sid)
+    res = await hostmgr.smart_short_test(s, body.device, body.confirm)
+    db.add_audit(ses["username"], "SMART 短自检", f"{s['name']} / {body.device}", "short test", client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/host/users")
+async def api_host_users(sid: str, ses: dict = Depends(require_session)):
+    return await hostmgr.users_overview(require_server(sid))
+
+
+@app.post("/api/servers/{sid}/host/keys/add")
+async def api_host_key_add(sid: str, body: schemas.SshKeyAddIn, request: Request, ses: dict = Depends(require_csrf_admin)):
+    s = require_server(sid)
+    res = await hostmgr.ssh_key_add(s, body.username, body.public_key, confirm=body.confirm)
+    db.add_audit(ses["username"], "添加 SSH 公钥", f"{s['name']} / {body.username}", body.public_key.split()[0] + " 公钥", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/host/keys/remove")
+async def api_host_key_remove(sid: str, body: schemas.SshKeyRemoveIn, request: Request, ses: dict = Depends(require_csrf_admin)):
+    s = require_server(sid)
+    res = await hostmgr.ssh_key_remove(s, body.username, body.index, body.confirm)
+    db.add_audit(ses["username"], "删除 SSH 公钥", f"{s['name']} / {body.username}", f"第 {body.index} 行", client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/host/network")
+async def api_host_network(sid: str, ses: dict = Depends(require_session)):
+    return await hostmgr.network_overview(require_server(sid))
+
+
+@app.get("/api/servers/{sid}/host/packages")
+async def api_host_packages(sid: str, q: str = "", ses: dict = Depends(require_session)):
+    return await hostmgr.packages_overview(require_server(sid), q)
+
+
+@app.post("/api/servers/{sid}/host/packages/upgrade")
+async def api_host_package_upgrade(sid: str, body: schemas.PackageUpgradeIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    if body.all and (ses.get("role") or "admin") != "admin":
+        raise HTTPException(status_code=403, detail="全量升级仅管理员可执行")
+    res = await hostmgr.package_upgrade(s, body.name, body.security_only, body.confirm, body.all)
+    db.add_audit(ses["username"], "升级软件包", f"{s['name']} / {'ALL' if body.all else body.name}",
+                 f"security_only={body.security_only} result={'ok' if res.get('ok') else 'fail'}", client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/host/timers")
+async def api_host_timers(sid: str, ses: dict = Depends(require_session)):
+    return await hostmgr.timers_overview(require_server(sid))
 
 
 # ---------------- 事件 Webhook / 多渠道通知 ----------------

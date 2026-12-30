@@ -224,3 +224,39 @@ class RegistryLoginIn(BaseModel):
 
 class RegistryLogoutIn(BaseModel):
     registry: str = "docker.io"
+
+
+class FirewallApplyIn(BaseModel):
+    action: Literal["allow", "delete"] = "allow"
+    port: str = Field(min_length=1, max_length=12)
+    proto: Literal["tcp", "udp"] = "tcp"
+    source: str = ""
+    confirm: str = ""
+
+
+class ConfirmWordIn(BaseModel):
+    confirm: str = ""
+
+
+class SmartTestIn(BaseModel):
+    device: str = Field(min_length=1, max_length=40)
+    confirm: str = ""
+
+
+class SshKeyAddIn(BaseModel):
+    username: str = Field(min_length=1, max_length=32)
+    public_key: str = Field(min_length=20, max_length=800)
+    confirm: str = ""
+
+
+class SshKeyRemoveIn(BaseModel):
+    username: str = Field(min_length=1, max_length=32)
+    index: str = Field(min_length=1, max_length=8)
+    confirm: str = ""
+
+
+class PackageUpgradeIn(BaseModel):
+    name: str = ""
+    security_only: bool = False
+    all: bool = False
+    confirm: str = ""

@@ -66,7 +66,7 @@ const S = {
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
   notifications: null, alerts: null, maintenance: null, catalog: null, catalogQuery: '', catalogGroup: '',
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
-  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '', ctrSub: 'containers', ctrSubData: null,
+  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '', ctrSub: 'containers', ctrSubData: null, hostSub: 'firewall', hostData: null,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   teamUsers: null, tokens: null, _newToken: '', probes: null,
   site: { name: 'OpsHub' },
@@ -498,7 +498,7 @@ function parseRoute() {
   const seg = p.split('/').filter(Boolean);
   const name = seg[0] || 'dashboard';
   let tab = params.get('tab') || 'overview';
-  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'files', 'diagnostics', 'logs', 'terminal', 'audit'].includes(tab)) tab = 'overview';
+  if (name === 'server' && !['overview', 'monitor', 'services', 'containers', 'host', 'files', 'diagnostics', 'logs', 'terminal', 'audit'].includes(tab)) tab = 'overview';
   return { name, id: seg[1] || '', tab, params, raw: p };
 }
 
@@ -1067,6 +1067,7 @@ async function renderServerPage(r, alive = () => true) {
   if (r.tab === 'overview') initServer3D(d);
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
   if (r.tab === 'containers') initContainersPage(d);
+  if (r.tab === 'host') initHostPage(d);
   if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'diagnostics') initDiagnosticsPage(d);
   if (r.tab === 'logs') initJournalPage(d);
@@ -1084,9 +1085,9 @@ function initServer3D(d) {
 
 function serverDetailHtml(d, tab, auditItems) {
   const online = d.online;
-  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']].filter(t => t[0] !== 'terminal' || canOperate());
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['host', '主机'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']].filter(t => t[0] !== 'terminal' || canOperate());
   const tabHtml = {
-    overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d), containers: containersTabHtml(d),
+    overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d), containers: containersTabHtml(d), host: hostTabHtml(d),
     files: filesTabHtml(d), diagnostics: diagnosticsTabHtml(d), logs: journalTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
   }[tab] || overviewTabHtml(d);
   return `
@@ -1556,6 +1557,109 @@ function openContainerExecModal(cid, cname) {
     }
     if (btn) { btn.disabled = false; btn.innerHTML = `${icon('play', 13)} 执行`; }
   });
+}
+
+const HOST_SUBS = [['firewall', '防火墙'], ['storage', '存储'], ['smart', 'SMART'], ['users', '用户与 SSH'], ['network', '网络'], ['packages', '软件包'], ['timers', 'Timers / SELinux']];
+
+function hostTabHtml(d) {
+  const sub = S.hostSub || 'firewall';
+  const nav = `<div class="ctr-subnav">${HOST_SUBS.map(([k, label]) => `<button type="button" class="filter-chip ${sub === k ? 'active' : ''}" data-action="host-sub" data-sub="${k}">${label}</button>`).join('')}</div>`;
+  return `${nav}<div class="card ctr-card">
+    <div class="ctr-bar">
+      <div><div class="ctr-title">${icon('cpu', 16)} Cockpit 主机管理</div><div class="ctr-sub">${esc(d.name)} · 只读为主；防火墙白名单/公钥/软件包写操作需确认词并写审计</div></div>
+      <div class="ctr-summary" id="host-summary"></div>
+      <button type="button" class="btn sm" data-action="host-refresh">${icon('refresh', 13)} 刷新</button>
+    </div>
+    <div id="host-body"><div class="loading-wrap"><div class="spinner"></div></div></div>
+  </div>`;
+}
+
+function initHostPage(d) {
+  if (S.hostServerId !== d.id) { S.hostServerId = d.id; S.hostData = null; }
+  loadHostSub(d, false);
+}
+
+function reloadHostTab() {
+  if (!S.detail || S.route.name !== 'server') return;
+  $('#page').innerHTML = serverDetailHtml(S.detail, 'host', S.audit);
+  initHostPage(S.detail);
+}
+
+async function loadHostSub(d, silent) {
+  const sub = S.hostSub || 'firewall';
+  const box = $('#host-body'); if (!box) return;
+  if (!silent) box.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  const urls = { firewall: `/api/servers/${encodeURIComponent(d.id)}/host/firewall`, storage: `/api/servers/${encodeURIComponent(d.id)}/host/storage`, smart: `/api/servers/${encodeURIComponent(d.id)}/host/smart`, users: `/api/servers/${encodeURIComponent(d.id)}/host/users`, network: `/api/servers/${encodeURIComponent(d.id)}/host/network`, packages: `/api/servers/${encodeURIComponent(d.id)}/host/packages`, timers: `/api/servers/${encodeURIComponent(d.id)}/host/timers` };
+  try {
+    const data = await api(urls[sub]);
+    S.hostData = data;
+    if (!document.body.contains(box)) return;
+    renderHostSub(sub, data);
+  } catch (e) {
+    if (document.body.contains(box)) box.innerHTML = `<div class="empty"><b>读取主机信息失败</b>${esc(e.message)}</div>`;
+  }
+}
+
+function renderHostSub(sub, data) {
+  const box = $('#host-body'), sum = $('#host-summary'); if (!box) return;
+  const pre = (txt, cls = '') => `<pre class="output-block ${cls}" style="max-height:260px;overflow:auto">${esc(txt || '（无数据）')}</pre>`;
+  if (sub === 'firewall') {
+    const ufw = data.ufw || {};
+    if (sum) sum.innerHTML = `<span class="pill ${data.backend === 'none' ? 'neutral' : 'ok'}">${esc(data.backend || 'none')}</span>`;
+    const rules = (ufw.rules || []).map(r => `<tr><td>${r.num}</td><td class="mono" style="font-size:12px">${esc(r.rule)}</td></tr>`).join('');
+    box.innerHTML = `<div class="text-note" style="margin:0 0 10px">当前防火墙后端：<b>${esc(data.backend || 'none')}</b>；${ufw.default ? '默认策略：' + esc(ufw.default) : '未检测到 ufw 规则'}。只允许按端口添加/删除白名单规则（可限来源 IP），不接受任意 iptables 链写入。</div>
+      ${rules ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>#</th><th>规则</th></tr></thead><tbody>${rules}</tbody></table></div>` : (data.firewalld ? pre(data.firewalld) : (data.nftables ? pre(data.nftables) : (data.iptables_raw ? pre(data.iptables_raw) : '<div class="mini-empty">未找到 ufw / firewalld / nftables / iptables 规则</div>')))}
+      <div class="sub-card-title">白名单端口变更</div>
+      ${canOperate() ? `<div class="ctr-subtoolbar"><select id="fw-action" class="inp" style="max-width:110px"><option value="allow">允许</option><option value="delete">删除</option></select><input id="fw-port" class="inp" placeholder="端口，如 8080 或 443/tcp" style="max-width:180px"><select id="fw-proto" class="inp" style="max-width:100px"><option value="tcp">tcp</option><option value="udp">udp</option></select><input id="fw-source" class="inp" placeholder="来源 IP（可选）" style="max-width:180px"><button class="btn sm" data-action="fw-preview">预览命令</button><button class="btn sm primary" data-action="fw-apply">应用</button><button class="btn sm" data-action="fw-rollback">回滚上次</button></div><div id="fw-preview-box"></div>` : '<div class="mini-empty">只读访客仅可查看防火墙规则</div>'}`;
+    return;
+  }
+  if (sub === 'storage') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.mounts || []).length} 个挂载点</span>${(data.high_mounts || []).length ? `<span class="pill warn">${data.high_mounts.length} 个 ≥85%</span>` : ''}`;
+    const rows = (data.mounts || []).map(m => `<tr><td class="mono" style="font-size:12px">${esc(m.device)}</td><td>${esc(m.mount)}</td><td>${fmtBytes(m.size)}</td><td>${fmtBytes(m.used)}</td><td>${fmtBytes(m.avail)}</td><td><span class="pill ${m.use_pct >= 90 ? 'bad' : m.use_pct >= 85 ? 'warn' : 'ok'}">${m.use_pct}%</span></td></tr>`).join('');
+    box.innerHTML = `<div class="sub-card-title">挂载点用量</div><div class="table-wrap">${rows ? `<table class="data-table"><thead><tr><th>设备</th><th>挂载点</th><th>容量</th><th>已用</th><th>可用</th><th>使用率</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="mini-empty">无挂载数据</div>'}</div>
+      <div class="compose-grid"><div><div class="sub-card-title">lsblk</div>${pre(data.lsblk_raw)}</div><div><div class="sub-card-title">LVM / ZFS</div>${pre((data.lvm || '') + (data.zfs ? '\n' + data.zfs : ''))}</div></div>`;
+    return;
+  }
+  if (sub === 'smart') {
+    if (sum) sum.innerHTML = data.available ? `<span class="chip">${data.devices.length} 块磁盘</span>` : '';
+    if (!data.available) { box.innerHTML = `<div class="empty"><b>${esc(data.reason || 'SMART 不可用')}</b></div>`; return; }
+    box.innerHTML = `<div class="stat-row">${data.devices.map(dv => `<div class="stat-box"><div><div class="lab mono">${esc(dv.device)}</div><div class="val ${dv.health === 'healthy' ? 'mint' : 'red'}">${dv.health === 'healthy' ? '健康' : dv.health === 'failing' ? '告警' : '未知'}</div></div><div style="font-size:11px;color:var(--muted);text-align:right">温度 ${dv.temperature_c != null ? dv.temperature_c + '°C' : '—'}<br>通电 ${dv.power_on_hours != null ? dv.power_on_hours + 'h' : '—'}<br>重映射 ${dv.reallocated_sectors ?? '—'} · 待映射 ${dv.pending_sectors ?? '—'}</div></div>`).join('')}</div>
+      ${canOperate() ? `<div class="ctr-subtoolbar"><select id="smart-device" class="inp" style="max-width:220px">${data.devices.map(dv => `<option value="${esc(dv.device)}">${esc(dv.device)}</option>`).join('')}</select><button class="btn sm" data-action="smart-test">触发短自检（需管理员）</button></div>` : ''}
+      ${data.devices.map(dv => `<details style="margin-top:8px"><summary class="sub-card-title">${esc(dv.device)} 原始摘要</summary>${pre(dv.raw_excerpt)}</details>`).join('')}`;
+    return;
+  }
+  if (sub === 'users') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.users || []).length} 个用户</span>`;
+    const urows = (data.users || []).map(u => `<tr><td><b>${esc(u.name)}</b></td><td>${esc(u.uid)}</td><td class="mono" style="font-size:11px">${esc(u.home)}</td><td class="mono" style="font-size:11px">${esc(u.shell)}</td></tr>`).join('');
+    const krows = (data.key_summary || []).map(k => `<tr><td>${esc(k.user)}</td><td>${k.count}</td><td class="mono" style="font-size:11px">${esc(k.path)}</td></tr>`).join('');
+    box.innerHTML = `<div class="sub-card-title">系统用户</div><div class="table-wrap"><table class="data-table"><thead><tr><th>用户</th><th>UID</th><th>家目录</th><th>Shell</th></tr></thead><tbody>${urows}</tbody></table></div>
+      <div class="sub-card-title">authorized_keys 摘要</div><div class="table-wrap">${krows ? `<table class="data-table"><thead><tr><th>用户</th><th>公钥数</th><th>文件</th></tr></thead><tbody>${krows}</tbody></table>` : '<div class="mini-empty">未读取到用户 authorized_keys</div>'}</div>
+      ${(data.groups || []).length ? `<div class="sub-card-title">关键用户组</div><div class="chips">${data.groups.map(g => `<span class="chip">${esc(g.name)} (${g.gid})${g.members.length ? ' · ' + esc(g.members.join(',')) : ''}</span>`).join('')}</div>` : ''}
+      <div class="sub-card-title">最近登录</div>${pre((data.last || []).join('\n'))}
+      ${(S.me && S.me.role === 'admin') ? `<div class="sub-card-title">SSH 公钥管理（先备份再写入，需确认词）</div><div class="ctr-subtoolbar"><input id="key-user" class="inp" placeholder="用户名" style="max-width:130px"><input id="key-pub" class="inp" placeholder="ssh-ed25519 AAAA... 注释" style="flex:1 1 320px"><button class="btn sm primary" data-action="key-add">添加公钥</button><input id="key-rm-user" class="inp" placeholder="用户名" style="max-width:120px"><input id="key-rm-index" class="inp" placeholder="行号" style="max-width:80px"><button class="btn sm danger" data-action="key-remove">按行号删除</button></div>` : '<div class="mini-empty">仅管理员可管理 SSH 公钥</div>'}`;
+    return;
+  }
+  if (sub === 'network') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.interfaces || []).length} 个接口</span>`;
+    const ifs = (data.interfaces || []).map(i => `<div class="stack-card"><span class="stack-ico">${icon('network', 15)}</span><span><b>${esc(i.name)}</b><em>${esc(i.state)} · ${esc(i.mac || '—')} · ${esc((i.addrs || []).join(', ') || '无地址')}</em></span></div>`).join('');
+    box.innerHTML = `<div class="sub-card-title">网络接口</div><div class="stack-strip">${ifs || '<div class="mini-empty">无接口数据</div>'}</div>
+      <div class="compose-grid"><div><div class="sub-card-title">路由表</div>${pre((data.routes || []).join('\n'))}</div><div><div class="sub-card-title">DNS</div>${pre((data.dns || []).join('\n'))}</div></div>
+      <div class="sub-card-title">监听端口</div>${pre((data.listen || []).join('\n'))}`;
+    return;
+  }
+  if (sub === 'packages') {
+    if (sum) sum.innerHTML = `<span class="chip">${esc(data.manager || 'unknown')}</span><span class="pill ${data.upgradable_count ? 'warn' : 'ok'}">${data.upgradable_count} 个可更新</span>`;
+    const ups = (data.upgradable || []).map(p => `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.installed || '—')}</td><td>${esc(p.new_version)}</td><td>${esc(p.repo || '')}</td><td>${canOperate() ? `<button class="btn sm" data-action="pkg-upgrade" data-name="${esc(p.name)}">升级</button>` : ''}</td></tr>`).join('');
+    const inst = (data.installed || []).slice(0, 80).map(p => `<span class="chip mono">${esc(p.name)} ${esc(p.version)}</span>`).join('');
+    box.innerHTML = `${canOperate() ? `<div class="ctr-subtoolbar"><input id="pkg-search" class="inp" placeholder="搜索已安装包名…" value="${esc(data.query || '')}"><button class="btn sm" data-action="pkg-search">搜索</button>${(S.me && S.me.role === 'admin') ? `<button class="btn sm danger" data-action="pkg-upgrade-all">全量升级（需确认）</button>` : ''}</div>` : ''}
+      <div class="sub-card-title">可更新软件包</div><div class="table-wrap">${ups ? `<table class="data-table"><thead><tr><th>包名</th><th>当前版本</th><th>新版本</th><th>仓库</th><th>操作</th></tr></thead><tbody>${ups}</tbody></table>` : '<div class="mini-empty">没有可更新的软件包</div>'}</div>
+      <div class="sub-card-title">已安装（${data.installed_count} 条，显示前 80）</div><div class="chips">${inst || '<div class="mini-empty">无已安装包列表</div>'}</div>`;
+    return;
+  }
+  if (sub === 'timers') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.timers || []).length} 行 timer</span>`;
+    box.innerHTML = `<div class="compose-grid"><div><div class="sub-card-title">systemd timers</div>${pre((data.timers || []).join('\n'))}</div><div><div class="sub-card-title">SELinux</div>${pre(data.selinux)}<div class="sub-card-title">kdump</div>${pre(data.kdump)}</div></div>`;
+  }
 }
 
 function containerCard(c) {
@@ -2938,7 +3042,7 @@ function paletteItems(q) {
     items.push({ label: s.name, sub: `${s.host} · ${s.online ? '在线 · CPU ' + pct(s.cpu) + ' · 内存 ' + pct(s.mem_pct) : '离线'}`, href: serverHref(s.id), icon: 'server', tag: s.online ? 'ONLINE' : 'OFFLINE' });
   });
   if (S.detail) {
-    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']];
+    const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['host', '主机'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']];
     tabs.forEach(t => items.push({
       label: `${S.detail.name} · ${t[1]}`, sub: `当前节点 · 打开${t[1]}`, href: serverHref(S.detail.id, t[0]),
       icon: t[0] === 'terminal' ? 'terminal' : t[0] === 'containers' ? 'container' : t[0] === 'files' ? 'folder' : t[0] === 'diagnostics' ? 'cpu' : 'server', tag: 'NODE',
@@ -3207,6 +3311,75 @@ ${res.body}`, true);
     } catch (e) { toast(e.message, 'err'); }
     t.disabled = false;
     return;
+  }
+  if (act === 'host-sub') {
+    S.hostSub = t.dataset.sub || 'firewall'; S.hostData = null; reloadHostTab(); return;
+  }
+  if (act === 'host-refresh') { if (S.detail) loadHostSub(S.detail, false); return; }
+  if (act === 'fw-preview' || act === 'fw-apply') {
+    if (!guardOperate() || !S.detail) return;
+    const body = { action: ($('#fw-action') && $('#fw-action').value) || 'allow', port: ($('#fw-port') && $('#fw-port').value || '').trim(), proto: ($('#fw-proto') && $('#fw-proto').value) || 'tcp', source: ($('#fw-source') && $('#fw-source').value || '').trim(), confirm: '' };
+    const box = $('#fw-preview-box');
+    if (act === 'fw-preview') {
+      try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/firewall/preview`, { method: 'POST', body }); if (box) box.innerHTML = `<div class="output-block" style="margin-bottom:8px">将执行：<span class="mono">${esc(r.command)}</span>（后端 ${esc(r.backend)}）</div>`; }
+      catch (e) { toast(e.message, 'err'); }
+      return;
+    }
+    const confirm = window.prompt('将变更防火墙白名单，输入确认词 APPLY：'); if (confirm === null) return;
+    body.confirm = confirm;
+    t.disabled = true;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/firewall/apply`, { method: 'POST', body }); outputModal('防火墙白名单变更', (r.ok ? '已执行：' : '执行失败：') + r.command + '\n' + (r.output || ''), !!r.ok); await loadHostSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false; return;
+  }
+  if (act === 'fw-rollback') {
+    if (!guardOperate() || !S.detail) return;
+    const confirm = window.prompt('输入确认词 APPLY 回滚最近一次防火墙白名单变更：'); if (confirm === null) return;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/firewall/rollback`, { method: 'POST', body: { confirm } }); outputModal('防火墙回滚', (r.ok ? '已回滚：' : '回滚失败：') + (r.reverted ? r.reverted.inverse : '') + '\n' + (r.output || ''), !!r.ok); await loadHostSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'smart-test') {
+    if (!guardOperate() || !S.detail) return;
+    const device = ($('#smart-device') && $('#smart-device').value) || '';
+    const confirm = window.prompt(`将触发 ${device} 短自检，输入确认词 TEST（仅管理员）：`); if (confirm === null) return;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/smart/test`, { method: 'POST', body: { device, confirm } }); outputModal('SMART 短自检', r.output || '已提交', !!r.ok); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'key-add') {
+    if (!guardOperate() || !S.detail) return;
+    const username = ($('#key-user') && $('#key-user').value || '').trim(), public_key = ($('#key-pub') && $('#key-pub').value || '').trim();
+    if (!username || !public_key) { toast('请填写用户名与公钥', 'err'); return; }
+    const confirm = window.prompt('将向该用户 authorized_keys 追加公钥（旧文件自动备份），输入确认词 ADDKEY：'); if (confirm === null) return;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/keys/add`, { method: 'POST', body: { username, public_key, confirm } }); outputModal('添加 SSH 公钥', r.output || '已添加', true); await loadHostSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'key-remove') {
+    if (!guardOperate() || !S.detail) return;
+    const username = ($('#key-rm-user') && $('#key-rm-user').value || '').trim(), index = ($('#key-rm-index') && $('#key-rm-index').value || '').trim();
+    if (!username || !index) { toast('请填写用户名与行号', 'err'); return; }
+    const confirm = window.prompt('将删除指定行号的公钥（旧文件自动备份），输入确认词 DELKEY：'); if (confirm === null) return;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/keys/remove`, { method: 'POST', body: { username, index, confirm } }); outputModal('删除 SSH 公钥', r.output || '已删除', true); await loadHostSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'pkg-search') {
+    if (!S.detail) return;
+    const q = ($('#pkg-search') && $('#pkg-search').value || '').trim();
+    try { const d = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/packages?q=${encodeURIComponent(q)}`); S.hostData = d; renderHostSub('packages', d); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'pkg-upgrade' || act === 'pkg-upgrade-all') {
+    if (!guardOperate() || !S.detail) return;
+    const all = act === 'pkg-upgrade-all', name = t.dataset.name || '';
+    const confirm = window.prompt(all ? '将执行全量系统升级，输入确认词 UPGRADE（建议先做快照）：' : `将升级软件包 ${name}，输入确认词 UPGRADE：`); if (confirm === null) return;
+    t.disabled = true;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/host/packages/upgrade`, { method: 'POST', body: { name, all, security_only: false, confirm } }); outputModal(all ? '全量软件包升级' : `升级软件包 · ${name}`, r.output || '完成', true); await loadHostSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false; return;
   }
   if (act === 'ctr-sub') {
     S.ctrSub = t.dataset.sub || 'containers';
@@ -3747,6 +3920,7 @@ async function rerenderDetail() {
   if (r.tab === 'overview') initServer3D(d);
   if (r.tab === 'monitor') loadMonitorChart(d, S.metricHours);
   if (r.tab === 'containers') initContainersPage(d);
+  if (r.tab === 'host') initHostPage(d);
   if (r.tab === 'files') initFilesPage(d);
   if (r.tab === 'diagnostics') initDiagnosticsPage(d);
   if (r.tab === 'logs') initJournalPage(d);

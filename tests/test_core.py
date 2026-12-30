@@ -15,6 +15,7 @@ import containers
 import db
 import diag
 import files
+import hostmgr
 import inventory
 import journal
 import metrics
@@ -1585,3 +1586,98 @@ def test_v122_lifecycle_update_and_compose_deploy(tmp_path, fresh_db, monkeypatc
     db.compose_deployment_add("s1", "demo", "up", "yaml", "/opt/opshub/compose/demo", True, "ok", "admin")
     rows = db.compose_deployments(server_id="s1", stack="demo")
     assert rows and rows[0]["action"] == "up" and rows[0]["ok"] == 1
+
+
+
+def test_v123_host_parsers_and_validations():
+    ufw = hostmgr.parse_ufw_status("Status: active\nDefault: deny (incoming), allow (outgoing)\n[ 1] 22/tcp ALLOW IN Anywhere\n[ 2] 443/tcp ALLOW IN 192.0.2.0/24  # web\n")
+    assert ufw["active"] and len(ufw["rules"]) == 2 and "443/tcp" in ufw["rules"][1]["rule"]
+    df = hostmgr.parse_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 40000000 20000000 20000000 50% /\n/dev/vdb1 1000000 900000 100000 90% /data\n")
+    assert len(df) == 2 and df[1]["mount"] == "/data" and df[1]["use_pct"] == 90
+    sm = hostmgr.parse_smart("SMART overall-health self-assessment test result: PASSED\nTemperature: 38 Celsius\nPower_On_Hours 0x0032 099 099 000 Old_age Always - 1234\nReallocated_Sector_Ct 0x0033 100 100 010 Pre-fail Always - 2\nCurrent_Pending_Sector 0x0012 100 100 000 Old_age Always - 1\n")
+    assert sm["health"] == "healthy" and sm["temperature_c"] == 38 and sm["power_on_hours"] == 1234
+    assert sm["reallocated_sectors"] == 2 and sm["pending_sectors"] == 1
+    up = hostmgr.parse_apt_upgradable("Listing...\ncurl/jammy-updates 7.81.0-1ubuntu1.16 amd64 [upgradable from: 7.81.0-1ubuntu1.15]\nopenssl/jammy-security 3.0.2-0ubuntu1.15 amd64 [upgradable from: 3.0.2-0ubuntu1.14]\n")
+    assert len(up) == 2 and up[0]["name"] == "curl" and up[0]["installed"] == "7.81.0-1ubuntu1.15"
+    with pytest.raises(hostmgr.HostError):
+        hostmgr.valid_port_spec("8080; rm -rf /")
+    with pytest.raises(hostmgr.HostError):
+        hostmgr.valid_port_spec("70000")
+    assert hostmgr.valid_port_spec("443/tcp") == "443/tcp"
+
+
+def test_v123_firewall_apply_rollback_and_keys_packages(monkeypatch):
+    scripts = []
+    async def fake_script(server, script, timeout=25.0):
+        scripts.append(script)
+        if "===UFW===" in script:
+            return sshutil.RunResult(0, "===UFW===\nStatus: active\nDefault: deny (incoming), allow (outgoing)\n[ 1] 22/tcp ALLOW IN Anywhere\n===FIREWALLD===\n===NFT===\n===IPTABLES===\n", "", 5)
+        if "tail -n 1" in script:
+            return sshutil.RunResult(0, '{"ts":1,"inverse":"ufw delete allow 8080/tcp","backend":"ufw","action":"allow"}\n', "", 5)
+        if "===PM:apt===" in script:
+            return sshutil.RunResult(0, "===PM:apt===\n---UPGRADABLE---\ncurl/jammy-updates 7.81.0-1ubuntu1.16 amd64 [upgradable from: 7.81.0-1ubuntu1.15]\n---INSTALLED---\ncurl\t7.81.0-1ubuntu1.15\nbash\t5.1\n", "", 5)
+        return sshutil.RunResult(0, "ok output", "", 5)
+    monkeypatch.setattr(sshutil, "run_script", fake_script)
+    pv = asyncio.run(hostmgr.firewall_preview({"id": "s1"}, "allow", "8080", "tcp", ""))
+    assert pv["backend"] == "ufw" and "ufw allow 8080/tcp" in pv["command"]
+    pv2 = asyncio.run(hostmgr.firewall_preview({"id": "s1"}, "allow", "8080", "tcp", "192.0.2.10"))
+    assert "from 192.0.2.10 to any port 8080/tcp" in pv2["command"]
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.firewall_preview({"id": "s1"}, "allow", "8080", "icmp"))
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.firewall_apply({"id": "s1"}, "allow", "8080", "tcp", "", "nope", "admin"))
+    res = asyncio.run(hostmgr.firewall_apply({"id": "s1"}, "allow", "8080", "tcp", "", "APPLY", "admin"))
+    assert res["ok"] and "ufw allow 8080/tcp" in res["command"]
+    assert any("ufw status numbered >" in x for x in scripts)
+    rb = asyncio.run(hostmgr.firewall_rollback({"id": "s1"}, "APPLY"))
+    assert rb["ok"] and "ufw delete allow 8080/tcp" in scripts[-1]
+    good_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbcdefghijklmnopqrstuvwxyz0123456789ABCDEF opshub@test"
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.ssh_key_add({"id": "s1"}, "root", "command=\"rm -rf /\" " + good_key, confirm="ADDKEY"))
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.ssh_key_add({"id": "s1"}, "root", good_key, confirm="yes"))
+    r = asyncio.run(hostmgr.ssh_key_add({"id": "s1"}, "root", good_key, confirm="ADDKEY"))
+    assert r["ok"] and any("opshub-bak" in x for x in scripts)
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.ssh_key_remove({"id": "s1"}, "root", "1", confirm="nope"))
+    r = asyncio.run(hostmgr.ssh_key_remove({"id": "s1"}, "root", "1", confirm="DELKEY"))
+    assert r["ok"] and "sed -i 1d" in scripts[-1]
+    pk = asyncio.run(hostmgr.packages_overview({"id": "s1"}, "curl"))
+    assert pk["manager"] == "apt" and pk["upgradable_count"] == 1 and pk["installed"][0]["name"] == "curl"
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.package_upgrade({"id": "s1"}, "curl;rm -rf /", confirm="UPGRADE"))
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.package_upgrade({"id": "s1"}, "curl", confirm="no"))
+    up = asyncio.run(hostmgr.package_upgrade({"id": "s1"}, "curl", confirm="UPGRADE"))
+    assert up["ok"] and "apt-get install --only-upgrade -y curl" in scripts[-1]
+
+
+def test_v123_storage_smart_network_users_timers(monkeypatch):
+    async def fake_script(server, script, timeout=25.0):
+        if "===DF===" in script:
+            return sshutil.RunResult(0, "===DF===\n/dev/vda1 40000000 36000000 4000000 90% /\n===LSBLK===\n{}\n===LVM===\n===ZFS===\n", "", 5)
+        if "smartctl -H -A -i" in script:
+            return sshutil.RunResult(0, "===DEV:/dev/sda===\nSMART overall-health self-assessment test result: PASSED\nTemperature: 35 Celsius\n", "", 5)
+        if "===USERS===" in script:
+            return sshutil.RunResult(0, "===USERS===\nroot|0|/root|/bin/bash\nops|1000|/home/ops|/bin/bash\n===GROUPS===\nsudo|27|ops\n===LAST===\nops pts/0\n===KEYS===\n@@ops|2|/home/ops/.ssh/authorized_keys\n", "", 5)
+        if "===ADDR===" in script:
+            return sshutil.RunResult(0, '===ADDR===\n[{"ifname":"eth0","address":"52:54:00:12:34:56","operstate":"up","mtu":1500,"addr_info":[{"local":"192.0.2.10","prefixlen":24}]}]\n===ROUTE===\ndefault via 192.0.2.1\n===DNS===\nnameserver 192.0.2.53\n===LISTEN===\ntcp LISTEN 0 128 0.0.0.0:22\n', "", 5)
+        if "===TIMERS===" in script:
+            return sshutil.RunResult(0, "===TIMERS===\nNEXT LEFT LAST PASSED UNIT ACTIVATES\n===SELINUX===\nEnforcing\n===KDUMP===\nkdumpctl 不可用\n", "", 5)
+        return sshutil.RunResult(0, "", "", 5)
+    monkeypatch.setattr(sshutil, "run_script", fake_script)
+    st = asyncio.run(hostmgr.storage_overview({"id": "s1"}))
+    assert len(st["high_mounts"]) == 1 and st["high_mounts"][0]["mount"] == "/"
+    sm = asyncio.run(hostmgr.smart_devices({"id": "s1"}))
+    assert sm["available"] and sm["devices"][0]["health"] == "healthy" and sm["devices"][0]["temperature_c"] == 35
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.smart_short_test({"id": "s1"}, "/dev/sda;reboot", confirm="TEST"))
+    with pytest.raises(hostmgr.HostError):
+        asyncio.run(hostmgr.smart_short_test({"id": "s1"}, "/dev/sda", confirm="no"))
+    assert asyncio.run(hostmgr.smart_short_test({"id": "s1"}, "/dev/sda", confirm="TEST"))["ok"]
+    us = asyncio.run(hostmgr.users_overview({"id": "s1"}))
+    assert [u["name"] for u in us["users"]] == ["root", "ops"] and us["key_summary"][0]["count"] == 2
+    nw = asyncio.run(hostmgr.network_overview({"id": "s1"}))
+    assert nw["interfaces"][0]["name"] == "eth0" and nw["interfaces"][0]["addrs"] == ["192.0.2.10/24"]
+    tm = asyncio.run(hostmgr.timers_overview({"id": "s1"}))
+    assert "Enforcing" in tm["selinux"] and len(tm["timers"]) >= 1

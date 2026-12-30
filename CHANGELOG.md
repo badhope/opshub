@@ -2,6 +2,16 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.23.0 · 2026-12-30
+
+第七批开源对标（Cockpit 主机管理）：
+
+- **防火墙**：读取 ufw/firewalld/nftables/iptables 状态与规则；白名单端口 allow/delete（可限来源 IP）支持预览命令、`APPLY` 确认词、写前快照、反向回滚；写操作写审计。
+- **存储与 SMART**：挂载点用量（`df -PkT`）高水位标记、lsblk/LVM/ZFS 只读；smartctl 健康/温度/通电/重映射/待映射解析与管理员短自检（`TEST` 确认词）。
+- **用户与 SSH 公钥**：用户/组/最近登录/authorized_keys 摘要；管理员 `ADDKEY`/`DELKEY` 添加/按行号删除公钥（自动备份原文件、单行公钥校验）。
+- **网络/软件包/timers**：接口/路由/DNS/监听端口只读；apt/rpm 可更新包、已安装包搜索、单包与全量升级（`UPGRADE` 确认词，全量仅管理员）；systemd timers/SELinux/kdump 只读。
+- **前端/测试**：节点详情新增「主机」页 7 个子页，52 passed，计划书 D01–D08 勾选。
+
 ## v1.22.0 · 2026-12-30
 
 第六批开源对标（Portainer 容器/Compose 编排）：
