@@ -66,7 +66,7 @@ const S = {
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
   notifications: null, alerts: null, maintenance: null, catalog: null, catalogQuery: '', catalogGroup: '',
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
-  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '',
+  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '', ctrSub: 'containers', ctrSubData: null,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   teamUsers: null, tokens: null, _newToken: '', probes: null,
   site: { name: 'OpsHub' },
@@ -1578,25 +1578,125 @@ function containerCard(c) {
       <button class="btn sm" data-action="ctr-inspect" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('file', 12)} 详情</button>
       ${canOperate() ? `<button class="btn sm" data-action="ctr-exec" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('command', 12)} 执行</button>` : ''}
     </div>
+    ${canOperate() ? `<div class="ctr-actions ctr-manage">
+      ${running ? `<button class="btn sm" data-action="ctr-lifecycle" data-act="pause" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">暂停</button>` : (c.state === 'paused' ? `<button class="btn sm" data-action="ctr-lifecycle" data-act="unpause" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">继续</button>` : '')}
+      <button class="btn sm" data-action="ctr-rename" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">重命名</button>
+      <button class="btn sm" data-action="ctr-update" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">资源限制</button>
+      <button class="btn sm danger" data-action="ctr-lifecycle" data-act="remove" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">删除</button>
+    </div>` : ''}
   </div>`;
 }
 
+const CTR_SUBS = [['containers', '容器'], ['images', '镜像'], ['volumes', '数据卷'], ['networks', '网络'], ['compose', 'Compose 部署'], ['events', '事件']];
+
 function containersTabHtml(d) {
-  return `<div class="card ctr-card">
+  const sub = S.ctrSub || 'containers';
+  const nav = `<div class="ctr-subnav">${CTR_SUBS.map(([k, label]) => `<button type="button" class="filter-chip ${sub === k ? 'active' : ''}" data-action="ctr-sub" data-sub="${k}">${label}</button>`).join('')}</div>`;
+  if (sub === 'containers') {
+    return `${nav}<div class="card ctr-card">
     <div class="ctr-bar">
-      <div><div class="ctr-title">${icon('container', 16)} Docker 容器</div><div class="ctr-sub">实时读取 ${esc(d.name)} 上的容器状态 · 启停与重启会记入操作审计</div></div>
+      <div><div class="ctr-title">${icon('container', 16)} Docker 容器</div><div class="ctr-sub">实时读取 ${esc(d.name)} 上的容器状态 · 启停、重命名、资源调整与删除都会记入操作审计</div></div>
       <div class="ctr-summary" id="ctr-summary"><span class="chip">加载中…</span></div>
-      ${canOperate() ? `<button type="button" class="btn sm" data-action="batch-containers">${icon('container', 13)} 批量操作容器</button>` : ''}
+      ${canOperate() ? `<button type="button" class="btn sm" data-action="batch-containers">${icon('container', 13)} 批量操作容器</button><button type="button" class="btn sm primary" data-action="ctr-create">+ 创建容器</button>` : ''}
       <button type="button" class="btn sm" data-action="ctr-refresh">${icon('refresh', 13)} 刷新</button>
     </div>
     <div id="ctr-list"><div class="loading-wrap"><div class="spinner"></div></div></div>
-    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；按 Compose 标签自动聚合栈视图。支持启动 / 停止 / 重启、最近 50–500 行日志与过滤下载、只读详情（inspect，环境变量值隐藏）和容器内一次性命令执行（20s 超时）。</div>
+    <div class="text-note ctr-note">列表来自 <span class="mono">docker ps -a</span> 与 <span class="mono">docker stats</span>；按 Compose 标签自动聚合栈视图。支持启动 / 停止 / 重启、暂停、删除、重命名、资源限制更新、最近 50–500 行日志与过滤下载、只读详情和容器内命令执行（20s 超时）。</div>
+  </div>`;
+  }
+  const titles = { images: '镜像管理', volumes: '数据卷', networks: 'Docker 网络', compose: 'Compose 堆栈部署', events: 'Docker 事件流' };
+  return `${nav}<div class="card ctr-card">
+    <div class="ctr-bar">
+      <div><div class="ctr-title">${icon('container', 16)} ${titles[sub] || ''}</div><div class="ctr-sub">${esc(d.name)} · 所有写操作先确认并写入操作审计</div></div>
+      <div class="ctr-summary" id="ctr-summary"></div>
+      <button type="button" class="btn sm" data-action="ctr-refresh">${icon('refresh', 13)} 刷新</button>
+    </div>
+    <div id="ctr-sub-body"><div class="loading-wrap"><div class="spinner"></div></div></div>
   </div>`;
 }
 
 function initContainersPage(d) {
-  if (S.containerServerId !== d.id) { S.containerServerId = d.id; S.containers = null; S.stackFilter = ''; }
-  loadContainers(d, false);
+  if (S.containerServerId !== d.id) { S.containerServerId = d.id; S.containers = null; S.stackFilter = ''; S.ctrSubData = null; }
+  if ((S.ctrSub || 'containers') === 'containers') loadContainers(d, false);
+  else loadCtrSub(d, false);
+}
+
+function reloadContainersTab() {
+  if (!S.detail || S.route.name !== 'server') return;
+  $('#page').innerHTML = serverDetailHtml(S.detail, 'containers', S.audit);
+  initContainersPage(S.detail);
+}
+
+async function loadCtrSub(d, silent) {
+  const sub = S.ctrSub || 'containers';
+  const box = $('#ctr-sub-body'); if (!box) return;
+  if (!silent) box.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  const urls = { images: `/api/servers/${encodeURIComponent(d.id)}/images`, volumes: `/api/servers/${encodeURIComponent(d.id)}/volumes`, networks: `/api/servers/${encodeURIComponent(d.id)}/networks`, compose: `/api/servers/${encodeURIComponent(d.id)}/compose`, events: `/api/servers/${encodeURIComponent(d.id)}/events?since_minutes=60` };
+  try {
+    const data = await api(urls[sub]);
+    S.ctrSubData = data;
+    if (!document.body.contains(box)) return;
+    renderCtrSub(sub, data);
+  } catch (e) {
+    if (document.body.contains(box)) box.innerHTML = `<div class="empty"><b>读取失败</b>${esc(e.message)}</div>`;
+  }
+}
+
+function renderCtrSub(sub, data) {
+  const box = $('#ctr-sub-body'), sum = $('#ctr-summary'); if (!box) return;
+  const op = canOperate();
+  if (sub === 'images') {
+    if (sum) sum.innerHTML = data.available ? `<span class="chip">共 ${data.total} 个镜像</span><span class="chip">dangling ${data.dangling}</span>` : '';
+    if (!data.available) { box.innerHTML = `<div class="empty"><b>${esc(data.reason || 'Docker 不可用')}</b></div>`; return; }
+    const rows = (data.images || []).map(i => `<tr>
+      <td class="mono" style="font-size:11px">${esc(i.short_id)}</td>
+      <td><b>${esc(i.dangling ? '<none>' : i.repository)}</b>${i.dangling ? '' : `:${esc(i.tag)}`}</td>
+      <td>${i.dangling ? '<span class="pill neutral">悬空镜像</span>' : `<span class="pill ok">可用</span>`}</td>
+      <td class="nowrap">${esc(i.size)}</td><td class="nowrap" style="color:var(--muted);font-size:12px">${esc(i.created)}</td>
+      <td><div class="ops-cell"><button class="btn sm" data-action="img-inspect" data-ref="${esc(i.dangling ? i.short_id : i.ref)}">详情</button>${op ? `<button class="btn sm danger" data-action="img-remove" data-ref="${esc(i.dangling ? i.id : i.ref)}">删除</button>` : ''}</div></td></tr>`).join('');
+    box.innerHTML = `<div class="ctr-subtoolbar"><input id="img-pull-ref" class="inp" placeholder="拉取镜像，如 nginx:latest" autocomplete="off">${op ? `<button class="btn sm primary" data-action="img-pull">拉取</button><button class="btn sm" data-action="img-prune">清理悬空镜像</button>` : ''}<button class="btn sm" data-action="img-updates">检测更新</button></div>
+      <div id="img-updates-box"></div>
+      <div class="table-wrap">${rows ? `<table class="data-table"><thead><tr><th>ID</th><th>仓库 : 标签</th><th>状态</th><th>大小</th><th>创建</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="mini-empty">暂无镜像</div>'}</div>`;
+    return;
+  }
+  if (sub === 'volumes') {
+    if (sum) sum.innerHTML = data.available ? `<span class="chip">共 ${data.total} 个卷</span>` : '';
+    if (!data.available) { box.innerHTML = `<div class="empty"><b>${esc(data.reason || 'Docker 不可用')}</b></div>`; return; }
+    const rows = (data.volumes || []).map(v => `<tr><td><b class="mono">${esc(v.name)}</b></td><td>${esc(v.driver)}</td><td>${esc(v.scope)}</td><td class="mono" style="font-size:11px;color:var(--muted)">${esc(truncate(v.mountpoint || '—', 58))}</td><td><div class="ops-cell"><button class="btn sm" data-action="vol-inspect" data-name="${esc(v.name)}">详情</button>${op ? `<button class="btn sm danger" data-action="vol-remove" data-name="${esc(v.name)}">删除</button>` : ''}</div></td></tr>`).join('');
+    box.innerHTML = `<div class="ctr-subtoolbar"><input id="vol-name" class="inp" placeholder="新数据卷名称" maxlength="80" autocomplete="off"><input id="vol-driver" class="inp" value="local" placeholder="驱动" style="max-width:120px"><button class="btn sm primary" data-action="vol-create">创建卷</button>${op ? `<button class="btn sm danger" data-action="vol-prune">清理未使用卷</button>` : ''}</div><div class="table-wrap">${rows ? `<table class="data-table"><thead><tr><th>名称</th><th>驱动</th><th>范围</th><th>挂载点</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="mini-empty">暂无数据卷</div>'}</div>`;
+    return;
+  }
+  if (sub === 'networks') {
+    if (sum) sum.innerHTML = data.available ? `<span class="chip">共 ${data.total} 个网络</span>` : '';
+    if (!data.available) { box.innerHTML = `<div class="empty"><b>${esc(data.reason || 'Docker 不可用')}</b></div>`; return; }
+    const rows = (data.networks || []).map(n => `<tr><td><b>${esc(n.name)}</b></td><td>${esc(n.driver)}</td><td>${esc(n.scope)}</td><td class="mono" style="font-size:11px">${esc((n.id || '').slice(0, 12))}</td><td>${n.internal === 'true' ? '<span class="pill warn">内部</span>' : '<span class="pill ok">正常</span>'}</td><td><div class="ops-cell"><button class="btn sm" data-action="net-inspect" data-name="${esc(n.name)}">详情</button>${op && !['bridge', 'host', 'none', 'ingress'].includes(n.name) ? `<button class="btn sm danger" data-action="net-remove" data-name="${esc(n.name)}">删除</button>` : ''}</div></td></tr>`).join('');
+    box.innerHTML = `<div class="ctr-subtoolbar"><input id="net-name" class="inp" placeholder="新网络名称" maxlength="80" autocomplete="off"><input id="net-driver" class="inp" value="bridge" placeholder="驱动" style="max-width:120px"><button class="btn sm primary" data-action="net-create">创建网络</button></div><div class="table-wrap">${rows ? `<table class="data-table"><thead><tr><th>名称</th><th>驱动</th><th>范围</th><th>ID</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="mini-empty">暂无网络</div>'}</div>`;
+    return;
+  }
+  if (sub === 'events') {
+    if (sum) sum.innerHTML = data.available ? `<span class="chip">最近 ${data.since_minutes} 分钟 · ${data.total} 条</span>` : '';
+    if (!data.available) { box.innerHTML = `<div class="empty"><b>${esc(data.reason || 'Docker 不可用')}</b></div>`; return; }
+    const rows = (data.events || []).map(e => `<tr><td class="nowrap">${fmtTime(e.time)}</td><td><span class="pill neutral">${esc(e.type)}</span></td><td><b>${esc(e.action)}</b></td><td>${esc(e.name || '—')}</td><td class="mono" style="font-size:11px;color:var(--muted)">${esc(e.actor_id || '—')}</td></tr>`).join('');
+    box.innerHTML = rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>时间</th><th>类型</th><th>动作</th><th>对象</th><th>Actor</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty"><b>最近 60 分钟没有 Docker 事件</b>启动、停止、健康检查与镜像拉取都会记录在这里</div>';
+    return;
+  }
+  if (sub === 'compose') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.managed || []).length} 个受管文件</span>`;
+    const managed = (data.managed || []).map(m => `<div class="cmp-item"><span class="mono">${esc(m.path)}</span><span class="chip">${esc(m.stack)}</span><button class="btn sm" data-action="compose-action" data-act="restart" data-stack="${esc(m.stack)}" data-root="${esc(m.root)}">重启</button><button class="btn sm" data-action="compose-action" data-act="rollback" data-stack="${esc(m.stack)}" data-root="${esc(m.root)}">回滚上一版</button></div>`).join('');
+    const hist = (data.history || []).map(h => `<tr><td class="nowrap">${fmtTime(h.ts)}</td><td><b>${esc(h.stack)}</b></td><td><span class="chip">${esc(h.action)}</span></td><td>${esc(h.source)}</td><td>${h.ok ? '<span class="pill ok">成功</span>' : '<span class="pill bad">失败</span>'}</td><td class="audit-detail">${esc(truncate(h.detail || '—', 70))}</td><td>${esc(h.username || '—')}</td></tr>`).join('');
+    const roots = (data.roots || []).join(', ');
+    box.innerHTML = `<div class="text-note" style="margin:0 0 10px">受管目录：<span class="mono">${esc(roots)}</span> · 部署前自动备份上一版，<span class="mono">config</span> 校验失败或 <span class="mono">up</span> 失败会恢复旧文件；支持 YAML 与 Git 源。</div>
+      <div class="compose-grid">
+        <div class="compose-editor"><div class="sub-card-title">YAML 部署 / 更新</div><div class="form-row"><input id="cp-stack" class="inp" placeholder="栈名（如 web）" maxlength="80"><input id="cp-root" class="inp" placeholder="留空使用默认受管目录" maxlength="180"></div><textarea id="cp-yaml" class="inp mono" rows="9" placeholder="services:
+  web:
+    image: nginx:latest
+    ports:
+      - '8080:80'"></textarea><textarea id="cp-env" class="inp mono" rows="2" placeholder="可选 .env 内容（KEY=VALUE）"></textarea><div style="margin-top:8px"><button class="btn sm primary" data-action="compose-deploy">${icon('layers', 13)} 校验并部署</button></div></div>
+        <div class="compose-editor"><div class="sub-card-title">Git 源部署</div><div class="form-row"><input id="git-stack" class="inp" placeholder="栈名" maxlength="80"><input id="git-branch" class="inp" value="main" placeholder="分支" maxlength="80"></div><input id="git-repo" class="inp" placeholder="https://example.com/repo.git" maxlength="400"><div class="form-row"><input id="git-subdir" class="inp" placeholder="子目录（可选）" maxlength="160"><input id="git-root" class="inp" placeholder="留空默认目录" maxlength="180"></div><div style="margin-top:8px"><button class="btn sm" data-action="compose-git">${icon('command', 13)} 拉取并部署</button></div></div>
+      </div>
+      <div class="sub-card-title">受管 Compose 文件</div><div class="cmp-list">${managed || '<div class="mini-empty">受管目录下还没有 compose 文件</div>'}</div>
+      <div class="sub-card-title">部署历史</div><div class="table-wrap">${hist ? `<table class="data-table"><thead><tr><th>时间</th><th>栈</th><th>动作</th><th>来源</th><th>结果</th><th>摘要</th><th>操作者</th></tr></thead><tbody>${hist}</tbody></table>` : '<div class="mini-empty">暂无部署记录</div>'}</div>`;
+  }
 }
 
 function renderContainers(data) {
@@ -3108,7 +3208,204 @@ ${res.body}`, true);
     t.disabled = false;
     return;
   }
-  if (act === 'ctr-refresh') { if (S.detail) loadContainers(S.detail, false); return; }
+  if (act === 'ctr-sub') {
+    S.ctrSub = t.dataset.sub || 'containers';
+    S.ctrSubData = null;
+    reloadContainersTab();
+    return;
+  }
+  if (act === 'ctr-refresh') { if (S.detail) { if ((S.ctrSub || 'containers') === 'containers') loadContainers(S.detail, false); else loadCtrSub(S.detail, false); } return; }
+  if (act === 'img-pull') {
+    if (!guardOperate() || !S.detail) return;
+    const ref = ($('#img-pull-ref') && $('#img-pull-ref').value || '').trim();
+    if (!ref) { toast('请输入镜像名称', 'err'); return; }
+    t.disabled = true;
+    try { toast(`正在拉取 ${ref}…`, 'ok'); const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/images/pull`, { method: 'POST', body: { ref } }); outputModal(`镜像拉取 · ${ref}`, res.output || '拉取完成', true); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'img-remove') {
+    if (!guardOperate() || !S.detail) return;
+    const ref = t.dataset.ref || '';
+    const ok = await confirmDialog({ title: '删除镜像？', message: `将删除镜像 <span class="mono">${esc(ref)}</span>；如被容器占用且未强制删除可能失败。`, okText: '删除镜像', danger: true });
+    if (!ok) return;
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/images/remove`, { method: 'POST', body: { ref, force: false } }); toast('镜像已删除', 'ok'); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'img-prune') {
+    if (!guardOperate() || !S.detail) return;
+    const confirm = window.prompt('输入确认词 PRUNE 清理悬空镜像：'); if (confirm === null) return;
+    try { const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/images/prune`, { method: 'POST', body: { all: false, confirm } }); outputModal('清理悬空镜像', res.output || '完成', true); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'img-inspect') {
+    if (!S.detail) return;
+    try { const d = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/images/inspect?ref=${encodeURIComponent(t.dataset.ref || '')}`); outputModal(`镜像详情 · ${d.id.slice(0, 19)}`, `仓库标签：${(d.repo_tags || []).join('\n') || '—'}
+摘要：${(d.repo_digests || []).join('\n') || '—'}
+架构：${d.architecture || '—'} / ${d.os || '—'}
+大小：${(d.size / 1048576).toFixed(1)} MB
+创建：${d.created || '—'}
+环境变量键：${(d.env_keys || []).join(', ') || '—'}`, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'img-updates') {
+    if (!S.detail) return;
+    const box = $('#img-updates-box'); if (box) box.innerHTML = '<div class="mini-empty">正在对比 registry 摘要…</div>';
+    try { const d = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/images/updates`); if (box) box.innerHTML = !d.available ? `<div class="mini-empty">${esc(d.reason || '检测不可用')}</div>` : (d.items && d.items.length ? `<div class="update-list">${d.items.map(x => `<div class="update-row"><span class="pill ${x.status === 'update' ? 'warn' : x.status === 'current' ? 'ok' : 'neutral'}">${{ update: '可更新', current: '最新', unknown: '未知' }[x.status] || x.status}</span><b class="mono">${esc(x.ref)}</b>${x.error ? `<span class="chip">${esc(truncate(x.error, 40))}</span>` : ''}</div>`).join('')}</div>` : '<div class="mini-empty">没有可对比的镜像</div>'); }
+    catch (e) { if (box) box.innerHTML = `<div class="mini-empty">${esc(e.message)}</div>`; }
+    return;
+  }
+  if (act === 'vol-create') {
+    if (!guardOperate() || !S.detail) return;
+    const name = ($('#vol-name') && $('#vol-name').value || '').trim(), driver = ($('#vol-driver') && $('#vol-driver').value || 'local').trim();
+    if (!name) { toast('请输入数据卷名称', 'err'); return; }
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/volumes/create`, { method: 'POST', body: { name, driver } }); toast('数据卷已创建', 'ok'); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'vol-remove') {
+    if (!guardOperate() || !S.detail) return;
+    const name = t.dataset.name || '';
+    const confirm = window.prompt(`将删除数据卷 ${name}，输入卷名确认：`); if (confirm === null) return;
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/volumes/remove`, { method: 'POST', body: { name, confirm } }); toast('数据卷已删除', 'ok'); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'vol-prune') {
+    if (!guardOperate() || !S.detail) return;
+    const confirm = window.prompt('输入确认词 PRUNE 清理未使用卷：'); if (confirm === null) return;
+    try { const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/volumes/prune`, { method: 'POST', body: { confirm } }); outputModal('清理数据卷', res.output || '完成', true); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'vol-inspect') {
+    if (!S.detail) return;
+    try { const d = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/volumes/inspect?name=${encodeURIComponent(t.dataset.name || '')}`); outputModal(`数据卷 · ${d.name}`, `驱动：${d.driver}
+范围：${d.scope}
+挂载点：${d.mountpoint}
+创建：${d.created}`, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'net-create') {
+    if (!guardOperate() || !S.detail) return;
+    const name = ($('#net-name') && $('#net-name').value || '').trim(), driver = ($('#net-driver') && $('#net-driver').value || 'bridge').trim();
+    if (!name) { toast('请输入网络名称', 'err'); return; }
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/networks/create`, { method: 'POST', body: { name, driver } }); toast('网络已创建', 'ok'); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'net-remove') {
+    if (!guardOperate() || !S.detail) return;
+    const name = t.dataset.name || '';
+    const confirm = window.prompt(`将删除网络 ${name}，输入网络名确认：`); if (confirm === null) return;
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/networks/remove`, { method: 'POST', body: { name, confirm } }); toast('网络已删除', 'ok'); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'net-inspect') {
+    if (!S.detail) return;
+    try { const d = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/networks/inspect?name=${encodeURIComponent(t.dataset.name || '')}`); outputModal(`网络 · ${d.name}`, `驱动：${d.driver}
+子网：${d.subnet || '—'}
+网关：${d.gateway || '—'}
+内部：${d.internal ? '是' : '否'}
+容器：${(d.containers || []).map(x => `${x.name} (${x.ipv4})`).join('、') || '—'}`, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'compose-deploy') {
+    if (!guardOperate() || !S.detail) return;
+    const stack = ($('#cp-stack') && $('#cp-stack').value || '').trim(), yaml = ($('#cp-yaml') && $('#cp-yaml').value || ''), env = ($('#cp-env') && $('#cp-env').value || ''), root = ($('#cp-root') && $('#cp-root').value || '').trim();
+    if (!stack || !yaml.trim()) { toast('请填写栈名与 compose YAML', 'err'); return; }
+    const ok = await confirmDialog({ title: `部署 Compose 栈 ${stack}？`, message: '将在受管目录写入新版本、校验并执行 <span class="mono">docker compose up -d</span>；失败会自动回滚上一版文件。', okText: '校验并部署' });
+    if (!ok) return;
+    t.disabled = true;
+    try { toast('正在校验并部署…', 'ok'); const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/compose/deploy`, { method: 'POST', body: { root, stack, yaml, env, action: 'up' } }); outputModal(`Compose 部署 · ${stack}`, res.output || '部署完成', true); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'compose-action') {
+    if (!guardOperate() || !S.detail) return;
+    const stack = t.dataset.stack || '', root = t.dataset.root || '', action = t.dataset.act || '';
+    const label = { restart: '重启', rollback: '回滚上一版', down: '停止并移除', pull: '拉取最新镜像' }[action] || action;
+    const ok = await confirmDialog({ title: `${label} Compose 栈 ${stack}？`, message: `将在 <b>${esc(S.detail.name)}</b> 上对栈 <span class="mono">${esc(stack)}</span> 执行 <span class="mono">${esc(action)}</span>，并写入部署历史与审计。`, okText: label, danger: action === 'down' || action === 'rollback' });
+    if (!ok) return;
+    t.disabled = true;
+    try { const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/compose/action`, { method: 'POST', body: { root, stack, action } }); outputModal(`Compose ${label} · ${stack}`, res.output || '完成', true); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'compose-git') {
+    if (!guardOperate() || !S.detail) return;
+    const stack = ($('#git-stack') && $('#git-stack').value || '').trim(), repo_url = ($('#git-repo') && $('#git-repo').value || '').trim(), branch = ($('#git-branch') && $('#git-branch').value || 'main').trim(), subdir = ($('#git-subdir') && $('#git-subdir').value || '').trim(), root = ($('#git-root') && $('#git-root').value || '').trim();
+    if (!stack || !repo_url) { toast('请填写栈名与仓库地址', 'err'); return; }
+    const ok = await confirmDialog({ title: `Git 源部署 ${stack}？`, message: `将拉取 <span class="mono">${esc(repo_url)}</span>（${esc(branch)}）到受管目录并执行 compose up；部署记录写入历史。`, okText: '拉取并部署' });
+    if (!ok) return;
+    t.disabled = true;
+    try { const res = await api(`/api/servers/${encodeURIComponent(S.detail.id)}/compose/git`, { method: 'POST', body: { root, stack, repo_url, branch, subdir } }); outputModal(`Git 源部署 · ${stack}${res.commit ? ' @ ' + res.commit : ''}`, res.output || '部署完成', true); await loadCtrSub(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'ctr-create') {
+    if (!guardOperate() || !S.detail) return;
+    openModal({ title: `创建容器 · ${S.detail.name}`, wide: true, html: `<form id="ctr-create-form" class="set-form">
+      <div class="form-row"><div class="field"><label for="cc-image">镜像 *</label><input id="cc-image" placeholder="nginx:latest" required></div><div class="field"><label for="cc-name">容器名 *</label><input id="cc-name" placeholder="web" required></div></div>
+      <div class="form-row"><div class="field"><label for="cc-ports">端口映射（逗号分隔，如 8080:80,8443:443）</label><input id="cc-ports" placeholder="8080:80"></div><div class="field"><label for="cc-network">网络（可选）</label><input id="cc-network" placeholder="bridge"></div></div>
+      <div class="field"><label for="cc-env">环境变量（每行 KEY=VALUE，值仅写入容器不落日志）</label><textarea id="cc-env" rows="3" class="mono" placeholder="TZ=Asia/Shanghai"></textarea></div>
+      <div class="field"><label for="cc-volumes">挂载卷（逗号分隔，如 /data/web:/usr/share/nginx/html:ro）</label><input id="cc-volumes" placeholder="/data/web:/data:ro"></div>
+      <div class="form-row"><div class="field"><label for="cc-restart">重启策略</label><select id="cc-restart"><option value="unless-stopped" selected>unless-stopped</option><option value="always">always</option><option value="on-failure:5">on-failure:5</option><option value="no">no</option></select></div><div class="field"><label for="cc-cpus">CPU 限制（可选）</label><input id="cc-cpus" type="number" step="0.01" min="0.01" placeholder="1.0"></div><div class="field"><label for="cc-mem">内存 MB（可选）</label><input id="cc-mem" type="number" min="16" placeholder="512"></div></div>
+      <div class="field"><label for="cc-health">健康检查命令（可选）</label><input id="cc-health" placeholder="curl -fsS http://127.0.0.1/ || exit 1"></div>
+    </form>`, foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit" form="ctr-create-form" id="cc-submit">创建并启动</button>` });
+    const f = $('#ctr-create-form'); if (!f) return;
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault(); const btn = $('#cc-submit'); if (btn) btn.disabled = true;
+      const parseEnv = txt => { const out = {}; String(txt || '').split(/\r?\n/).forEach(line => { const i = line.indexOf('='); if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1); }); return out; };
+      const env = parseEnv($('#cc-env').value);
+      const body = { image: $('#cc-image').value.trim(), name: $('#cc-name').value.trim(), ports: $('#cc-ports').value.split(',').map(x => x.trim()).filter(Boolean), env, vault_env: {}, volumes: $('#cc-volumes').value.split(',').map(x => x.trim()).filter(Boolean), network: $('#cc-network').value.trim(), restart: $('#cc-restart').value, cpus: $('#cc-cpus').value ? Number($('#cc-cpus').value) : null, memory_mb: $('#cc-mem').value ? Number($('#cc-mem').value) : null, labels: {}, health_cmd: $('#cc-health').value.trim() };
+      try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/containers/create`, { method: 'POST', body }); closeModal(); toast('容器已创建并启动', 'ok'); await loadContainers(S.detail, true); }
+      catch (e) { toast(e.message, 'err'); if (btn) btn.disabled = false; }
+    });
+    return;
+  }
+  if (act === 'ctr-lifecycle') {
+    if (!guardOperate() || !S.detail) return;
+    const cid = t.dataset.cid || '', cname = t.dataset.name || cid, op = t.dataset.act || '';
+    const label = { pause: '暂停', unpause: '恢复', kill: '终止进程', remove: '删除' }[op] || op;
+    let confirm = '';
+    if (op === 'remove') { const v = window.prompt(`将删除容器 ${cname}，输入 REMOVE 确认：`); if (v === null) return; confirm = v; }
+    else { const ok = await confirmDialog({ title: `确认${label}容器？`, message: `将在 <b>${esc(S.detail.name)}</b> 上对容器 <span class="mono">${esc(cname)}</span> 执行 ${esc(label)}。`, okText: `确认${label}`, danger: true }); if (!ok) return; }
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/containers/${encodeURIComponent(cid)}/lifecycle`, { method: 'POST', body: { action: op, force: false, confirm } }); toast(`容器已${label}`, 'ok'); await loadContainers(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'ctr-rename') {
+    if (!guardOperate() || !S.detail) return;
+    const cid = t.dataset.cid || '', old = t.dataset.name || cid;
+    const name = window.prompt('新容器名：', old); if (!name || name.trim() === old) return;
+    try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/containers/${encodeURIComponent(cid)}/rename`, { method: 'POST', body: { name: name.trim() } }); toast('容器已重命名', 'ok'); await loadContainers(S.detail, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'ctr-update') {
+    if (!guardOperate() || !S.detail) return;
+    const cid = t.dataset.cid || '', cname = t.dataset.name || cid;
+    openModal({ title: `更新资源限制 · ${cname}`, html: `<form id="ctr-update-form" class="set-form"><div class="form-row"><div class="field"><label for="cu-cpus">CPU 限制（留空不修改）</label><input id="cu-cpus" type="number" step="0.01" min="0.01" placeholder="1.0"></div><div class="field"><label for="cu-mem">内存 MB（留空不修改）</label><input id="cu-mem" type="number" min="16" placeholder="512"></div></div><div class="form-row"><div class="field"><label for="cu-restart">重启策略（留空不修改）</label><select id="cu-restart"><option value="">不修改</option><option value="no">no</option><option value="always">always</option><option value="unless-stopped">unless-stopped</option><option value="on-failure:5">on-failure:5</option></select></div><div class="field"><label for="cu-pids">PIDs 限制（可选）</label><input id="cu-pids" type="number" min="1" placeholder="256"></div></div></form>`, foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit" form="ctr-update-form" id="cu-submit">更新限制</button>` });
+    const f = $('#ctr-update-form'); if (!f) return;
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault(); const btn = $('#cu-submit'); if (btn) btn.disabled = true;
+      const body = { cpus: $('#cu-cpus').value ? Number($('#cu-cpus').value) : null, memory_mb: $('#cu-mem').value ? Number($('#cu-mem').value) : null, restart_policy: $('#cu-restart').value, pids_limit: $('#cu-pids').value ? Number($('#cu-pids').value) : null };
+      try { await api(`/api/servers/${encodeURIComponent(S.detail.id)}/containers/${encodeURIComponent(cid)}/update`, { method: 'POST', body }); closeModal(); toast('容器资源限制已更新', 'ok'); await loadContainers(S.detail, true); }
+      catch (e) { toast(e.message, 'err'); if (btn) btn.disabled = false; }
+    });
+    return;
+  }
   if (act === 'ctr-action') {
     if (!guardOperate() || !S.detail) return;
     const sid = S.detail.id, cid = t.dataset.cid || '', cname = t.dataset.name || cid, action = t.dataset.act;

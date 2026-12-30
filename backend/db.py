@@ -258,6 +258,20 @@ CREATE TABLE IF NOT EXISTS notification_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_notify_logs_ts ON notification_logs(ts);
 
+CREATE TABLE IF NOT EXISTS compose_deployments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    server_id TEXT NOT NULL,
+    stack TEXT NOT NULL,
+    action TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'yaml',
+    ref TEXT NOT NULL DEFAULT '',
+    ok INTEGER NOT NULL DEFAULT 1,
+    detail TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_compose_dep_stack ON compose_deployments(server_id, stack, ts);
+
 CREATE TABLE IF NOT EXISTS silences (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     rule_id TEXT NOT NULL DEFAULT '',
@@ -740,3 +754,28 @@ def facts_get(server_id: str) -> dict | None:
 
 def facts_all() -> dict[str, dict]:
     return {r["server_id"]: r for r in q("SELECT * FROM server_facts")}
+
+
+# ---------------- Compose 部署历史（v1.22.0） ----------------
+
+def compose_deployment_add(server_id: str, stack: str, action: str, source: str, ref: str,
+                           ok: bool, detail: str, username: str, ts: int | None = None) -> int:
+    return ex(
+        "INSERT INTO compose_deployments(ts, server_id, stack, action, source, ref, ok, detail, username) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (int(ts if ts is not None else time.time()), server_id[:80], stack[:80], action[:20], source[:20],
+         (ref or "")[:300], 1 if ok else 0, (detail or "")[:400], (username or "")[:64]),
+    )
+
+
+def compose_deployments(server_id: str = "", stack: str = "", limit: int = 50) -> list[dict]:
+    limit = max(1, min(int(limit), 200))
+    where, args = [], []
+    if server_id:
+        where.append("server_id=?")
+        args.append(server_id)
+    if stack:
+        where.append("stack=?")
+        args.append(stack)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    return q(f"SELECT * FROM compose_deployments{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit,))

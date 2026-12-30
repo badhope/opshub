@@ -115,3 +115,112 @@ class SilenceIn(BaseModel):
 class TemplatePreviewIn(BaseModel):
     title_template: str = ""
     body_template: str = ""
+
+
+class ImagePullIn(BaseModel):
+    ref: str = Field(min_length=1, max_length=255)
+
+
+class ImageTagIn(BaseModel):
+    ref: str = Field(min_length=1, max_length=255)
+    target: str = Field(min_length=1, max_length=255)
+
+
+class ImageRemoveIn(BaseModel):
+    ref: str = Field(min_length=1, max_length=255)
+    force: bool = False
+
+
+class ImagePruneIn(BaseModel):
+    all: bool = False
+    confirm: str = ""
+
+
+class VolumeCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    driver: str = "local"
+
+
+class VolumeRemoveIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    confirm: str = ""
+
+
+class ConfirmIn(BaseModel):
+    confirm: str = ""
+
+
+class NetworkCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    driver: str = "bridge"
+
+
+class NetworkRemoveIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    confirm: str = ""
+
+
+class ContainerLifecycleIn(BaseModel):
+    action: Literal["pause", "unpause", "kill", "remove"]
+    force: bool = False
+    confirm: str = ""
+
+
+class ContainerRenameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ContainerUpdateIn(BaseModel):
+    cpus: float | None = None
+    memory_mb: StrictInt | None = None
+    restart_policy: str = ""
+    pids_limit: StrictInt | None = None
+
+
+class ContainerCreateIn(BaseModel):
+    image: str = Field(min_length=1, max_length=255)
+    name: str = Field(min_length=1, max_length=80)
+    ports: list[str] = Field(default_factory=list, max_length=32)
+    env: dict[str, str] = Field(default_factory=dict)
+    vault_env: dict[str, StrictInt] = Field(default_factory=dict)
+    volumes: list[str] = Field(default_factory=list, max_length=32)
+    network: str = ""
+    restart: str = "unless-stopped"
+    cpus: float | None = None
+    memory_mb: StrictInt | None = None
+    labels: dict[str, str] = Field(default_factory=dict)
+    health_cmd: str = ""
+
+
+class ComposeDeployIn(BaseModel):
+    root: str = ""
+    stack: str = Field(min_length=1, max_length=80)
+    yaml: str = Field(default="", max_length=65536)
+    env: str = Field(default="", max_length=32768)
+    action: Literal["up", "down", "pull", "restart", "rollback"] = "up"
+
+
+class ComposeActionIn(BaseModel):
+    root: str = ""
+    stack: str = Field(min_length=1, max_length=80)
+    action: Literal["up", "down", "pull", "restart", "rollback"]
+
+
+class ComposeGitIn(BaseModel):
+    root: str = ""
+    stack: str = Field(min_length=1, max_length=80)
+    repo_url: str = Field(min_length=1, max_length=400)
+    branch: str = "main"
+    subdir: str = ""
+    vault_id: StrictInt | None = None
+
+
+class RegistryLoginIn(BaseModel):
+    registry: str = "docker.io"
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(default="", max_length=400)
+    vault_id: StrictInt | None = None
+
+
+class RegistryLogoutIn(BaseModel):
+    registry: str = "docker.io"

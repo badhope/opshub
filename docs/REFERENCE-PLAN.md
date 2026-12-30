@@ -9,7 +9,7 @@
 ## 0. 自主推进协议（不用再回复「继续」）
 
 1. **执行入口**：只要有未完成的 `[ ]`，每轮默认从「§7 自主执行队列」取最靠前批次，按「§6 每版 Definition of Done」完整做完；用户说「继续」「接着做」「按计划来」或没有新指令时都直接执行，**不再问“要不要继续/下一批做什么”**。
-2. **一次一批**：通常一个批次 = 一个 MINOR 版本（v1.21.0 → v1.28.0）。同一批次内的条目全部落地、验证、写文档，不擅自把批次内条目挪到“以后/可选”。若某条依赖外部账号/付费/第三方密钥，标记 `[!]` 并写清原因，立刻继续批次内其他条目。
+2. **一次一批**：通常一个批次 = 一个 MINOR 版本（v1.22.0 → v1.28.0）。同一批次内的条目全部落地、验证、写文档，不擅自把批次内条目挪到“以后/可选”。若某条依赖外部账号/付费/第三方密钥，标记 `[!]` 并写清原因，立刻继续批次内其他条目。
 3. **先修错再补新**：每批开始先跑全量回归与线上健康检查，发现回归/bug 先修掉，再写新功能；新功能不得破坏现有 v1.17–v1.19 已验收基线（测试数、6/6 服务器在线、服务健康、公开状态页、inventory 兼容）。
 4. **向后兼容只保留有意义的**：新的 inventory 字段必须带安全默认值；旧的无意义兼容分支按用户既有偏好直接清理，不重复留两套逻辑。
 5. **安全边界**：
@@ -82,16 +82,16 @@
 
 ### C. 容器与 Compose 完整编排（对应 Portainer）
 
-- [ ] **C01 镜像管理**：列表（ID/仓库/标签/大小/创建时间/dangling）、inspect、pull（带任务输出、超时与流式日志摘要）、tag、remove、prune（dangling/all 需确认词与审计）。
-- [ ] **C02 卷与网络管理**：卷列表/inspect/创建/删除/prune、网络列表/inspect/创建/删除/连接摘要；危险操作二次确认（输入名称/确认词）与审计。
-- [ ] **C03 容器创建向导**：image、name、端口映射、环境变量（支持 vault 引用且不回显值）、挂载卷、网络、restart policy、资源限制、healthcheck、labels；后端用白名单参数生成 `docker run -d`，预检镜像/名称/端口冲突，写审计。
-- [ ] **C04 容器轻量编辑与生命周期**：rename、pause/unpause、kill、remove、stop/start/restart（已有）；`docker update` 修改资源限制/重启策略（确认 + 审计）。
-- [ ] **C05 Compose 堆栈 YAML 部署**：受管目录（可配置 roots）保存 compose 文件与 `.env`；`docker compose config` 校验、`up -d`/`down`/`pull`/`restart`、部署前备份旧文件、失败回滚上一版；写审计。
-- [ ] **C06 Git 源 Compose 部署**：仓库 URL/分支/子目录、拉取最新 commit、部署、定时/webhook 自动检查更新、部署历史与一键回滚；Git 凭据仅从 vault 引用；不把密钥写入 compose。
-- [ ] **C07 容器事件流**：`docker events --since` 读取最近事件（start/stop/die/health_status 等），与操作审计同页展示；支持时间窗口筛选与截图。
-- [ ] **C08 镜像更新检测**：本地镜像 digest 与 registry 对比（可选登录凭据），标记“可更新”；提供一键 pull + 重建栈（沿用 C05 确认与回滚）。
-- [ ] **C09 Registry 凭据**：在服务器上执行 `docker login` 的凭据引用（vault 引用/临时 env，不落日志）、登出；凭据管理页面脱敏展示。
-- [ ] **C10 Compose 模板与部署历史 UI**：堆栈列表、编辑/部署/重建/回滚弹窗、镜像/卷/网络/事件子页、移动端适配；全量测试与截图。
+- [x] **C01 镜像管理**：列表（ID/仓库/标签/大小/创建时间/dangling）、inspect、pull（带任务输出、超时与流式日志摘要）、tag、remove、prune（dangling/all 需确认词与审计）。
+- [x] **C02 卷与网络管理**：卷列表/inspect/创建/删除/prune、网络列表/inspect/创建/删除/连接摘要；危险操作二次确认（输入名称/确认词）与审计。
+- [x] **C03 容器创建向导**：image、name、端口映射、环境变量（支持 vault 引用且不回显值）、挂载卷、网络、restart policy、资源限制、healthcheck、labels；后端用白名单参数生成 `docker run -d`，预检镜像/名称/端口冲突，写审计。
+- [x] **C04 容器轻量编辑与生命周期**：rename、pause/unpause、kill、remove、stop/start/restart（已有）；`docker update` 修改资源限制/重启策略（确认 + 审计）。
+- [x] **C05 Compose 堆栈 YAML 部署**：受管目录（可配置 roots）保存 compose 文件与 `.env`；`docker compose config` 校验、`up -d`/`down`/`pull`/`restart`、部署前备份旧文件、失败回滚上一版；写审计。
+- [x] **C06 Git 源 Compose 部署**：仓库 URL/分支/子目录、拉取最新 commit、部署、定时/webhook 自动检查更新、部署历史与一键回滚；Git 凭据仅从 vault 引用；不把密钥写入 compose。
+- [x] **C07 容器事件流**：`docker events --since` 读取最近事件（start/stop/die/health_status 等），与操作审计同页展示；支持时间窗口筛选与截图。
+- [x] **C08 镜像更新检测**：本地镜像 digest 与 registry 对比（可选登录凭据），标记“可更新”；提供一键 pull + 重建栈（沿用 C05 确认与回滚）。
+- [x] **C09 Registry 凭据**：在服务器上执行 `docker login` 的凭据引用（vault 引用/临时 env，不落日志）、登出；凭据管理页面脱敏展示。
+- [x] **C10 Compose 模板与部署历史 UI**：堆栈列表、编辑/部署/重建/回滚弹窗、镜像/卷/网络/事件子页、移动端适配；全量测试与截图。
 
 ### D. Cockpit 主机管理（对应 Cockpit）
 
@@ -171,6 +171,7 @@
 |---|---|---|---|
 | v1.20.0 ✅ | 监控深度与网络质量 | A（M01–M12，含容器监控探针联动） | 已完成并发布（44 passed，见 §实施批次） |
 | v1.21.0 ✅ | 通知、状态页与告警闭环 | B（N01–N10） | 已完成并发布（47 passed，见 §实施批次） |
+| v1.22.0 ✅ | 容器与 Compose 完整编排 | C（C01–C10） | 已完成并发布（49 passed，见 §实施批次） |
 | v1.21.0 | 通知、状态页与告警闭环 | B（N01–N10） | 通知模板/历史重试/确认静默/路由升级可用；≥15 新渠道 mock 通过；多状态页与事故历史可访问 |
 | v1.22.0 | 容器与 Compose 完整编排 | C（C01–C10） | 镜像/卷/网络/创建/编辑/堆栈 YAML/Git/事件/更新检查全链路本地 Docker 或 fake 验证；危险操作确认+审计+回滚 |
 | v1.23.0 | Cockpit 主机管理 | D（D01–D08） | 防火墙/存储/SMART/用户公钥/网络/包升级/timers 只读+受控写；无命令环境降级；操作回滚验证 |
@@ -198,7 +199,7 @@
 
 1. `[x]` **v1.20.0 监控深度与网络质量** — 条目 A（M01–M12）
 2. `[x]` **v1.21.0 通知、状态页与告警闭环** — 条目 B（N01–N10）
-3. `[ ]` **v1.22.0 容器与 Compose 完整编排** — 条目 C（C01–C10）
+3. `[x]` **v1.22.0 容器与 Compose 完整编排** — 条目 C（C01–C10）
 4. `[ ]` **v1.23.0 Cockpit 主机管理** — 条目 D（D01–D08）
 5. `[ ]` **v1.24.0 1Panel 文件/站点/证书/数据库/备份** — 条目 E（I01–I10）
 6. `[ ]` **v1.25.0 Komodo 部署 + Nezha Agent/DDNS/SLA** — 条目 F（K01–K06）+ G（Z01–Z06）
@@ -207,6 +208,15 @@
 9. `[ ]` **v1.28.0 平台工程化与体验** — 条目 J（P01–P11）
 
 **执行规则**：按 1→9 顺序自动推进；上一批全部条目为 `[x]`/`[!]` 后立即进入下一批，无需等用户确认。用户中途提出新需求时，把新需求插入队首并在本文件登记编号；未完成项永远保留在本文件，不丢失、不口头遗忘。
+
+### v1.22.0 · 第六批（已完成，容器与 Compose 完整编排）
+
+- **镜像/卷/网络/事件**：镜像列表/inspect/pull/tag/rmi/prune（`PRUNE` 确认词）/更新检测；数据卷与网络列表/inspect/创建/删除（名称确认）/prune；`docker events` 最近事件流（时间/类型/动作/对象/Actor）。
+- **容器创建与生命周期**：白名单 `docker run -d` 创建向导（镜像/名称/端口/env/vault_env/挂载/网络/restart/CPU/内存/labels/健康检查、重名预检）；暂停/恢复/终止/重命名/删除（`REMOVE` 确认词）与 `docker update` 资源限制更新；全部写审计。
+- **Compose 受管部署**：`compose_roots` 白名单、`GET /api/servers/{sid}/compose` 列表/历史；`POST /compose/deploy` 校验 `docker compose config -q`、备份 `.docker-compose.prev.yml`、`up -d` 失败自动恢复旧文件，支持 `down/pull/restart/rollback`；`compose_deployments` 记录历史。
+- **Git 与 Registry**：Git 源 Compose 拉取部署（`GIT_ASKPASS` 临时凭据，不写入 URL/audit）；Registry 登录/登出（密码临时传入 `--password-stdin`，不落日志）。
+- **前端**：容器页新增 6 个子页（容器/镜像/数据卷/网络/Compose 部署/事件）、YAML 部署编辑器、Git 源部署表单、部署历史与回滚、创建容器/资源限制弹窗；移动端无溢出。
+- **验证**：49 passed；ruff / node --check / 本地 Playwright 子页与 Compose 部署交互（0 pageerror、overflow 0）；线上部署与 APK 见提交记录。
 
 ### v1.21.0 · 第五批（已完成，通知/状态页/告警闭环）
 

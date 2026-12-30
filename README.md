@@ -4,11 +4,11 @@
 
 # OpsHub · 统一服务器观测台
 
-**把散落在不同机房的服务器，收进一个网页里。** 一台入口机通过 SSH 纳管其余机器，看状态、看 30/90/180 天监控、查 journald 系统日志、连 Web 终端、控制 systemd 与 Docker（Compose 栈 / inspect / exec）、收多渠道降噪告警（模板 / 路由分组 / 发送重试 / 确认静默）、多公开状态页与公开事故历史、管加密凭据，支持多用户角色与 API Token、HTTP 高级检查与 TCP / Ping / DNS / Push 探针、网络吞吐与 Swap / 更新 / 重启提醒，还能把白名单服务发布成只读公开状态页。总览与节点页带真实数据驱动的 3D 观测核心与 Bloom 辉光后处理。
+**把散落在不同机房的服务器，收进一个网页里。** 一台入口机通过 SSH 纳管其余机器，看状态、看 30/90/180 天监控、查 journald 系统日志、连 Web 终端、控制 systemd 与 Docker（容器/镜像/卷/网络/Compose YAML 与 Git 源部署/事件流/inspect/exec）、收多渠道降噪告警（模板 / 路由分组 / 发送重试 / 确认静默）、多公开状态页与公开事故历史、管加密凭据，支持多用户角色与 API Token、HTTP 高级检查与 TCP / Ping / DNS / Push 探针、网络吞吐与 Swap / 更新 / 重启提醒，还能把白名单服务发布成只读公开状态页。总览与节点页带真实数据驱动的 3D 观测核心与 Bloom 辉光后处理。
 
 [English](README.en.md) · 简体中文
 
-[![Version](https://img.shields.io/badge/version-v1.21.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.22.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)

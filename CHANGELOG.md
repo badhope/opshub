@@ -2,6 +2,15 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.22.0 · 2026-12-30
+
+第六批开源对标（Portainer 容器/Compose 编排）：
+
+- **容器页子模块**：镜像（列表/inspect/pull/tag/rmi/prune/更新检测）、数据卷（列表/inspect/创建/删除/prune）、网络（列表/inspect/创建/删除）、事件流（最近 60 分钟 docker events）；容器创建向导按白名单参数生成 `docker run -d`（端口/env/vault_env/卷/网络/restart/CPU/内存/labels/healthcheck，重名预检）；新增暂停/恢复/终止/重命名/删除（`REMOVE` 确认词）与 `docker update` 资源限制更新。
+- **Compose 受管部署**：`compose_roots` 配置（默认 `/opt/opshub/compose`），保存 `docker-compose.yml` 与 `.env`、`docker compose config -q` 校验、旧文件备份、`up` 失败自动回滚；支持 `down`/`pull`/`restart`/`rollback` 与 `compose_deployments` 部署历史；Git 源部署（仓库/分支/子目录，`GIT_ASKPASS` 临时凭据）；Registry login/logout。
+- **安全与审计**：目录/名称/镜像/端口/环境变量名/标签全部白名单校验；危险操作确认词（`PRUNE`/`REMOVE`/卷名/网络名）；所有写操作写审计；凭据不回显、不写日志。
+- **测试**：新增 v1.22 镜像/卷/网络/容器创建/生命周期/Compose 回滚/Git/Registry 测试，共 49 passed；更新计划书 C01–C10 与文档。
+
 ## v1.21.0 · 2026-12-30
 
 第五批开源对标（Uptime Kuma 通知模板/分组 + Nezha 公开状态页/事故历史 + 告警闭环）：

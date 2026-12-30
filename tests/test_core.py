@@ -1471,3 +1471,117 @@ def test_v121_api_incident_actions_exports_and_status_slug(tmp_path, fresh_db, m
     r = pub.get("/api/public/status?page=demo")
     assert r.status_code == 200 and r.json()["page"]["title"] == "演示状态页" and r.json()["incidents"][0]["title"] == "Web 故障"
     assert pub.get("/api/public/status?page=nope").status_code == 404
+
+
+def test_v122_images_volumes_networks_and_container_create(monkeypatch):
+    calls = []
+    async def fake_run(server, args, timeout=15.0):
+        calls.append(args)
+        if args[:2] == ["images", "--no-trunc"]:
+            return sshutil.RunResult(0, '{"ID":"sha256:aaa111","Repository":"nginx","Tag":"latest","Digest":"sha256:remote","CreatedSince":"2 days ago","Size":"25MB"}\n{"ID":"sha256:bbb222","Repository":"<none>","Tag":"<none>","Digest":"","CreatedSince":"1 week ago","Size":"10MB"}\n', "", 5)
+        if args[:2] == ["volume", "ls"]:
+            return sshutil.RunResult(0, '{"Name":"data","Driver":"local","Scope":"local","Mountpoint":"/var/lib/docker/volumes/data/_data"}\n', "", 5)
+        if args[:2] == ["network", "ls"]:
+            return sshutil.RunResult(0, '{"ID":"net1234567890","Name":"bridge","Driver":"bridge","Scope":"local"}\n{"ID":"net9999999999","Name":"appnet","Driver":"bridge","Scope":"local"}\n', "", 5)
+        if args[:2] == ["ps", "-a"]:
+            return sshutil.RunResult(0, "existing\n", "", 5)
+        if args[:2] == ["manifest", "inspect"]:
+            return sshutil.RunResult(0, '[{"Digest":"sha256:' + 'a' * 64 + '"}]', "", 5)
+        return sshutil.RunResult(0, "ok", "", 5)
+    monkeypatch.setattr(containers, "_run", fake_run)
+    imgs = asyncio.run(containers.list_images({"id": "s1"}))
+    assert imgs["total"] == 2 and imgs["dangling"] == 1 and imgs["images"][0]["ref"] == "nginx:latest"
+    vols = asyncio.run(containers.list_volumes({"id": "s1"}))
+    assert vols["volumes"][0]["name"] == "data"
+    nets = asyncio.run(containers.list_networks({"id": "s1"}))
+    assert [n["name"] for n in nets["networks"]] == ["appnet", "bridge"]
+    # 白名单参数生成 docker run
+    calls.clear()
+    res = asyncio.run(containers.container_create({"id": "s1"}, {"image": "nginx:latest", "name": "web1",
+        "ports": ["8080:80"], "env": {"TZ": "Asia/Shanghai"}, "volumes": ["/data/web:/data:ro"],
+        "network": "appnet", "restart": "unless-stopped", "cpus": 1.5, "memory_mb": 512,
+        "labels": {"app": "demo"}, "health_cmd": "curl -fsS http://127.0.0.1/ || exit 1"}))
+    assert res["ok"] and res["name"] == "web1"
+    run_args = calls[-1]
+    assert run_args[:3] == ["run", "-d", "--name"] and run_args[3] == "web1"
+    assert "-p" in run_args and "8080:80" in run_args and "-v" in run_args and "appnet" in run_args
+    assert "--memory" in run_args and "512m" in run_args and "--cpus" in run_args and "1.5" in run_args
+    assert run_args[-1] == "nginx:latest"
+    # 非法参数与名称冲突
+    for bad in ({"image": "nginx:latest", "name": "existing"}, {"image": "bad image", "name": "x"}, {"image": "nginx:latest", "name": "x", "ports": ["80;rm -rf /"]}):
+        with pytest.raises(containers.ContainerError):
+            asyncio.run(containers.container_create({"id": "s1"}, bad))
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.container_create({"id": "s1"}, {"image": "nginx:latest", "name": "existing"}))
+    # prune 确认词
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.image_prune({"id": "s1"}, False, "yes"))
+    assert asyncio.run(containers.image_prune({"id": "s1"}, False, "prune"))["ok"]
+    # 更新检测：本地 digest 不含远端 → 可更新
+    upd = asyncio.run(containers.image_updates({"id": "s1"}))
+    assert upd["available"] and upd["items"][0]["status"] == "update"
+
+
+def test_v122_lifecycle_update_and_compose_deploy(tmp_path, fresh_db, monkeypatch):
+    import base64
+    calls, scripts = [], []
+    async def fake_run(server, args, timeout=15.0):
+        calls.append(args)
+        if args[0] == "ps":
+            return sshutil.RunResult(0, "", "", 5)
+        return sshutil.RunResult(0, "ok", "", 5)
+    async def fake_script(server, script, timeout=25.0):
+        scripts.append(script)
+        if "git rev-parse" in script:
+            return sshutil.RunResult(0, "abc1234\n", "", 5)
+        if "exit 21" in script and "NO_PREV" in script:
+            return sshutil.RunResult(21, "", "no prev", 5)
+        if "docker compose -f .docker-compose.new.yml config -q" in script and "badstack" in script:
+            return sshutil.RunResult(20, "", "yaml invalid", 5)
+        return sshutil.RunResult(0, "deployed", "", 5)
+    monkeypatch.setattr(containers, "_run", fake_run)
+    monkeypatch.setattr(sshutil, "run_script", fake_script)
+    # 生命周期与重命名 / 更新限制
+    assert asyncio.run(containers.container_lifecycle({"id": "s1"}, "abc123", "pause"))["ok"]
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.container_lifecycle({"id": "s1"}, "abc123", "remove", "nope"))
+    assert asyncio.run(containers.container_lifecycle({"id": "s1"}, "abc123", "remove", "REMOVE"))["ok"]
+    assert asyncio.run(containers.container_rename({"id": "s1"}, "abc123", "newname"))["ok"]
+    res = asyncio.run(containers.container_update({"id": "s1"}, "abc123", 2.0, 1024, "on-failure:5", 256))
+    assert res["ok"] and "cpus=2.0" in res["changed"]
+    assert "--restart" in calls[-1] and "on-failure:5" in calls[-1]
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.container_update({"id": "s1"}, "abc123", None, None, "", None))
+    # Compose 部署 + 校验失败回滚逻辑
+    res = asyncio.run(containers.compose_deploy({"id": "s1"}, "/opt/opshub/compose", "demo",
+        "services:\n  web:\n    image: nginx:latest\n", "FOO=bar\n", "up", "admin"))
+    assert res["ok"] and res["stack"] == "demo"
+    script = scripts[-1]
+    assert "docker compose -f .docker-compose.new.yml config -q" in script
+    assert ".docker-compose.prev.yml" in script and "docker compose up -d --remove-orphans" in script
+    assert base64.b64encode(b"services:\n  web:\n    image: nginx:latest\n").decode() in script
+    with pytest.raises(containers.ContainerError) as ei:
+        asyncio.run(containers.compose_deploy({"id": "s1"}, "/opt/opshub/compose", "badstack", "services: {}", "", "up"))
+    assert ei.value.status == 400
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.compose_deploy({"id": "s1"}, "/etc", "demo", "x", "", "up"))
+    # 回滚动作脚本
+    r = asyncio.run(containers.compose_deploy({"id": "s1"}, "/opt/opshub/compose", "demo", "", "", "rollback"))
+    assert r["ok"] and ".docker-compose.prev.yml" in scripts[-1] and "cp .docker-compose.prev.yml docker-compose.yml" in scripts[-1]
+    # Git 源部署：使用 GIT_ASKPASS 不把密码写进 URL；commit 解析
+    g = asyncio.run(containers.compose_git_deploy({"id": "s1"}, "/opt/opshub/compose", "gitdemo",
+        "https://example.com/repo.git", "main", "deploy", "bot", "secretpw"))
+    assert g["ok"] and g["commit"] == "abc1234"
+    git_scripts = [x for x in scripts if "GIT_ASKPASS=" in x]
+    assert git_scripts and "secretpw@" not in "\n".join(git_scripts) and "git clone --depth 1" in git_scripts[-1]
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.compose_git_deploy({"id": "s1"}, "/opt/opshub/compose", "x", "file:///etc/passwd"))
+    # Registry 登录：密码只以 base64 形式出现，不出现在命令明文
+    rl = asyncio.run(containers.registry_login({"id": "s1"}, "registry.example.com", "bot", "pw-secret-123"))
+    assert rl["ok"]
+    reg_script = scripts[-1]
+    assert "pw-secret-123" not in reg_script and base64.b64encode(b"pw-secret-123").decode() in reg_script
+    # 部署历史落库
+    db.compose_deployment_add("s1", "demo", "up", "yaml", "/opt/opshub/compose/demo", True, "ok", "admin")
+    rows = db.compose_deployments(server_id="s1", stack="demo")
+    assert rows and rows[0]["action"] == "up" and rows[0]["ok"] == 1

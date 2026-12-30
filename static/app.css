@@ -1078,3 +1078,19 @@ svg { display: block; }
 .notify-log-table td { vertical-align: middle; }
 .tag-filter-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
 .tag-filter-label { font-size: 11px; color: var(--faint); margin-right: 3px; }
+
+/* ===== v1.22.0 · 容器编排子页 ===== */
+.ctr-subnav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.ctr-subtoolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.ctr-subtoolbar .inp { flex: 1 1 220px; min-width: 140px; }
+.ctr-manage { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--line, rgba(12,29,40,.09)); }
+.compose-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 8px; }
+.compose-editor { border: 1px solid var(--line, rgba(12,29,40,.09)); border-radius: 12px; padding: 12px; background: rgba(255,255,255,.6); }
+.compose-editor textarea { width: 100%; resize: vertical; }
+.form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
+.form-row > .field, .form-row > .inp { flex: 1 1 150px; min-width: 120px; }
+.cmp-list { display: flex; flex-direction: column; gap: 6px; }
+.cmp-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line, rgba(12,29,40,.09)); border-radius: 10px; background: rgba(255,255,255,.6); font-size: 12px; }
+.update-list { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+.update-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+@media (max-width: 760px) { .compose-grid { grid-template-columns: 1fr; } }

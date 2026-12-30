@@ -934,6 +934,17 @@ class Inventory:
         if not isinstance(certs, list) or any(not isinstance(c, str) or not c.strip() for c in certs):
             raise ValueError("inventory.certificates 必须是域名（字符串）列表")
         data["certificates"] = [c.strip() for c in certs]
+        raw_roots = data.get("compose_roots") or ["/opt/opshub/compose"]
+        if not isinstance(raw_roots, list) or not raw_roots:
+            raise ValueError("inventory.compose_roots 必须是非空路径列表")
+        roots = []
+        for rr in raw_roots:
+            rp = str(rr or "").strip().rstrip("/")
+            if not rp.startswith("/") or "/../" in (rp + "/") or len(rp) > 180:
+                raise ValueError(f"compose_roots 路径非法：{rr}")
+            if rp not in roots:
+                roots.append(rp)
+        data["compose_roots"] = roots
         data["notifications"] = self._notifications(data.get("notifications"))
         hook_ids = {h.get("id") for h in data["notifications"]}
         raw_groups = data.get("notification_groups") or []
@@ -1165,6 +1176,9 @@ class Inventory:
     def status_page(self, slug: str) -> dict | None:
         slug = str(slug or "").strip().lower()
         return next((pg for pg in self.data.get("status_pages", []) if pg.get("slug") == slug), None)
+
+    def compose_roots(self) -> list[str]:
+        return list(self.data.get("compose_roots") or ["/opt/opshub/compose"])
 
     def tag_styles(self) -> dict[str, str]:
         return dict(self.data.get("tag_styles") or {})

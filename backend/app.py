@@ -36,7 +36,7 @@ import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -753,6 +753,253 @@ async def api_stacks(sid: str, ses: dict = Depends(require_session)):
     data = await containers.list_containers(s)
     return {"available": data.get("available", False), "reason": data.get("reason", ""),
             "stacks": data.get("stacks", [])}
+
+
+# ---------------- v1.22.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
+
+def _compose_root(requested: str = "") -> str:
+    roots = get_inv().compose_roots()
+    if requested:
+        if requested.rstrip("/") not in roots:
+            raise HTTPException(status_code=403, detail="目录不在 compose_roots 受管范围内")
+        return requested.rstrip("/")
+    return roots[0]
+
+
+def _resolve_vault_secret(vid: int) -> str:
+    item = vault.reveal(int(vid))
+    if not item:
+        raise HTTPException(status_code=404, detail="凭据不存在")
+    return str(item.get("password") or item.get("username") or item.get("note") or "")
+
+
+@app.get("/api/servers/{sid}/images")
+async def api_images(sid: str, ses: dict = Depends(require_session)):
+    return await containers.list_images(require_server(sid))
+
+
+@app.get("/api/servers/{sid}/images/inspect")
+async def api_image_inspect(sid: str, ref: str, ses: dict = Depends(require_session)):
+    return await containers.image_inspect(require_server(sid), ref)
+
+
+@app.post("/api/servers/{sid}/images/pull")
+async def api_image_pull(sid: str, body: schemas.ImagePullIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.image_pull(s, body.ref)
+    db.add_audit(ses["username"], "拉取镜像", f"{s['name']} / {body.ref}", (res.get("output") or "")[-300:], client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/images/tag")
+async def api_image_tag(sid: str, body: schemas.ImageTagIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.image_tag(s, body.ref, body.target)
+    db.add_audit(ses["username"], "镜像标记", f"{s['name']} / {body.ref}", f"→ {body.target}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/images/remove")
+async def api_image_remove(sid: str, body: schemas.ImageRemoveIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.image_remove(s, body.ref, body.force)
+    db.add_audit(ses["username"], "删除镜像", f"{s['name']} / {body.ref}", "force" if body.force else "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/images/prune")
+async def api_image_prune(sid: str, body: schemas.ImagePruneIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.image_prune(s, body.all, body.confirm)
+    db.add_audit(ses["username"], "清理镜像", f"{s['name']} / {'all' if body.all else 'dangling'}", (res.get("output") or "")[:300], client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/images/updates")
+async def api_image_updates(sid: str, ses: dict = Depends(require_session)):
+    return await containers.image_updates(require_server(sid))
+
+
+@app.get("/api/servers/{sid}/volumes")
+async def api_volumes(sid: str, ses: dict = Depends(require_session)):
+    return await containers.list_volumes(require_server(sid))
+
+
+@app.get("/api/servers/{sid}/volumes/inspect")
+async def api_volume_inspect(sid: str, name: str, ses: dict = Depends(require_session)):
+    return await containers.volume_inspect(require_server(sid), name)
+
+
+@app.post("/api/servers/{sid}/volumes/create")
+async def api_volume_create(sid: str, body: schemas.VolumeCreateIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.volume_create(s, body.name, body.driver)
+    db.add_audit(ses["username"], "创建数据卷", f"{s['name']} / {body.name}", body.driver, client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/volumes/remove")
+async def api_volume_remove(sid: str, body: schemas.VolumeRemoveIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.volume_remove(s, body.name, body.confirm)
+    db.add_audit(ses["username"], "删除数据卷", f"{s['name']} / {body.name}", "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/volumes/prune")
+async def api_volume_prune(sid: str, body: schemas.ConfirmIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.volume_prune(s, body.confirm)
+    db.add_audit(ses["username"], "清理数据卷", s["name"], (res.get("output") or "")[:300], client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/networks")
+async def api_networks(sid: str, ses: dict = Depends(require_session)):
+    return await containers.list_networks(require_server(sid))
+
+
+@app.get("/api/servers/{sid}/networks/inspect")
+async def api_network_inspect(sid: str, name: str, ses: dict = Depends(require_session)):
+    return await containers.network_inspect(require_server(sid), name)
+
+
+@app.post("/api/servers/{sid}/networks/create")
+async def api_network_create(sid: str, body: schemas.NetworkCreateIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.network_create(s, body.name, body.driver)
+    db.add_audit(ses["username"], "创建 Docker 网络", f"{s['name']} / {body.name}", body.driver, client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/networks/remove")
+async def api_network_remove(sid: str, body: schemas.NetworkRemoveIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.network_remove(s, body.name, body.confirm)
+    db.add_audit(ses["username"], "删除 Docker 网络", f"{s['name']} / {body.name}", "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/containers/create")
+async def api_container_create(sid: str, body: schemas.ContainerCreateIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    env_map = dict(body.env)
+    for k, vid in body.vault_env.items():
+        env_map[k] = _resolve_vault_secret(vid)
+    spec = {"image": body.image, "name": body.name, "ports": body.ports, "env": env_map,
+            "volumes": body.volumes, "network": body.network, "restart": body.restart,
+            "cpus": body.cpus, "memory_mb": body.memory_mb, "labels": body.labels, "health_cmd": body.health_cmd}
+    res = await containers.container_create(s, spec)
+    db.add_audit(ses["username"], "创建容器", f"{s['name']} / {body.name}", f"image={body.image} env_keys={','.join(sorted(env_map.keys()))[:200]}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/containers/{cid}/lifecycle")
+async def api_container_lifecycle(sid: str, cid: str, body: schemas.ContainerLifecycleIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.container_lifecycle(s, cid, body.action, body.confirm, body.force)
+    label = {"pause": "暂停容器", "unpause": "恢复容器", "kill": "终止容器进程", "remove": "删除容器"}[body.action]
+    db.add_audit(ses["username"], label, f"{s['name']} / {cid}", (res.get("output") or body.action)[:300], client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/containers/{cid}/rename")
+async def api_container_rename(sid: str, cid: str, body: schemas.ContainerRenameIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.container_rename(s, cid, body.name)
+    db.add_audit(ses["username"], "重命名容器", f"{s['name']} / {cid}", f"→ {body.name}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/containers/{cid}/update")
+async def api_container_update(sid: str, cid: str, body: schemas.ContainerUpdateIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.container_update(s, cid, body.cpus, body.memory_mb, body.restart_policy, body.pids_limit)
+    db.add_audit(ses["username"], "更新容器资源", f"{s['name']} / {cid}", ", ".join(res.get("changed") or []), client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/events")
+async def api_docker_events(sid: str, since_minutes: int = 60, limit: int = 200, ses: dict = Depends(require_session)):
+    return await containers.list_events(require_server(sid), since_minutes=since_minutes, limit=limit)
+
+
+@app.get("/api/servers/{sid}/compose")
+async def api_compose_list(sid: str, ses: dict = Depends(require_session)):
+    s = require_server(sid)
+    inv = get_inv()
+    return {"roots": inv.compose_roots(), "managed": await containers.compose_list_managed(s, inv.compose_roots()),
+            "history": db.compose_deployments(server_id=sid, limit=50)}
+
+
+@app.post("/api/servers/{sid}/compose/deploy")
+async def api_compose_deploy(sid: str, body: schemas.ComposeDeployIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = _compose_root(body.root)
+    data_source = "yaml" if body.action == "up" else "compose"
+    ref = f"{root}/{body.stack}"
+    try:
+        res = await containers.compose_deploy(s, root, body.stack, body.yaml, body.env, body.action, ses["username"], allowed_roots=get_inv().compose_roots())
+    except containers.ContainerError as e:
+        db.compose_deployment_add(sid, body.stack, body.action, data_source, ref, False, e.detail, ses["username"])
+        db.add_audit(ses["username"], "Compose 部署失败", f"{s['name']} / {body.stack}", f"{body.action}: {e.detail[:300]}", client_ip(request), sid)
+        raise
+    db.compose_deployment_add(sid, body.stack, body.action, data_source, ref, True, (res.get("output") or "")[:300], ses["username"])
+    db.add_audit(ses["username"], {"up": "Compose 部署", "down": "Compose 停止并移除", "pull": "Compose 拉取镜像",
+                                   "restart": "Compose 重启栈", "rollback": "Compose 回滚"}[body.action],
+                 f"{s['name']} / {body.stack}", (res.get("output") or "")[:300], client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/compose/action")
+async def api_compose_action(sid: str, body: schemas.ComposeActionIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = _compose_root(body.root)
+    try:
+        res = await containers.compose_deploy(s, root, body.stack, "", "", body.action, ses["username"], allowed_roots=get_inv().compose_roots())
+    except containers.ContainerError as e:
+        db.compose_deployment_add(sid, body.stack, body.action, "compose", f"{root}/{body.stack}", False, e.detail, ses["username"])
+        raise
+    db.compose_deployment_add(sid, body.stack, body.action, "compose", f"{root}/{body.stack}", True, (res.get("output") or "")[:300], ses["username"])
+    db.add_audit(ses["username"], "Compose 栈操作", f"{s['name']} / {body.stack}", body.action, client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/compose/git")
+async def api_compose_git(sid: str, body: schemas.ComposeGitIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = _compose_root(body.root)
+    username, password = "", ""
+    if body.vault_id is not None:
+        item = vault.reveal(int(body.vault_id)) or {}
+        username = str(item.get("username") or "")
+        password = str(item.get("password") or "")
+    try:
+        res = await containers.compose_git_deploy(s, root, body.stack, body.repo_url, body.branch, body.subdir, username, password, allowed_roots=get_inv().compose_roots())
+    except containers.ContainerError as e:
+        db.compose_deployment_add(sid, body.stack, "git", "git", body.repo_url, False, e.detail, ses["username"])
+        raise
+    db.compose_deployment_add(sid, body.stack, "git", "git", f"{body.repo_url}@{body.branch} {res.get('commit', '')}", True,
+                              (res.get("output") or "")[:300], ses["username"])
+    db.add_audit(ses["username"], "Git 源 Compose 部署", f"{s['name']} / {body.stack}", f"{body.repo_url} @ {body.branch} ({res.get('commit', '')})", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/registry/login")
+async def api_registry_login(sid: str, body: schemas.RegistryLoginIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    pw = body.password or (_resolve_vault_secret(body.vault_id) if body.vault_id is not None else "")
+    res = await containers.registry_login(s, body.registry, body.username, pw)
+    db.add_audit(ses["username"], "Registry 登录", f"{s['name']} / {body.registry}", f"username={body.username[:80]}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/registry/logout")
+async def api_registry_logout(sid: str, body: schemas.RegistryLogoutIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.registry_logout(s, body.registry)
+    db.add_audit(ses["username"], "Registry 登出", f"{s['name']} / {body.registry}", "", client_ip(request), sid)
+    return res
 
 
 # ---------------- 事件 Webhook / 多渠道通知 ----------------
