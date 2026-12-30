@@ -1110,3 +1110,8 @@ details > summary { cursor: pointer; list-style: none; margin-top: 8px; }
 .widget-field span { display: block; font-size: 10px; color: var(--faint); letter-spacing: .04em; }
 .widget-field b { font-family: var(--serif); font-size: 21px; }
 .widget-field small { font-size: 10px; color: var(--muted); margin-left: 2px; }
+
+.bookmark-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.bookmark-card { display: block; padding: 12px 14px; text-decoration: none; }
+.bookmark-card b { display: block; font-size: 13px; color: var(--ink); }
+.bookmark-card span { display: block; margin-top: 4px; font-size: 11px; color: var(--faint); }

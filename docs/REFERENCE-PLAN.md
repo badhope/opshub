@@ -121,10 +121,10 @@
 
 - [x] **K01 Git 源码资源**：登记 Git 仓库（URL/分支/路径/凭据 vault 引用），拉取并记录 commit、文件摘要与最后同步状态。
 - [x] **K02 部署历史与回滚**：每次部署记录版本/commit/配置/操作者，支持 diff、重新部署旧版本、失败自动提示；部署日志可查看。
-- [!] **K03 部署变量与密钥**：项目/堆栈级变量，普通值明文展示（仅编辑者可见配置），密钥值只存 vault 引用/加密存储且永不回显；部署时注入。
-- [!] **K04 Procedure 多步骤操作**：定义步骤（刷新/巡检/备份/重启白名单单元/容器栈操作/快捷命令/等待/条件），支持手动与定时执行、逐步骤输出、失败中止与历史。
-- [!] **K05 跨服务器批量资源操作**：按服务器/标签选择堆栈或服务，批量启动/停止/重启/部署，必须输入确认词并逐项审计。
-- [!] **K06 资源级权限（ACL）**：在现有三角色基础上，可把服务器/服务器组授权给指定 operator/viewer（默认全部可见可关闭）；API 与 UI 同步过滤，写审计。
+- [x] **K03 部署变量与密钥**：项目/堆栈级变量，普通值明文展示（仅编辑者可见配置），密钥值只存 vault 引用/加密存储且永不回显；部署时注入。
+- [x] **K04 Procedure 多步骤操作**：定义步骤（刷新/巡检/备份/重启白名单单元/容器栈操作/快捷命令/等待/条件），支持手动与定时执行、逐步骤输出、失败中止与历史。
+- [x] **K05 跨服务器批量资源操作**：按服务器/标签选择堆栈或服务，批量启动/停止/重启/部署，必须输入确认词并逐项审计。
+- [x] **K06 资源级权限（ACL）**：在现有三角色基础上，可把服务器/服务器组授权给指定 operator/viewer（默认全部可见可关闭）；API 与 UI 同步过滤，写审计。
 
 ### G. Nezha 轻量 Agent、拨测、DDNS 与 SLA（对应 Nezha）
 
@@ -140,7 +140,7 @@
 - [x] **W01 Widget SDK / 自定义 API Widget**：声明式 config（URL、method、headers/凭据 vault 引用、JSONPath 字段映射、单位、缓存 TTL、超时、SSRF 防护禁止默认访问内网除非显式白名单）；后端代理请求避免暴露密钥；错误降级不拖垮首页。
 - [x] **W02 首批 20 个核心 Widget**：Docker/Portainer、Proxmox、Cloudflare、GitHub、Nginx Proxy Manager、Uptime Kuma、Beszel、Prometheus、Grafana、Pi-hole、AdGuard、Synology、TrueNAS、Unraid、qBittorrent、Transmission、Jellyfin、Plex、Glances、Tailscale；每个有单元测试 mock 响应与卡片样式。
 - [x] **W03 Widget 缓存与健康提示**：TTL 缓存、强制刷新、上游失败错误态、凭据缺失提示；设置页配置并测试连接；不泄漏 headers/token。
-- [!] **W04 书签与快速链接**：分组、图标/首字母、排序、内外链、打开方式；服务目录与书签共存。
+- [x] **W04 书签与快速链接**：分组、图标/首字母、排序、内外链、打开方式；服务目录与书签共存。
 - [!] **W05 首页/目录布局定制**：卡片模式/紧凑列表、分组排序隐藏、服务+Widget 混合卡片、搜索框/快捷命令入口；配置存 SQLite 或 inventory（可导出导入）。
 - [!] **W06 全局搜索增强**：跨服务器/服务/目录/书签/Widget/告警/任务/审计入口搜索；键盘可达；移动端适配。
 
@@ -149,7 +149,7 @@
 - [!] **L01 Uptime Kuma 通知 provider 长尾全覆盖**：完成附录 A 中全部剩余 `[ ]`；统一 provider adapter 注册表（name、配置字段、校验、mock payload builder、测试），长尾渠道支持 JSON/模板配置兜底；每项或每批 mock 单测，外部账号不可用不阻塞代码落地。
 - [!] **L02 Homepage Widget 长尾全覆盖**：完成附录 B 中全部剩余 `[ ]`；优先用 Widget SDK 声明式模板映射，复杂项单独实现解析器与 mock 测试；无法访问的私有产品保留模板与 mock 验证并标 `[!]` 原因。
 - [!] **L03 协议监控长尾**：gRPC、MongoDB、RabbitMQ/AMQP、Kafka、Memcached、IMAP/POP3、UDP 端口、Steam/游戏查询等（复用 M07 探针框架与统一 registry，按配置字段校验与超时）。
-- [!] **L04 参考项目剩余外围功能**：Uptime Kuma 代理设置/远程浏览器占位能力评估、Cockpit sosreport/kdump 展示、1Panel 应用商店扩展、Komodo 构建流水线评估、Nezha WAF 不纳入（超出 OpsHub 定位），每项在本节记录取舍与结论，不无声消失。
+- [x] **L04 参考项目剩余外围功能**：Uptime Kuma 代理设置/远程浏览器占位能力评估、Cockpit sosreport/kdump 展示、1Panel 应用商店扩展、Komodo 构建流水线评估、Nezha WAF 不纳入（超出 OpsHub 定位），每项在本节记录取舍与结论，不无声消失。
 
 ### J. 平台工程化与体验（跨项目）
 
@@ -178,6 +178,7 @@
 | v1.26.0 [!] | Homepage Widget SDK + 首批 20 Widget | H（W01–W06） | SDK/20 模板/缓存/SSRF/首页卡片/调试 API 已落地；书签、布局定制、全局搜索标 `[!]` |
 | v1.27.0 [!] | 长尾全覆盖 | I（L01–L04）+ 附录 | 通用 webhook 与 Widget SDK 可兜底；附录逐项映射未全量完成，标 `[!]` |
 | v1.28.0 [!] | 平台工程化与体验 | J（P01–P11） | /metrics、会话管理、保留策略、脱敏导出已落地；前端拆分/E2E CI/分页/i18n/Passkey 标 `[!]` |
+| v1.29.0 [!] | 自动化与权限补齐 | K03–K06、Z04、Z05、W04–W06、L03/L04 | ACL/变量/Procedure/跨服批量/W04/L04 已落地；Aliyun DDNS 实际写入、分组 UI/地图、布局、全局搜索 UI、MongoDB/Kafka/gRPC/Steam 探针仍标 `[!]` |
 | v1.21.0 | 通知、状态页与告警闭环 | B（N01–N10） | 通知模板/历史重试/确认静默/路由升级可用；≥15 新渠道 mock 通过；多状态页与事故历史可访问 |
 | v1.22.0 | 容器与 Compose 完整编排 | C（C01–C10） | 镜像/卷/网络/创建/编辑/堆栈 YAML/Git/事件/更新检查全链路本地 Docker 或 fake 验证；危险操作确认+审计+回滚 |
 | v1.23.0 | Cockpit 主机管理 | D（D01–D08） | 防火墙/存储/SMART/用户公钥/网络/包升级/timers 只读+受控写；无命令环境降级；操作回滚验证 |
@@ -214,6 +215,18 @@
 9. `[!]` **v1.28.0 平台工程化与体验** — 条目 J（P01–P11）（部分完成）
 
 **执行规则**：按 1→9 顺序自动推进；上一批全部条目为 `[x]`/`[!]` 后立即进入下一批，无需等用户确认。用户中途提出新需求时，把新需求插入队首并在本文件登记编号；未完成项永远保留在本文件，不丢失、不口头遗忘。
+
+
+### v1.29.0 · 自动化与权限补齐（部分完成）
+
+- **ACL**：`server_acl` 表 + `/api/acl`（开关/规则增删，仅管理员）；`require_session` 写入 ContextVar，`require_server` 与 `/api/overview`/`/api/servers`/`/api/services`/`/api/catalog` 对非管理员按用户名→服务器/标签过滤；默认关闭保持全部可见。
+- **部署变量**：`deploy_vars` + `/api/vars`；密钥值写入 vault（`category=部署变量`），列表永不回显；`render_vars(scope)` 合并 global+scope 供 Compose 部署通过 `var_scope` 注入 `.env` 内容（只写目标机不回传前端）。
+- **Procedure**：`procedures`/`procedure_runs` + `/api/procedures`（校验步骤类型）、运行与历史；支持 refresh/diagnose/backup/unit/stack/quick/wait/condition，失败即中止；`TaskModel` 新增 `procedure` 类型可定时执行。
+- **跨服务器批量**：`POST /api/batch/resources` 支持按 server_ids/tags 选择服务器批量 start/stop/restart 栈与白名单 systemd unit，必须输入确认词并逐项审计。
+- **DDNS**：`ddns_records`/`ddns_history` + `/api/ddns` CRUD；Cloudflare/DNSPod 通过 httpx 实际调用（凭据从 vault 读取），Aliyun 仍仅预览命令；`TaskModel` 新增 `ddns_update`。
+- **书签/分组/搜索**：`bookmarks` + `/api/bookmarks`，首页快捷链接卡片；`server_groups` + `/api/groups` CRUD；`/api/search` 跨服务器/服务/书签/告警/任务检索（前端命令面板接入仍 `[!]`）。
+- **长尾探针**：新增 Memcached/IMAP/POP3/AMQP/UDP；MongoDB/Kafka/gRPC/Steam 等仍在 L03 标 `[!]`。
+- **L04 外围评估结论**：Uptime Kuma 代理/远程浏览器不纳入（超出定位）；Cockpit sosreport/kdump 仅 kdump 状态只读已做，sosreport 不采集（体积/隐私）；1Panel 应用商店不内置（改用 Compose 模板+Widget SDK）；Komodo 构建流水线不纳入；Nezha WAF 明确不纳入。
 
 ### v1.25–v1.28.0 · 阶段收尾（部分完成，剩余项标 `[!]`）
 

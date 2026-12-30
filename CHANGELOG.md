@@ -2,6 +2,18 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.29.0 · 2026-12-30
+
+自动化与权限补齐（部分完成）：
+
+- **资源 ACL**：`server_acl` 表与 `/api/acl` 管理 API；非管理员按用户名授权服务器/标签，`require_server`、overview/servers/services/catalog 同步过滤；默认关闭。
+- **部署变量**：`/api/vars`（secret 入 vault、不回显），Compose 部署 `var_scope` 注入 `.env`。
+- **Procedure**：`/api/procedures` 多步骤（refresh/diagnose/backup/unit/stack/quick/wait/condition），失败中止、运行历史；新增 `procedure` 定时任务类型。
+- **跨服务器批量**：`POST /api/batch/resources` 按服务器/标签批量启停重启栈或白名单 unit，确认词 + 逐项审计。
+- **DDNS**：`/api/ddns` 记录与历史；Cloudflare/DNSPod 实际调用（vault 凭据），Aliyun 预览；`ddns_update` 任务类型。
+- **书签/分组/搜索**：`/api/bookmarks` 与首页快捷链接、`/api/groups`、`/api/search`；长尾探针新增 Memcached/IMAP/POP3/AMQP/UDP。
+- **测试**：新增 v1.29 单测（58 passed）；剩余项（Aliyun 实际写入、分组 UI/地图、布局定制、搜索 UI、MongoDB/Kafka/gRPC/Steam 探针等）仍在计划书标 `[!]`。
+
 ## v1.25.0–v1.28.0 · 2026-12-30
 
 阶段收尾（部分完成，未完成项见 REFERENCE-PLAN 的 `[!]`）：

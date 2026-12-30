@@ -132,6 +132,24 @@ async def execute_task(coll, task: dict, manual: bool = False, username: str = "
                 ok, summary, detail = 200 <= code < 400, f"站点可达（HTTP {code}）", url
             except Exception as e:
                 ok, summary, detail = False, f"站点不可达：{type(e).__name__}", f"{url}: {str(e)[:200]}"
+        elif typ == "procedure":
+            import automation
+            pid = int(task.get("procedure_id") or 0)
+            proc = db.procedure_get(pid)
+            if not proc:
+                raise ValueError("Procedure 不存在")
+            r = await automation.run_procedure(coll, proc, username or "system")
+            ok, summary, detail = r["ok"], f"Procedure {proc.get('name')} {'成功' if r['ok'] else '失败'}", r["detail"][:8000]
+        elif typ == "ddns_update":
+            import automation
+            import vault
+            rec = db.ddns_get(int(task.get("ddns_id") or 0))
+            if not rec:
+                raise ValueError("DDNS 记录不存在")
+            item = vault.reveal(int(rec["vault_id"])) if rec.get("vault_id") else None
+            r = await automation.ddns_apply(rec, item)
+            db.ddns_result(int(rec["id"]), r.get("ip", ""), bool(r.get("ok")), r.get("error") or r.get("detail") or "")
+            ok, summary, detail = bool(r.get("ok")), f"DDNS {rec['record']} → {r.get('ip', '')}", r.get("error") or r.get("detail") or ""
         else:
             ok, summary, detail = False, f"不支持的任务类型：{typ}", ""
     except Exception as e:

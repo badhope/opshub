@@ -1774,16 +1774,17 @@ function renderToolSub(sub, data) {
 
 async function loadDashboardWidgets() {
   const host = $('#page'); if (!host) return;
-  let data;
-  try { data = await api('/api/widgets'); } catch (e) { return; }
+  let data, bm;
+  try { [data, bm] = await Promise.all([api('/api/widgets'), api('/api/bookmarks')]); } catch (e) { return; }
   const ws = (data && data.widgets) || [];
-  if (!ws.length || !document.body.contains(host)) return;
+  const marks = (bm && bm.bookmarks) || [];
+  if ((!ws.length && !marks.length) || !document.body.contains(host)) return;
   const sec = document.createElement('section');
   sec.className = 'dash-widgets';
-  sec.innerHTML = `<div class="sec-head" style="margin:18px 0 10px"><h2 style="font-family:var(--serif);font-size:19px">快捷看板</h2><span style="font-size:11px;color:var(--faint)">Widget SDK · ${ws.length} 个卡片</span></div><div class="widget-grid">${ws.map(w => {
+  sec.innerHTML = `${ws.length ? `<div class="sec-head" style="margin:18px 0 10px"><h2 style="font-family:var(--serif);font-size:19px">快捷看板</h2><span style="font-size:11px;color:var(--faint)">Widget SDK · ${ws.length} 个卡片</span></div><div class="widget-grid">${ws.map(w => {
     const fields = Object.values(w.fields || {});
     return `<article class="card widget-card"><div class="widget-top"><b>${esc(w.name)}</b>${w.error ? '<span class="pill warn">不可用</span>' : (w.cached ? '<span class="chip">缓存</span>' : '<span class="pill ok">实时</span>')}</div>${w.error ? `<div class="mini-empty">${esc(w.error)}</div>` : `<div class="widget-fields">${fields.length ? fields.map(f => `<div class="widget-field"><span>${esc(f.label)}</span><b>${f.value == null ? '—' : esc(String(f.value))}${f.unit ? `<small>${esc(f.unit)}</small>` : ''}</b></div>`).join('') : '<div class="mini-empty">无字段映射</div>'}</div>`}</article>`;
-  }).join('')}</div>`;
+  }).join('')}</div>` : ''}${marks.length ? `<div class="sec-head" style="margin:18px 0 10px"><h2 style="font-family:var(--serif);font-size:19px">快捷链接</h2><span style="font-size:11px;color:var(--faint)">书签 · ${marks.length} 个</span></div><div class="bookmark-grid">${marks.map(b => `<a class="card bookmark-card" href="${esc(b.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(b.title)}</b><span>${esc(b.group_name || '书签')} ↗</span></a>`).join('')}</div>` : ''}`;
   host.appendChild(sec);
 }
 

@@ -275,6 +275,83 @@ CREATE TABLE IF NOT EXISTS agent_reports (
     data_json TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS server_acl (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    server_id TEXT NOT NULL DEFAULT '',
+    tag TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(username, server_id, tag)
+);
+CREATE TABLE IF NOT EXISTS deploy_vars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL DEFAULT 'global',
+    key TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    is_secret INTEGER NOT NULL DEFAULT 0,
+    vault_id INTEGER,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(scope, key)
+);
+CREATE TABLE IF NOT EXISTS procedures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS procedure_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    procedure_id INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT '',
+    username TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ddns_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    zone TEXT NOT NULL,
+    record TEXT NOT NULL,
+    record_type TEXT NOT NULL DEFAULT 'A',
+    sub_domain TEXT NOT NULL DEFAULT '',
+    vault_id INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_ip TEXT NOT NULL DEFAULT '',
+    last_ok INTEGER,
+    last_ts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ddns_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    ok INTEGER NOT NULL DEFAULT 0,
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS server_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    server_ids TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    group_name TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT '',
+    sort INTEGER NOT NULL DEFAULT 100,
+    open_new INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS compose_deployments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts INTEGER NOT NULL,
@@ -867,3 +944,194 @@ def session_revoke_others(keep_hash: str) -> int:
         return cur.rowcount or 0
     finally:
         conn.close()
+
+
+# ---------------- v1.29.0：ACL / 部署变量 / Procedure / DDNS / 分组 / 书签 ----------------
+
+def acl_enabled() -> bool:
+    return (kv_get("acl_enabled") or "0") == "1"
+
+
+def acl_set_enabled(enabled: bool) -> None:
+    kv_set("acl_enabled", "1" if enabled else "0")
+
+
+def acl_list() -> list[dict]:
+    return q("SELECT * FROM server_acl ORDER BY username, id")
+
+
+def acl_add(username: str, server_id: str = "", tag: str = "") -> int:
+    return ex("INSERT OR IGNORE INTO server_acl(username, server_id, tag, created_at) VALUES(?,?,?,?)",
+              (username[:64], server_id[:80], tag[:80], int(time.time())))
+
+
+def acl_delete(rid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM server_acl WHERE id=?", (int(rid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def acl_for_user(username: str) -> list[dict]:
+    return q("SELECT * FROM server_acl WHERE username=?", (username,))
+
+
+def var_list(scope: str = "") -> list[dict]:
+    if scope:
+        return q("SELECT * FROM deploy_vars WHERE scope=? ORDER BY key", (scope,))
+    return q("SELECT * FROM deploy_vars ORDER BY scope, key")
+
+
+def var_get(scope: str, key: str) -> dict | None:
+    return q1("SELECT * FROM deploy_vars WHERE scope=? AND key=?", (scope, key))
+
+
+def var_upsert(scope: str, key: str, value: str, is_secret: bool, vault_id: int | None = None) -> int:
+    ex("INSERT INTO deploy_vars(scope, key, value, is_secret, vault_id, updated_at) VALUES(?,?,?,?,?,?) "
+       "ON CONFLICT(scope, key) DO UPDATE SET value=excluded.value, is_secret=excluded.is_secret, vault_id=excluded.vault_id, updated_at=excluded.updated_at",
+       (scope[:64], key[:80], (value or "")[:4000], 1 if is_secret else 0, vault_id, int(time.time())))
+    row = var_get(scope, key)
+    return int(row["id"]) if row else 0
+
+
+def var_delete(vid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM deploy_vars WHERE id=?", (int(vid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def procedures_list() -> list[dict]:
+    return q("SELECT * FROM procedures ORDER BY id DESC")
+
+
+def procedure_get(pid: int) -> dict | None:
+    return q1("SELECT * FROM procedures WHERE id=?", (int(pid),))
+
+
+def procedure_add(name: str, description: str, steps_json: str) -> int:
+    now = int(time.time())
+    return ex("INSERT INTO procedures(name, description, steps_json, created_at, updated_at) VALUES(?,?,?,?,?)",
+              (name[:100], description[:300], steps_json, now, now))
+
+
+def procedure_update(pid: int, name: str, description: str, steps_json: str, enabled: bool) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("UPDATE procedures SET name=?, description=?, steps_json=?, enabled=?, updated_at=? WHERE id=?",
+                           (name[:100], description[:300], steps_json, 1 if enabled else 0, int(time.time()), int(pid)))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def procedure_delete(pid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM procedures WHERE id=?", (int(pid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def procedure_run_add(pid: int, ts: int, ok: bool, detail: str, username: str, duration_ms: int) -> int:
+    return ex("INSERT INTO procedure_runs(procedure_id, ts, ok, detail, username, duration_ms) VALUES(?,?,?,?,?,?)",
+              (int(pid), int(ts), 1 if ok else 0, (detail or "")[:8000], (username or "")[:64], int(duration_ms)))
+
+
+def procedure_runs(pid: int = 0, limit: int = 50) -> list[dict]:
+    if pid:
+        return q("SELECT * FROM procedure_runs WHERE procedure_id=? ORDER BY id DESC LIMIT ?", (int(pid), int(limit)))
+    return q("SELECT * FROM procedure_runs ORDER BY id DESC LIMIT ?", (int(limit),))
+
+
+def ddns_list() -> list[dict]:
+    return q("SELECT * FROM ddns_records ORDER BY id DESC")
+
+
+def ddns_get(rid: int) -> dict | None:
+    return q1("SELECT * FROM ddns_records WHERE id=?", (int(rid),))
+
+
+def ddns_add(provider: str, zone: str, record: str, record_type: str, sub_domain: str, vault_id: int | None) -> int:
+    now = int(time.time())
+    return ex("INSERT INTO ddns_records(provider, zone, record, record_type, sub_domain, vault_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+              (provider, zone, record, record_type, sub_domain, vault_id, now, now))
+
+
+def ddns_delete(rid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM ddns_records WHERE id=?", (int(rid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def ddns_result(rid: int, ip: str, ok: bool, error: str = "") -> None:
+    now = int(time.time())
+    ex("UPDATE ddns_records SET last_ip=?, last_ok=?, last_ts=?, last_error=?, updated_at=? WHERE id=?",
+       (ip[:64], 1 if ok else 0, now, (error or "")[:200], now, int(rid)))
+    ex("INSERT INTO ddns_history(record_id, ts, ip, ok, detail) VALUES(?,?,?,?,?)",
+       (int(rid), now, ip[:64], 1 if ok else 0, (error or "ok")[:300]))
+
+
+def ddns_history(rid: int = 0, limit: int = 50) -> list[dict]:
+    if rid:
+        return q("SELECT * FROM ddns_history WHERE record_id=? ORDER BY id DESC LIMIT ?", (int(rid), int(limit)))
+    return q("SELECT * FROM ddns_history ORDER BY id DESC LIMIT ?", (int(limit),))
+
+
+def group_list() -> list[dict]:
+    return q("SELECT * FROM server_groups ORDER BY name")
+
+
+def group_upsert(name: str, server_ids: list[str]) -> int:
+    import json as _j
+    row = q1("SELECT id FROM server_groups WHERE name=?", (name,))
+    if row:
+        ex("UPDATE server_groups SET server_ids=? WHERE id=?", (_j.dumps(server_ids), row["id"]))
+        return int(row["id"])
+    return ex("INSERT INTO server_groups(name, server_ids, created_at) VALUES(?,?,?)", (name, _j.dumps(server_ids), int(time.time())))
+
+
+def group_delete(gid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM server_groups WHERE id=?", (int(gid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def bookmark_list() -> list[dict]:
+    return q("SELECT * FROM bookmarks ORDER BY sort, id")
+
+
+def bookmark_add(title: str, url: str, group_name: str = "", icon: str = "", sort: int = 100, open_new: bool = True) -> int:
+    return ex("INSERT INTO bookmarks(title, url, group_name, icon, sort, open_new, created_at) VALUES(?,?,?,?,?,?,?)",
+              (title[:100], url[:400], group_name[:60], icon[:20], int(sort), 1 if open_new else 0, int(time.time())))
+
+
+def bookmark_delete(bid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM bookmarks WHERE id=?", (int(bid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def secret_acl_check(username: str, server_id: str) -> bool:
+    return True

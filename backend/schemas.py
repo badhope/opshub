@@ -198,6 +198,7 @@ class ComposeDeployIn(BaseModel):
     yaml: str = Field(default="", max_length=65536)
     env: str = Field(default="", max_length=32768)
     action: Literal["up", "down", "pull", "restart", "rollback"] = "up"
+    var_scope: str = ""
 
 
 class ComposeActionIn(BaseModel):

@@ -296,7 +296,8 @@ class ServiceModel(Loose):
     tags: list[str] = Field(default_factory=list)
     # 监控类型与高级参数（http 兼容旧配置；其余为主动/被动探针）
     type: Literal["http", "tcp", "ping", "dns", "push", "tls", "mysql", "postgresql", "redis",
-                  "mqtt", "smtp", "ftp", "sftp", "websocket", "docker"] = "http"
+                  "mqtt", "smtp", "ftp", "sftp", "websocket", "docker", "udp", "memcached", "imap",
+                  "pop3", "amqp"] = "http"
     method: Literal["GET", "HEAD", "POST"] = "GET"
     headers: dict[str, str] = Field(default_factory=dict)
     body: str = ""
@@ -442,11 +443,11 @@ class ServiceModel(Loose):
             if self.health_url and not self.health_url.startswith(("http://", "https://")):
                 raise ValueError("type=http 的 health_url 必须是 http(s) 地址")
         elif self.type in ("tcp", "ping", "dns", "tls", "mysql", "postgresql", "redis", "mqtt",
-                           "smtp", "ftp", "sftp"):
+                           "smtp", "ftp", "sftp", "udp", "memcached", "imap", "pop3", "amqp"):
             if not host_ok:
                 raise ValueError(f"type={self.type} 需要合法的 target_host（域名或 IP）")
-            if self.type == "tcp" and (self.port is None or not (1 <= self.port <= 65535)):
-                raise ValueError("type=tcp 需要 port（1-65535）")
+            if self.type in ("tcp", "udp", "memcached", "imap", "pop3", "amqp") and (self.port is None or not (1 <= self.port <= 65535)):
+                raise ValueError(f"type={self.type} 需要 port（1-65535）")
             if self.port is not None and not (1 <= self.port <= 65535):
                 raise ValueError("port 必须是 1-65535 的整数")
         elif self.type == "websocket":
@@ -768,7 +769,7 @@ class TaskModel(BaseModel):
     id: str = Field(pattern=ID_PAT)
     name: str = ""
     type: Literal["backup", "refresh", "diagnose", "quick", "db_backup", "file_backup", "remote_sync",
-                  "ssl_renew", "docker_prune", "website_check"] = "backup"
+                  "ssl_renew", "docker_prune", "website_check", "procedure", "ddns_update"] = "backup"
     enabled: bool = True
     interval_minutes: int = Field(1440, ge=1, le=43200)
     cron: str = ""
@@ -780,6 +781,8 @@ class TaskModel(BaseModel):
     target_id: str = ""
     domain: str = ""
     webroot: str = "/var/www/certbot"
+    procedure_id: int | None = None
+    ddns_id: int | None = None
     server_id: str = "*"
     index: int | None = None
 
@@ -814,6 +817,10 @@ class TaskModel(BaseModel):
                 raise ValueError(f"cron 表达式非法：{e}") from None
         if self.type in ("db_backup", "file_backup", "remote_sync", "ssl_renew", "website_check") and self.server_id == "*":
             raise ValueError(f"{self.type} 任务必须指定 server_id")
+        if self.type == "procedure" and not self.procedure_id:
+            raise ValueError("procedure 任务需要 procedure_id")
+        if self.type == "ddns_update" and not self.ddns_id:
+            raise ValueError("ddns_update 任务需要 ddns_id")
         return self
 
 

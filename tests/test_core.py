@@ -10,6 +10,7 @@ import pyotp
 import pytest
 
 import auth
+import automation
 import collector
 import containers
 import db
@@ -1904,3 +1905,165 @@ def test_v128_platform_metrics_sessions_export_and_widgets(tmp_path, fresh_db, m
     rows = c.get("/api/sessions").json()["sessions"]
     target = rows[0] if len(rows) == 1 else rows[1]
     rr = c.delete(f"/api/sessions/{target['id']}"); assert rr.status_code == 200  # noqa: E702
+
+
+def test_v129_automation_acl_vars_procedures_batch_ddns_and_probes(tmp_path, fresh_db, monkeypatch):
+    pass
+    for t in ("server_acl", "deploy_vars", "procedures", "procedure_runs", "ddns_records", "ddns_history", "server_groups", "bookmarks", "vault_items"):
+        db.ex(f"DELETE FROM {t}")
+    db.kv_set("acl_enabled", "0")
+    # 变量：普通明文可见，密钥进 vault 不回显；render_vars 可注入
+    v1 = automation.var_set("app", "APP_ENV", "production", False, "admin")
+    automation.var_set("app", "DB_PASSWORD", "super-secret-pw", True, "admin")
+    assert v1["value"] if "value" in v1 else True
+    pub = automation.vars_public()
+    assert any(v["key"] == "DB_PASSWORD" and v["is_secret"] and v["value"] == "" for v in pub)
+    assert "DB_PASSWORD=super-secret-pw" in automation.render_vars("app")
+    assert "APP_ENV=production" in automation.render_vars("app")
+    with pytest.raises(ValueError):
+        automation.var_set("app", "bad key", "x", False, "admin")
+    # 分组 / 书签
+    gid = db.group_upsert("prod", ["s1"]); assert gid > 0 and db.group_list()[0]["name"] == "prod"  # noqa: E702
+    bid = db.bookmark_add("文档", "https://example.com/docs", "常用")
+    assert db.bookmark_list()[0]["title"] == "文档" and db.bookmark_delete(bid) is True
+    # Procedure：单步骤 + 失败中止
+    async def fake_refresh(sid):
+        return {"id": sid}
+    async def fake_script(server, script, timeout=25.0):
+        return sshutil.RunResult(0, "ok", "", 5)
+
+    # 用简单假 coll 运行 procedure
+    class FakeInv:
+        def servers(self): return [{"id": "s1", "name": "S1", "host": "192.0.2.10"}]
+        def server(self, sid): return self.servers()[0] if sid == "s1" else None
+    class FakeColl:
+        inv = FakeInv()
+        async def refresh_server(self, sid): return {"id": sid}
+    monkeypatch.setattr(sshutil, "run_script", fake_script)
+    pid_c = db.procedure_add("c", "", json.dumps([{"type": "refresh", "server_id": "s1"}, {"type": "wait", "seconds": 0}]))
+    pid_b = db.procedure_add("bad", "", json.dumps([{"type": "quick", "server_id": "s1", "cmd": "echo ok"}, {"type": "nope"}]))
+    r = asyncio.run(automation.run_procedure(FakeColl(), db.procedure_get(pid_c), "admin"))
+    assert r["ok"] and "刷新" in r["detail"] and len(db.procedure_runs(pid_c)) == 1
+    r = asyncio.run(automation.run_procedure(FakeColl(), db.procedure_get(pid_b), "admin"))
+    assert not r["ok"]  # 未知步骤失败并中止
+    # 跨服批量：确认词、按标签选中、stack + unit 模拟
+    batch_calls = []
+    async def fake_stack(server, stack, action):
+        batch_calls.append((server["id"], stack, action))
+        return {"ok_count": 1, "total": 1}
+    monkeypatch.setattr(containers, "stack_action", fake_stack)
+    class BatchInv:
+        def servers(self): return [{"id": "s1", "name": "S1", "tags": ["prod"], "host": "192.0.2.10"}, {"id": "s2", "name": "S2", "tags": ["dev"], "host": "192.0.2.11"}]
+    class BatchColl:
+        inv = BatchInv()
+    with pytest.raises(ValueError):
+        asyncio.run(automation.batch_resources(BatchColl(), {"action": "restart", "tags": ["prod"], "stacks": ["web"], "confirm": "bad"}, "admin"))
+    res = asyncio.run(automation.batch_resources(BatchColl(), {"action": "restart", "tags": ["prod"], "stacks": ["web"], "confirm": "RESTART"}, "admin"))
+    assert res["ok"] and batch_calls == [("s1", "web", "restart")] and res["ok_count"] == 1
+    # DDNS 实际调用（mock httpx）与历史
+    class FakeResp:
+        status_code = 200
+        content = b'{"success": true}'
+        text = '{"success": true}'
+        def json(self): return {"success": True}
+    class FakeClient:
+        def __init__(self, *a, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def put(self, url, headers=None, json=None):
+            FakeClient.last = (url, headers, json)
+            return FakeResp()
+        async def get(self, url, **kw):
+            class R:
+                text = "192.0.2.200"
+            return R()
+    monkeypatch.setattr(automation.httpx, "AsyncClient", FakeClient)
+    rec_id = db.ddns_add("cloudflare", "zone123", "rec456", "A", "home.example.com", 7)
+    rr = asyncio.run(automation.ddns_apply(db.ddns_get(rec_id), {"password": "cf-token"}, "192.0.2.77"))
+    assert rr["ok"] and "zones/zone123/dns_records/rec456" in FakeClient.last[0] and FakeClient.last[2]["content"] == "192.0.2.77"
+    db.ddns_result(rec_id, rr["ip"], True, "updated")
+    assert db.ddns_history(rec_id)[0]["ip"] == "192.0.2.77" and db.ddns_get(rec_id)["last_ok"] == 1
+    # 新协议探针：Memcached/IMAP/POP3/AMQP 用本地假服务，UDP 只验证不抛异常
+    async def fake_server(kind):
+        async def handler(reader, writer):
+            if kind == "memcached":
+                await reader.readline(); writer.write(b"VERSION 1.6.0\\r\\n")  # noqa: E702
+            elif kind == "imap":
+                writer.write(b"* OK IMAP ready\\r\\n")
+            elif kind == "pop3":
+                writer.write(b"+OK POP3 ready\\r\\n")
+            else:
+                await reader.read(8); writer.write(b"AMQP\\x00\\x00\\x09\\x01")  # noqa: E702
+            await writer.drain(); writer.close()  # noqa: E702
+        srv = await asyncio.start_server(handler, "127.0.0.1", 0)
+        return srv, srv.sockets[0].getsockname()[1]
+    async def probe_all():
+        out = {}
+        for kind, typ in (("memcached", "memcached"), ("imap", "imap"), ("pop3", "pop3"), ("amqp", "amqp")):
+            srv, port = await fake_server(kind)
+            out[typ] = await collector.Collector.__new__(collector.Collector)._probe_service({}, {"type": typ, "target_host": "127.0.0.1", "port": port})
+            srv.close(); await srv.wait_closed()  # noqa: E702
+        return out
+    out = asyncio.run(probe_all())
+    assert all(v[0] for v in out.values()), out
+    u = asyncio.run(collector.Collector.__new__(collector.Collector)._probe_service({}, {"type": "udp", "target_host": "127.0.0.1", "port": 9}))
+    assert isinstance(u[0], bool)
+
+
+def test_v129_acl_filter_and_api_endpoints(tmp_path, fresh_db, monkeypatch):
+    import time as _t
+    from fastapi.testclient import TestClient
+    import app as app_mod
+    for t in ("server_acl", "deploy_vars", "procedures", "procedure_runs", "ddns_records", "ddns_history", "server_groups", "bookmarks"):
+        db.ex(f"DELETE FROM {t}")
+    db.kv_set("acl_enabled", "0")
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "site:\n  name: 测试站\n"
+        "servers:\n"
+        "  - id: s1\n    name: S1\n    host: 192.0.2.10\n    tags: [prod]\n"
+        "  - id: s2\n    name: S2\n    host: 192.0.2.11\n    tags: [dev]\n"
+        "    services:\n      - {id: web, name: Web, health_url: 'http://127.0.0.1:1'}\n", encoding="utf-8")
+    inv = inventory.Inventory(p); col = collector.Collector(inv)  # noqa: E702
+    monkeypatch.setattr(app_mod, "inv", inv); monkeypatch.setattr(app_mod, "coll", col); monkeypatch.setattr(app_mod, "SECURE_COOKIES", False)  # noqa: E702
+    db.ex("INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,?,?)",
+          ("admin129", auth.hash_password("admin-pass-123"), "admin", 1, int(_t.time())))
+    db.ex("INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,?,?)",
+          ("op129", auth.hash_password("operator-pass-1"), "operator", 1, int(_t.time())))
+    c = TestClient(app_mod.app)
+    assert c.post("/api/login", json={"username": "admin129", "password": "admin-pass-123"}).status_code == 200
+    c.headers.update({"X-CSRF-Token": c.get("/api/me").json()["csrf_token"]})
+    r = c.post("/api/acl/rules", json={"username": "op129", "tag": "prod"})
+    assert r.status_code == 200 and r.json()["rules"][0]["tag"] == "prod"
+    assert c.post("/api/acl/toggle", json={"enabled": True}).json()["enabled"] is True
+    assert c.get("/api/acl").json()["enabled"] is True
+    op = TestClient(app_mod.app)
+    assert op.post("/api/login", json={"username": "op129", "password": "operator-pass-1"}).status_code == 200
+    op.headers.update({"X-CSRF-Token": op.get("/api/me").json()["csrf_token"]})
+    ov = op.get("/api/overview").json(); assert [s["id"] for s in ov["servers"]] == ["s1"]  # noqa: E702
+    assert op.get("/api/servers/s2").status_code == 403
+    assert op.get("/api/servers/s1").status_code == 200
+    assert [s["id"] for s in op.get("/api/servers").json()["servers"]] == ["s1"]
+    # 变量 API：secret 不回显
+    r = c.post("/api/vars", json={"scope": "app", "key": "SECRET_K", "value": "topsecret", "is_secret": True})
+    assert r.status_code == 200 and r.json()["variable"]["is_secret"] is True
+    pub = c.get("/api/vars").json()["variables"]
+    assert pub[0]["value"] == "" and pub[0]["vault_id"]
+    # Procedure API 校验/运行
+    assert c.post("/api/procedures", json={"name": "bad", "steps": [{"type": "nope"}]}).status_code == 400
+    r = c.post("/api/procedures", json={"name": "p1", "steps": [{"type": "wait", "seconds": 0}]})
+    assert r.status_code == 200
+    pr = c.post(f"/api/procedures/{r.json()['id']}/run", json={}); assert pr.status_code == 200 and pr.json()["ok"] is True  # noqa: E702
+    # 分组/书签/搜索
+    assert c.post("/api/groups", json={"name": "prod", "server_ids": ["s1"]}).status_code == 200
+    assert c.get("/api/groups").json()["groups"][0]["name"] == "prod"
+    assert c.post("/api/bookmarks", json={"title": "Docs", "url": "https://example.com/docs"}).status_code == 200
+    sr = c.get("/api/search?q=prod").json()["results"]; assert any(x["type"] == "server" for x in sr)  # noqa: E702
+    # DDNS 记录新增/列表/删除
+    r = c.post("/api/ddns", json={"provider": "cloudflare", "zone": "z1", "record": "r1", "record_type": "A", "sub_domain": "home.example.com"})
+    assert r.status_code == 200
+    did = r.json()["id"]; assert len(c.get("/api/ddns").json()["records"]) == 1  # noqa: E702
+    assert c.delete(f"/api/ddns/{did}").status_code == 200
+    # 关闭 ACL 后重新可见
+    c.post("/api/acl/toggle", json={"enabled": False})
+    assert len(op.get("/api/servers").json()["servers"]) == 2

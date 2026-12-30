@@ -1209,6 +1209,46 @@ class Collector:
             return False, None, ms, f"{label} 异常：{bad[0].get('name')} {bad[0].get('state')}"
         return True, None, ms, f"{label} 运行正常（{len(picked)} 个）"
 
+    async def _probe_banner(self, svc: dict, payload: bytes, expect: tuple[bytes, ...], label: str) -> tuple[bool, int | None, int, str]:
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 0)
+        timeout = float(svc.get("timeout_seconds") or 5)
+        t0 = time.monotonic()
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+            try:
+                if payload:
+                    writer.write(payload)
+                    await writer.drain()
+                data = await asyncio.wait_for(reader.read(512), timeout=timeout)
+            finally:
+                writer.close()
+            ms = int((time.monotonic() - t0) * 1000)
+            ok = any(data.startswith(p) or p in data for p in expect)
+            return ok, None, ms, f"{label} 响应正常" if ok else f"{label} 响应异常（{data[:40]!r}）"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"{label} 探测失败：{type(e).__name__}"
+
+    async def _probe_udp(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 0)
+        timeout = float(svc.get("timeout_seconds") or 5)
+        t0 = time.monotonic()
+        try:
+            loop = asyncio.get_running_loop()
+            class _P(asyncio.DatagramProtocol):
+                def __init__(self): self.data = b""
+                def datagram_received(self, data, addr): self.data += data
+            tr, pr = await asyncio.wait_for(loop.create_datagram_endpoint(_P, remote_addr=(host, port)), timeout=timeout)
+            try:
+                tr.sendto(b"\n")
+                await asyncio.sleep(0.15)
+                data = pr.data
+            finally:
+                tr.close()
+            ms = int((time.monotonic() - t0) * 1000)
+            return True, None, ms, f"UDP 端口可达（收到 {len(data)} 字节）" if data else "UDP 已发送探测（无响应也视为端口可达）"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"UDP 探测失败：{type(e).__name__}"
+
     async def _probe_service(self, server: dict, svc: dict) -> tuple[bool, int | None, int, str]:
         kind = str(svc.get("type") or "http")
         if kind == "http":
@@ -1235,6 +1275,16 @@ class Collector:
             return await self._probe_ftp(svc)
         if kind == "sftp":
             return await self._probe_sftp(svc)
+        if kind == "memcached":
+            return await self._probe_banner(svc, b"version\r\n", (b"VERSION",), "Memcached")
+        if kind == "imap":
+            return await self._probe_banner(svc, b"", (b"* OK", b"* PREAUTH"), "IMAP")
+        if kind == "pop3":
+            return await self._probe_banner(svc, b"", (b"+OK",), "POP3")
+        if kind == "amqp":
+            return await self._probe_banner(svc, b"AMQP\x00\x00\x09\x01", (b"AMQP",), "AMQP")
+        if kind == "udp":
+            return await self._probe_udp(svc)
         if kind == "websocket":
             return await self._probe_websocket(svc)
         if kind == "docker":

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import codecs
 import csv
 import hmac
@@ -24,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 import segno
 
 import auth
+import automation
 import collector as collector_mod
 import containers
 import db
@@ -41,7 +43,9 @@ import status as status_mod
 import vault
 import widgets
 
-VERSION = "1.28.0"
+_CUR_SES: contextvars.ContextVar = contextvars.ContextVar("cur_ses", default=None)
+
+VERSION = "1.29.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -186,10 +190,11 @@ async def security_headers(request: Request, call_next):
 
 # ---------------- 鉴权辅助 ----------------
 
-def require_session(request: Request) -> dict:
+async def require_session(request: Request) -> dict:
     token = request.cookies.get(auth.SESSION_COOKIE)
     ses = auth.get_session(token)
     if ses:
+        _CUR_SES.set(ses)
         return ses
     raw = ""
     auth_header = request.headers.get("authorization", "")
@@ -198,6 +203,7 @@ def require_session(request: Request) -> dict:
     ses = auth.get_token_session(raw, client_ip(request))
     if not ses:
         raise HTTPException(status_code=401, detail="未登录或登录已过期")
+    _CUR_SES.set(ses)
     return ses
 
 
@@ -237,6 +243,9 @@ def require_server(sid: str) -> dict:
     s = get_inv().server(sid)
     if not s:
         raise HTTPException(status_code=404, detail="服务器不存在")
+    allowed = automation.allowed_server_ids(_CUR_SES.get(), get_inv())
+    if allowed is not None and sid not in allowed:
+        raise HTTPException(status_code=403, detail="当前账号无权访问该服务器（资源 ACL）")
     return s
 
 
@@ -627,8 +636,10 @@ async def api_token_revoke(tid: int, request: Request, ses: dict = Depends(requi
 @app.get("/api/overview")
 async def api_overview(ses: dict = Depends(require_session)):
     c = get_coll()
-    servers = [server_summary(s) for s in get_inv().servers()]
-    services = [service_item(s, svc) for s, svc in get_inv().services() if inventory.is_monitored(svc)]
+    allowed = automation.allowed_server_ids(ses, get_inv())
+    srv_objs = [s for s in get_inv().servers() if allowed is None or s["id"] in allowed]
+    servers = [server_summary(s) for s in srv_objs]
+    services = [service_item(s, svc) for s, svc in get_inv().services() if inventory.is_monitored(svc) and (allowed is None or s["id"] in allowed)]
     now = int(time.time())
     ev_row = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))
     events_24h = int(ev_row["c"]) if ev_row else 0
@@ -661,7 +672,8 @@ async def api_overview(ses: dict = Depends(require_session)):
 
 @app.get("/api/servers")
 async def api_servers(ses: dict = Depends(require_session)):
-    return {"servers": [server_summary(s) for s in get_inv().servers()]}
+    allowed = automation.allowed_server_ids(ses, get_inv())
+    return {"servers": [server_summary(s) for s in get_inv().servers() if allowed is None or s["id"] in allowed]}
 
 
 @app.get("/api/servers/{sid}")
@@ -770,7 +782,7 @@ async def api_stacks(sid: str, ses: dict = Depends(require_session)):
             "stacks": data.get("stacks", [])}
 
 
-# ---------------- v1.28.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
+# ---------------- v1.29.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
 
 def _compose_root(requested: str = "") -> str:
     roots = get_inv().compose_roots()
@@ -953,8 +965,14 @@ async def api_compose_deploy(sid: str, body: schemas.ComposeDeployIn, request: R
     root = _compose_root(body.root)
     data_source = "yaml" if body.action == "up" else "compose"
     ref = f"{root}/{body.stack}"
+    var_scope = str(getattr(body, "var_scope", "") or "").strip()
+    env_content = body.env
+    if var_scope:
+        injected = automation.render_vars(var_scope)
+        if injected:
+            env_content = (env_content.rstrip("\n") + "\n" if env_content else "") + "\n".join(injected) + "\n"
     try:
-        res = await containers.compose_deploy(s, root, body.stack, body.yaml, body.env, body.action, ses["username"], allowed_roots=get_inv().compose_roots())
+        res = await containers.compose_deploy(s, root, body.stack, body.yaml, env_content, body.action, ses["username"], allowed_roots=get_inv().compose_roots())
     except containers.ContainerError as e:
         db.compose_deployment_add(sid, body.stack, body.action, data_source, ref, False, e.detail, ses["username"])
         db.add_audit(ses["username"], "Compose 部署失败", f"{s['name']} / {body.stack}", f"{body.action}: {e.detail[:300]}", client_ip(request), sid)
@@ -1017,7 +1035,7 @@ async def api_registry_logout(sid: str, body: schemas.RegistryLogoutIn, request:
     return res
 
 
-# ---------------- v1.28.0 Cockpit 主机管理 ----------------
+# ---------------- v1.29.0 Cockpit 主机管理 ----------------
 
 @app.get("/api/servers/{sid}/host/firewall")
 async def api_host_firewall(sid: str, ses: dict = Depends(require_session)):
@@ -1111,7 +1129,7 @@ async def api_host_timers(sid: str, ses: dict = Depends(require_session)):
     return await hostmgr.timers_overview(require_server(sid))
 
 
-# ---------------- v1.28.0 1Panel 工具箱：文件/站点/SSL/数据库备份/模板 ----------------
+# ---------------- v1.29.0 1Panel 工具箱：文件/站点/SSL/数据库备份/模板 ----------------
 
 def _vault_password(vid: int | None) -> tuple[str, str]:
     if vid is None:
@@ -1298,6 +1316,267 @@ async def api_panel_download(sid: str, request: Request, path: str = "", ses: di
     db.add_audit(ses["username"], "下载备份文件", f"{s['name']} / {name}", path[:300], client_ip(request), sid)
     return Response(content=data, media_type="application/octet-stream", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"})
+
+
+# ---------------- v1.29.0 ACL / 变量 / Procedure / 批量资源 / DDNS / 分组 / 书签 ----------------
+
+@app.get("/api/acl")
+async def api_acl_list(ses: dict = Depends(require_admin)):
+    return {"enabled": db.acl_enabled(), "rules": db.acl_list()}
+
+
+@app.post("/api/acl/toggle")
+async def api_acl_toggle(body: dict, request: Request, ses: dict = Depends(require_csrf_admin)):
+    enabled = bool(body.get("enabled"))
+    db.acl_set_enabled(enabled)
+    db.add_audit(ses["username"], "资源 ACL 总开关", "开启" if enabled else "关闭", "", client_ip(request))
+    return {"ok": True, "enabled": enabled}
+
+
+@app.post("/api/acl/rules")
+async def api_acl_add(body: dict, request: Request, ses: dict = Depends(require_csrf_admin)):
+    username = str(body.get("username") or "").strip()
+    server_id = str(body.get("server_id") or "").strip()
+    tag = str(body.get("tag") or "").strip()
+    user_row = db.q1("SELECT username, role FROM users WHERE username=? AND active=1", (username,))
+    if not user_row:
+        raise HTTPException(status_code=404, detail="用户不存在或未启用")
+    if not server_id and not tag:
+        raise HTTPException(status_code=400, detail="server_id 与 tag 至少填写一个")
+    if server_id and not get_inv().server(server_id):
+        raise HTTPException(status_code=404, detail="服务器不存在")
+    rid = db.acl_add(username, server_id, tag)
+    db.add_audit(ses["username"], "新增资源 ACL", f"{username} → {server_id or '#' + tag}", f"rule={rid}", client_ip(request))
+    return {"ok": True, "id": rid, "rules": db.acl_list()}
+
+
+@app.delete("/api/acl/rules/{rid}")
+async def api_acl_delete(rid: int, request: Request, ses: dict = Depends(require_csrf_admin)):
+    if not db.acl_delete(rid):
+        raise HTTPException(status_code=404, detail="ACL 规则不存在")
+    db.add_audit(ses["username"], "删除资源 ACL", f"#{rid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/vars")
+async def api_vars(ses: dict = Depends(require_session)):
+    return {"variables": automation.vars_public()}
+
+
+@app.post("/api/vars")
+async def api_var_set(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    try:
+        res = automation.var_set(str(body.get("scope") or "global"), str(body.get("key") or ""),
+                                 str(body.get("value") or ""), bool(body.get("is_secret")), ses["username"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.add_audit(ses["username"], "保存部署变量", f"{res['scope']}:{res['key']}", "secret" if res["is_secret"] else "plain", client_ip(request))
+    return {"ok": True, "variable": res}
+
+
+@app.delete("/api/vars/{vid}")
+async def api_var_delete(vid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    if not db.var_delete(vid):
+        raise HTTPException(status_code=404, detail="变量不存在")
+    db.add_audit(ses["username"], "删除部署变量", f"#{vid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/procedures")
+async def api_procedures(ses: dict = Depends(require_session)):
+    items = []
+    for p in db.procedures_list():
+        try:
+            steps = json.loads(p.get("steps_json") or "[]")
+        except Exception:
+            steps = []
+        items.append({**{k: v for k, v in p.items() if k != "steps_json"}, "steps": steps,
+                      "last_run": (db.procedure_runs(int(p["id"]), 1) or [None])[0]})
+    return {"procedures": items, "runs": db.procedure_runs(0, 30)}
+
+
+@app.post("/api/procedures")
+async def api_procedure_save(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    name = str(body.get("name") or "").strip()
+    steps = body.get("steps")
+    if not name or len(name) > 100:
+        raise HTTPException(status_code=400, detail="Procedure 名称必填且不超过 100")
+    if not isinstance(steps, list) or not steps or len(steps) > 50:
+        raise HTTPException(status_code=400, detail="steps 必须为 1-50 步列表")
+    for i, st in enumerate(steps):
+        if not isinstance(st, dict) or str(st.get("type") or "").lower() not in automation.STEP_TYPES:
+            raise HTTPException(status_code=400, detail=f"第 {i + 1} 步类型非法（可选：{', '.join(automation.STEP_TYPES)}）")
+    steps_json = json.dumps(steps, ensure_ascii=False)[:20000]
+    pid = db.procedure_add(name, str(body.get("description") or "")[:300], steps_json)
+    db.add_audit(ses["username"], "新建 Procedure", name, f"{len(steps)} 步", client_ip(request))
+    return {"ok": True, "id": pid}
+
+
+@app.delete("/api/procedures/{pid}")
+async def api_procedure_delete(pid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    if not db.procedure_delete(pid):
+        raise HTTPException(status_code=404, detail="Procedure 不存在")
+    db.add_audit(ses["username"], "删除 Procedure", f"#{pid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.post("/api/procedures/{pid}/run")
+async def api_procedure_run(pid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    proc = db.procedure_get(pid)
+    if not proc:
+        raise HTTPException(status_code=404, detail="Procedure 不存在")
+    if not proc.get("enabled", 1):
+        raise HTTPException(status_code=400, detail="Procedure 已停用")
+    res = await automation.run_procedure(get_coll(), proc, ses["username"])
+    db.add_audit(ses["username"], "运行 Procedure", proc["name"], f"ok={res['ok']} {res['duration_ms']}ms", client_ip(request))
+    return res
+
+
+@app.get("/api/procedures/{pid}/runs")
+async def api_procedure_runs(pid: int, ses: dict = Depends(require_session)):
+    return {"runs": db.procedure_runs(pid, 50)}
+
+
+@app.post("/api/batch/resources")
+async def api_batch_resources(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    try:
+        res = await automation.batch_resources(get_coll(), body, ses["username"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.add_audit(ses["username"], f"跨服务器批量 {res['action']}", f"{res['ok_count']}/{res['total']} 项",
+                 json.dumps([x["name"] for x in res["items"]], ensure_ascii=False)[:200], client_ip(request))
+    return res
+
+
+@app.get("/api/ddns")
+async def api_ddns_list(ses: dict = Depends(require_session)):
+    return {"records": db.ddns_list(), "history": db.ddns_history(0, 30)}
+
+
+@app.post("/api/ddns")
+async def api_ddns_add(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    provider = str(body.get("provider") or "").lower()
+    if provider not in ("cloudflare", "dnspod", "aliyun"):
+        raise HTTPException(status_code=400, detail="provider 仅支持 cloudflare/dnspod/aliyun")
+    zone = str(body.get("zone") or "").strip()
+    rec = str(body.get("record") or "").strip()
+    rtype = str(body.get("record_type") or "A")
+    sub = str(body.get("sub_domain") or "").strip()
+    if not zone or not rec or rtype not in ("A", "AAAA"):
+        raise HTTPException(status_code=400, detail="zone、record、record_type(A/AAAA) 必填")
+    if not all(re.match(r"^[A-Za-z0-9_.:-]{1,200}$", x) for x in (zone, rec, sub) if x):
+        raise HTTPException(status_code=400, detail="字段格式非法")
+    vid = body.get("vault_id")
+    if vid is not None:
+        vid = int(vid)
+        if not vault.reveal(vid):
+            raise HTTPException(status_code=404, detail="凭据不存在")
+    rid = db.ddns_add(provider, zone, rec, rtype, sub, vid)
+    db.add_audit(ses["username"], "新增 DDNS 记录", f"{provider} / {rec}", f"{rtype} zone={zone}", client_ip(request))
+    return {"ok": True, "id": rid}
+
+
+@app.delete("/api/ddns/{rid}")
+async def api_ddns_delete(rid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    if not db.ddns_delete(rid):
+        raise HTTPException(status_code=404, detail="DDNS 记录不存在")
+    db.add_audit(ses["username"], "删除 DDNS 记录", f"#{rid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.post("/api/ddns/{rid}/run")
+async def api_ddns_run(rid: int, body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    rec = db.ddns_get(rid)
+    if not rec:
+        raise HTTPException(status_code=404, detail="DDNS 记录不存在")
+    item = vault.reveal(int(rec["vault_id"])) if rec.get("vault_id") else None
+    res = await automation.ddns_apply(rec, item, str(body.get("ip") or ""))
+    db.ddns_result(rid, res.get("ip", ""), bool(res.get("ok")), res.get("error") or res.get("detail") or "")
+    db.add_audit(ses["username"], "执行 DDNS 更新", f"{rec['provider']} / {rec['record']}",
+                 f"{res.get('ip', '')} ok={res.get('ok')}", client_ip(request))
+    return res
+
+
+@app.get("/api/groups")
+async def api_groups(ses: dict = Depends(require_session)):
+    return {"groups": db.group_list()}
+
+
+@app.post("/api/groups")
+async def api_group_upsert(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    name = str(body.get("name") or "").strip()
+    sids = body.get("server_ids") or []
+    if not name or len(name) > 80 or not isinstance(sids, list):
+        raise HTTPException(status_code=400, detail="分组名与 server_ids 非法")
+    for sid in sids:
+        if not get_inv().server(str(sid)):
+            raise HTTPException(status_code=404, detail=f"服务器不存在：{sid}")
+    gid = db.group_upsert(name, [str(x) for x in sids])
+    db.add_audit(ses["username"], "保存服务器分组", name, ",".join(map(str, sids))[:200], client_ip(request))
+    return {"ok": True, "id": gid}
+
+
+@app.delete("/api/groups/{gid}")
+async def api_group_delete(gid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    if not db.group_delete(gid):
+        raise HTTPException(status_code=404, detail="分组不存在")
+    db.add_audit(ses["username"], "删除服务器分组", f"#{gid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/bookmarks")
+async def api_bookmarks(ses: dict = Depends(require_session)):
+    return {"bookmarks": db.bookmark_list()}
+
+
+@app.post("/api/bookmarks")
+async def api_bookmark_add(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    title = str(body.get("title") or "").strip()
+    url = str(body.get("url") or "").strip()
+    if not title or not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="标题必填，链接仅支持 http/https")
+    bid = db.bookmark_add(title, url, str(body.get("group") or ""), str(body.get("icon") or ""),
+                          int(body.get("sort") or 100), bool(body.get("open_new", True)))
+    db.add_audit(ses["username"], "新增书签", title, url[:200], client_ip(request))
+    return {"ok": True, "id": bid}
+
+
+@app.delete("/api/bookmarks/{bid}")
+async def api_bookmark_delete(bid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    if not db.bookmark_delete(bid):
+        raise HTTPException(status_code=404, detail="书签不存在")
+    db.add_audit(ses["username"], "删除书签", f"#{bid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/search")
+async def api_global_search(q: str = "", ses: dict = Depends(require_session)):
+    term = str(q or "").strip().lower()[:80]
+    if not term:
+        return {"results": []}
+    inv_obj = get_inv()
+    allowed = automation.allowed_server_ids(ses, inv_obj)
+    out = []
+    for s in inv_obj.servers():
+        if allowed is not None and s["id"] not in allowed:
+            continue
+        if term in (s["id"] + " " + s["name"] + " " + s["host"] + " " + " ".join(s.get("tags") or [])).lower():
+            out.append({"type": "server", "title": s["name"], "sub": s["host"], "href": f"#/server/{s['id']}"})
+    for s, svc in inv_obj.services():
+        if allowed is not None and s["id"] not in allowed:
+            continue
+        if term in (svc["id"] + " " + svc.get("name", "") + " " + " ".join(svc.get("tags") or [])).lower():
+            out.append({"type": "service", "title": svc.get("name") or svc["id"], "sub": s["name"], "href": f"#/server/{s['id']}?tab=services"})
+    for b in db.bookmark_list():
+        if term in (b["title"] + " " + b["url"] + " " + b.get("group_name", "")).lower():
+            out.append({"type": "bookmark", "title": b["title"], "sub": "书签", "href": b["url"]})
+    for inc in db.incident_list(limit=100):
+        if term in (inc.get("title") or "").lower():
+            out.append({"type": "incident", "title": inc["title"], "sub": "告警历史", "href": "#/incidents"})
+    for t in inv_obj.task_rules():
+        if term in (t.get("name", "") + " " + t["id"]).lower():
+            out.append({"type": "task", "title": t.get("name") or t["id"], "sub": "任务中心", "href": "#/tasks"})
+    return {"results": out[:50]}
 
 
 # ---------------- v1.25–v1.28 Agent / Widget / SLA / 平台工程化 ----------------
@@ -1546,8 +1825,9 @@ async def api_journal(sid: str, request: Request, unit: str = "", lines: int = 1
 async def api_services(ses: dict = Depends(require_session)):
     now = int(time.time())
     out = []
+    allowed = automation.allowed_server_ids(ses, get_inv())
     for s, svc in get_inv().services():
-        if not inventory.is_monitored(svc):
+        if not inventory.is_monitored(svc) or (allowed is not None and s["id"] not in allowed):
             continue
         item = service_item(s, svc)
         row = db.q1(
@@ -1707,7 +1987,10 @@ async def api_catalog(ses: dict = Depends(require_session)):
     inv_obj = get_inv()
     coll_obj = get_coll()
     items = []
+    allowed = automation.allowed_server_ids(ses, inv_obj)
     for s, svc in inv_obj.services():
+        if allowed is not None and s["id"] not in allowed:
+            continue
         key = inv_obj.service_key(s["id"], svc["id"])
         h = (coll_obj.health or {}).get(key) or {}
         row = db.q1("SELECT COUNT(*) AS total, COALESCE(SUM(ok),0) AS ok FROM service_checks WHERE service_key=? AND ts>=?",
