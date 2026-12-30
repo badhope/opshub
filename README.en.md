@@ -180,6 +180,7 @@ The frontend is a zero-build vanilla JS SPA with every vendor asset bundled loca
 - [Deployment & reuse guide](docs/DEPLOY.md) (Chinese)
 - [API overview](docs/API.md) (Chinese)
 - [Changelog](CHANGELOG.md)
+- [Master plan & full backlog (Chinese)](docs/REFERENCE-PLAN.md)
 - [Security](SECURITY.md)
 
 [MIT](LICENSE)

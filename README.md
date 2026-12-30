@@ -226,6 +226,7 @@ servers:
 - [部署与复用指南](docs/DEPLOY.md)：服务器部署、Nginx + HTTPS、清单字段、Android / PWA 构建、排查与自检
 - [API 速览](docs/API.md)：登录鉴权与全部接口
 - [更新日志](CHANGELOG.md)
+- [开源对标总计划书（全量 Backlog 与自主推进队列）](docs/REFERENCE-PLAN.md)
 - [安全说明](SECURITY.md)
 
 ## 许可

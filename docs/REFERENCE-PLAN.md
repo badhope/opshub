@@ -1,75 +1,533 @@
-# 开源参考学习计划与能力覆盖矩阵
+# OpsHub 开源对标总计划书（Master Plan · 全量 Backlog · 自主推进队列）
 
-目标：从成熟开源项目**学做法、不照搬代码**（各项目许可证与命名体系不同），按 OpsHub 的 FastAPI + SQLite + 零构建前端架构逐项补齐能力、修正现有问题。参考仓浅克隆在仓库外的只读 `refs/` 目录，不进入公开仓库。
+> **唯一真相源**：本文件是 OpsHub 后续所有「开源对标 / 补齐 / 优化」待办的唯一总账本。每次迭代只从下面的「自主执行队列」取最靠前的未完成批次，不再依赖用户反复回复「继续」。
+>
+> **当前基线（2026-12-30）**：v1.19.0 已发布并线上验收（多用户 RBAC / API Token / HTTP 高级检查 / TCP-Ping-DNS-Push / Swap-网络-更新重启提醒 / 批量容器与 Compose 栈操作）。v1.17.0、v1.18.0、v1.19.0 三批已勾选；**本文件中所有 `[ ]` 才是后面的待办**，覆盖 8 个参考项目的剩余功能与工程化缺口。
+>
+> **状态图例**：`[x]` 已验收发布；`[~]` 当前批次进行中；`[ ]` 待做；`[!]` 被外部条件阻塞（写明原因，自动跳过，不阻塞队列）。
 
-> **当前状态（2026-12-30）**：第一批（v1.17.0）、第二批（v1.18.0）与第三批（v1.19.0）均已完成并通过单测、本地/线上验收。v1.19.0 在原有 backlog 上继续补齐跨项目缺口：多用户 RBAC + API Token、HTTP 高级检查 + TCP/Ping/DNS/Push 探针、Swap/网络吞吐/更新与重启提醒、批量容器与 Compose 栈操作；仍保留少量「深度可选」候选（见文末），不声称逐文件覆盖参考项目全部供应商/Widget 目录。
+## 0. 自主推进协议（不用再回复「继续」）
 
-## 参考仓与许可
+1. **执行入口**：只要有未完成的 `[ ]`，每轮默认从「§7 自主执行队列」取最靠前批次，按「§6 每版 Definition of Done」完整做完；用户说「继续」「接着做」「按计划来」或没有新指令时都直接执行，**不再问“要不要继续/下一批做什么”**。
+2. **一次一批**：通常一个批次 = 一个 MINOR 版本（v1.20.0 → v1.28.0）。同一批次内的条目全部落地、验证、写文档，不擅自把批次内条目挪到“以后/可选”。若某条依赖外部账号/付费/第三方密钥，标记 `[!]` 并写清原因，立刻继续批次内其他条目。
+3. **先修错再补新**：每批开始先跑全量回归与线上健康检查，发现回归/bug 先修掉，再写新功能；新功能不得破坏现有 v1.17–v1.19 已验收基线（测试数、6/6 服务器在线、服务健康、公开状态页、inventory 兼容）。
+4. **向后兼容只保留有意义的**：新的 inventory 字段必须带安全默认值；旧的无意义兼容分支按用户既有偏好直接清理，不重复留两套逻辑。
+5. **安全边界**：
+   - 禁止触碰非 OpsHub 项目资源（其他项目/实例、域名与反向代理）的清空、停机、删除、重启或 DNS 修改；
+   - 线上私有 `/opt/opshub/config/inventory.yml` 只做 md5 校验与备份，**不自动批量改写**；新功能默认在本地演示清单与测试夹具验证，线上需要的配置项在交付说明列出，除非用户明确要求配置；
+   - 密钥、Token、私钥、真实 IP、`.env`、keystore 不进公开仓；隐私扫描不通过不允许提交；
+   - 危险操作必须白名单 + 确认词/二次确认 + 审计 + 可回滚/备份；新增系统写操作默认只允许 operator/admin，并优先复用凭据库引用而非明文。
+6. **无拷贝边界**：GPL/LGPL 参考项目只学产品思路、交互与数据模型，不复制源码；MIT/Zlib/WTFPL 也按 OpsHub 的 FastAPI + SQLite + 零构建前端架构、自己的命名重写。
+7. **收尾即记忆**：每批完成后更新本文件勾选、CHANGELOG、README/README.en、docs/API、docs/DEPLOY、项目长期记忆 `projects/opshub.md`，记录 commit / CI / 线上验收 / APK SHA-256。
+8. **阻塞判定**：只有出现无法自行验证的核心冲突（例如用户需要拍板的破坏性取舍）才暂停；纯“要不要做/先不先做”不得提问，按本文件顺序直接做。
 
-| 项目 | 许可 | 重点阅读 | 对 OpsHub 的价值 |
+## 1. 参考项目与许可证边界
+
+| 项目 | 许可 | 参考仓只读位置 | 主要学习对象 |
 |---|---|---|---|
-| [Uptime Kuma](https://github.com/louislam/uptime-kuma) | MIT | `server/model/heartbeat.js`、`maintenance.js`、`incident.js`、`server/notification-providers/*`、状态页模型 | 心跳桶、公开状态页字段最小暴露、维护窗口模型、事件闭环、通知渠道体 |
-| [Beszel](https://github.com/henrygd/beszel) | MIT | `internal/alerts/alerts.go`、`alerts_history.go`、`alerts_quiet_hours_test.go` | 资源阈值告警、持续时长、静默时段、告警历史与恢复 |
-| [Cockpit](https://github.com/cockpit-project/cockpit) | LGPL-2.1 | `pkg/lib/journal.js`、`pkg/systemd/logsJournal.jsx` | journald 日志读取参数（`--since`、`-u`、行数上限）与日志查看器信息架构 |
-| [Portainer](https://github.com/portainer/portainer) | Zlib | 容器日志、inspect、exec 与 compose 栈交互 | 容器日志 tail/过滤/下载、只读 inspect、一次性 exec、Compose 栈聚合 |
-| [1Panel](https://github.com/1Panel-dev/1Panel) | GPL-3.0 | `cronjob.go` 等定时任务模型与记录 | 备份 / 巡检 / 刷新 / 快捷命令任务中心与运行历史（只参考产品设计） |
-| [Komodo](https://github.com/moghtech/komodo) | GPL-3.0 | `batch-confirm-modal.tsx`、`batch.ts` | 批量操作预览、输入动作词确认与防重复提交（只参考产品设计） |
-| [Homepage](https://github.com/gethomepage/homepage) | GPL-3.0 | 服务卡片 / 分组 / 图标配置 | 服务目录分组、图标、标签与快速入口（只参考产品设计） |
-| [Nezha Monitoring](https://github.com/nezhahq/nezha) | WTFPL | 状态页与通知模型 | 国内常用轻量监控面板的状态页与通知渠道思路 |
+| [Uptime Kuma](https://github.com/louislam/uptime-kuma) | MIT | `../refs/uptime-kuma` | 多类型探针、通知 provider、状态页、维护/事故、标签 |
+| [Beszel](https://github.com/henrygd/beszel) | MIT | `../refs/beszel` | 服务器指标、SMART/ZFS/温度/网络/电池、hub-agent、告警与记录卡 |
+| [Cockpit](https://github.com/cockpit-project/cockpit) | LGPL-2.1 | `../refs/cockpit` | 主机管理：防火墙、存储、用户、网络、软件包、systemd、终端 |
+| [Portainer](https://github.com/portainer/portainer) | Zlib | `../refs/portainer` | 容器/镜像/卷/网络/堆栈全生命周期、Git 部署、事件、资源限制 |
+| [1Panel](https://github.com/1Panel-dev/1Panel) | GPL-3.0 | `../refs/1Panel` | 文件管理、网站反代、SSL、数据库备份、远程备份、Cron、应用模板 |
+| [Komodo](https://github.com/moghtech/komodo) | GPL-3.0 | `../refs/komodo` | Git 部署、部署历史/回滚、Procedure、变量/密钥、批量资源操作 |
+| [Homepage](https://github.com/gethomepage/homepage) | GPL-3.0 | `../refs/homepage` | Widget SDK、服务/书签卡片、分组布局、全局搜索 |
+| [Nezha Monitoring](https://github.com/nezhahq/nezha) | WTFPL | `../refs/nezha` | 轻量 Agent、多节点拨测、DDNS、分组/地图、状态页主题、通知分组 |
 
-> 许可证边界：GPL/LGPL 项目只学习产品思路、交互与数据模型，不复制源码；MIT / Zlib / WTFPL 同样以本项目命名、数据结构和代码风格重写，不整段搬用。
+> 参考仓只读保留在仓库外，不进入公开仓库；所有实现按 OpsHub 的 inventory 声明式配置 + FastAPI + SQLite + 零构建前端架构重写。
 
-## 能力覆盖矩阵（参考项目 → OpsHub v1.19.0）
+## 2. 能力覆盖矩阵（v1.19.0 现状 → 后续目标）
 
-| 参考项目 | 参考项目核心能力 | OpsHub 对应能力 | OpsHub 超出项 |
+| 参考项目 | 已覆盖（v1.17–v1.19） | 仍缺（见 §3 待办池） |
+|---|---|---|
+| Uptime Kuma | 48 格心跳、公开状态页、维护窗口、告警历史、10 种通知、HTTP 高级检查、TCP/Ping/DNS(A/AAAA)/Push | 119 个通知 provider 中的 109 个、TLS/DNS 多记录、数据库/协议/容器探针、条件表达式、多状态页/自定义域名/CSS、标签管理增强、事件条件/重试策略扩展 |
+| Beszel | CPU/内存/磁盘/负载/Swap/网络速率、资源阈值、静默时段、告警历史、更新/重启提醒 | 每核 CPU、每网卡、磁盘 IO、温度、SMART、ZFS、电池/GPU 可用性、Proxmox 摘要、存储健康卡片、可选轻量 Agent |
+| Cockpit | journald 日志、systemd 白名单启停、Web 终端、只读文件浏览、巡检 | 防火墙状态/规则管理、存储/LVM/ZFS/SMART 详情、用户与 SSH 公钥、网络配置只读、软件包升级、systemd timers、SELinux/kdump 只读 |
+| Portainer | 容器列表/启停/重启/日志/inspect/exec、Compose 栈聚合与筛选、批量容器/栈操作 | 镜像列表/pull/删除/清理、卷/网络管理、容器创建/删除/暂停/重命名/资源限制、Compose YAML 编辑部署/上下线/回滚、Git 源堆栈、事件流、registry 凭据 |
+| Komodo | 批量刷新/巡检/白名单服务操作、批量容器、确认词审计 | Git 仓库资源、部署历史/回滚、Procedure 多步骤、部署变量/密钥、跨机批量栈部署、资源级 ACL |
+| Homepage | 服务目录（分组/图标/标签/健康/24h 可用率） | Widget SDK/custom API、首批 20 个核心 Widget、168 个 Widget 长尾、书签/外链、首页布局定制、全局搜索 |
+| 1Panel | 任务中心（backup/refresh/diagnose/quick）、SQLite 在线备份 | 文件管理写操作、Nginx 网站反代、SSL 证书签发/续期/绑定、MySQL/PostgreSQL/Redis 备份恢复、远程备份目的地、Cron 表达式与更多任务类型、应用模板 |
+| Nezha | 状态页、RBAC/API Token、维护/静默、10 种通知、Push 心跳 | 可选轻量 Agent、Agent 管理/任务、多节点网络质量拨测、DDNS、服务器分组/SLA 历史/公开地图主题、通知分组路由 |
+| 跨项目工程化 | 40 个后端单测、CI、隐私扫描、doctor、Playwright 手工巡检 | 前端模块化拆分、Playwright E2E 进 CI、OpenAPI 文档、Prometheus `/metrics`、会话管理、审计导出、i18n、WebAuthn、分页/性能、主题选项 |
+
+## 3. 全量待办池（按模块编号，全部 `[ ]` 才是待做）
+
+### A. 监控深度与网络质量（对应 Beszel + Uptime Kuma 主动探针）
+
+- [ ] **M01 每核 CPU / 磁盘 I/O / 每网卡吞吐**：采集 `cpu_per_core`、`disk_read_bytes`/`disk_write_bytes`/IOPS、按接口网络字节与速率；SQLite 幂等迁移、降采样同步；节点监控图新增曲线与存储卡。
+- [ ] **M02 硬件与存储健康**：温度（thermal_zone/sensors）、SMART（smartctl 可用时，健康/温度/通电时间）、ZFS pool 状态（zpool list/status）、电池（可选）；不可用时返回 `available:false` 原因，不报错刷屏；节点详情新增「存储与硬件」卡。
+- [ ] **M03 新指标告警规则**：`cpu_per_core`/`disk_io`/`net_rx_bps`/`net_tx_bps`/`disk_temp`/SMART 失败/ZFS degraded/待更新数/重启；默认只启用安全的少量规则（温度、SMART、ZFS），其余在 `alerts` 中声明式配置。
+- [ ] **M04 TLS 证书到期探针**：`type: tls`（`target_host` + `port` 默认 443）读取证书 `not_after`/SAN/颁发者，写入证书页并参与 `cert_expiring` 事件与阈值告警；支持手动刷新。
+- [ ] **M05 DNS 记录扩展**：`type: dns` 支持 `record: A|AAAA|CNAME|MX|TXT|NS|SRV|CAA`，`expect_contains` 多值/正则安全匹配；结果摘要展示，不带入任意命令。
+- [ ] **M06 HTTP 高级参数补齐**：`follow_redirects`、`ignore_tls`、`basic_auth`（密码从 vault 引用/inventory secret，不返回前端）、`timeout_seconds`、`max_response_kb`、`save_response_sample`（仅内存/事件摘要可截断）；与现有 method/headers/body/expect_json 完全兼容。
+- [ ] **M07 数据库与协议探针**：`type: mysql|postgresql|redis|mqtt|smtp|ftp|sftp|websocket`；只做连接/认证/轻量只读命令（如 `SELECT 1`、`PING`、`NOOP`），目标端口/凭据引用来自 inventory；5 秒超时、结果脱敏、错误只保留安全摘要。
+- [ ] **M08 容器/堆栈监控类型**：`type: docker`（按 `server_id` + `container` 或 `stack` 名称检查运行/healthy 状态）；复用 Docker 只读列表逻辑，容器不存在/退出/不健康给出明确 detail。
+- [ ] **M09 条件告警表达式**：`conditions` 支持 status 匹配、响应时间阈值、body 文本/JSONPath、连续失败/恢复次数、最近 N 次窗口；支持 AND/OR 组合；向后兼容现有字段；条件失败在服务卡片展示原因。
+- [ ] **M10 每服务独立重试与探测间隔**：`interval_seconds`（10–3600，默认 40）、`retries`（已有）、`timeout_seconds`、`probe_from`（指定探测服务器 id，复用 SSH 执行 HTTP/TCP/ICMP）。
+- [ ] **M11 多节点网络质量拨测**：配置 `probes`（源服务器列表 × 目标 TCP/ICMP/HTTP），采集延迟/丢包/抖动/成功率，写入 `probe_results` 并按保留期清理；新增「网络质量」页面、时间序列图、阈值告警与 CSV 导出。
+- [ ] **M12 节点记录卡与移动端**：节点概览/列表增加 Swap、网络、IO、温度、SMART 状态徽章；移动端无横向溢出；相关截图更新 README/README.en。
+
+### B. 通知、状态页与告警闭环（对应 Uptime Kuma + Nezha 通知分组）
+
+- [ ] **N01 通知模板引擎**：每渠道/每事件可覆写标题、正文、字段映射（安全占位符 `{server}`、`{event}`、`{value}` 等，禁止执行任意代码）；设置页提供预览与恢复默认模板。
+- [ ] **N02 通知发送历史与重试**：`notification_logs` 表记录渠道、事件、状态码/错误摘要、耗时、重试次数；失败指数退避重试（最多 3 次）+ 死信列表 + UI 查看与手动重发；不记录敏感正文。
+- [ ] **N03 告警确认与临时静默**：告警历史支持确认（ack，记录用户/时间/备注）、手动恢复（仅管理员/运维员，写审计）、按服务器/规则临时静默（15m/1h/24h/自定义），静默期内仍记录事件但不再重复通知。
+- [ ] **N04 通知路由组与升级**：按 level/server/kind 路由到不同 `notification_group`；支持首次通知后 N 分钟未恢复升级到第二组；配置声明式写入 inventory。
+- [ ] **N05 优先通知渠道（第一批 15+）**：Slack、Discord、Microsoft Teams、Google Chat、Gotify、Pushover、PagerDuty、Opsgenie、Matrix、Mattermost、Rocket.Chat、Nextcloud Talk、Pushbullet、Pushdeer、WxPusher、Resend、Line、Twilio/Aliyun SMS 等标准协议适配；全部用 mock HTTP 单测，不承诺外部真实账号可发。
+- [ ] **N06 多公开状态页**：`status_pages` 配置（slug、title、description、logo、公开服务白名单、分组、自定义 CSS 安全白名单）；`/status/<slug>` 与现有 `/status` 兼容，支持自定义域名校验（仅生成验证说明，不自动改 DNS）。
+- [ ] **N07 公开事故历史与维护公告**：状态页展示公开 incidents（按 `public` 标记/时间窗口）、维护公告与 90 天可用率；摘要不泄露服务器 IP/错误详情。
+- [ ] **N08 标签管理器增强**：服务/服务器标签全局管理（改名、颜色、筛选、按标签批量维护/状态页分组）；批量操作支持按标签选择服务器。
+- [ ] **N09 审计与告警导出**：审计日志、事件、告警历史支持按时间/级别/服务器筛选导出 CSV/JSON（流式、写审计、大小上限）。
+- [ ] **N10 通知/状态页验收**：本地 mock 渠道截图、深色/亮色状态页移动端无溢出、隐私扫描通过。
+
+### C. 容器与 Compose 完整编排（对应 Portainer）
+
+- [ ] **C01 镜像管理**：列表（ID/仓库/标签/大小/创建时间/dangling）、inspect、pull（带任务输出、超时与流式日志摘要）、tag、remove、prune（dangling/all 需确认词与审计）。
+- [ ] **C02 卷与网络管理**：卷列表/inspect/创建/删除/prune、网络列表/inspect/创建/删除/连接摘要；危险操作二次确认（输入名称/确认词）与审计。
+- [ ] **C03 容器创建向导**：image、name、端口映射、环境变量（支持 vault 引用且不回显值）、挂载卷、网络、restart policy、资源限制、healthcheck、labels；后端用白名单参数生成 `docker run -d`，预检镜像/名称/端口冲突，写审计。
+- [ ] **C04 容器轻量编辑与生命周期**：rename、pause/unpause、kill、remove、stop/start/restart（已有）；`docker update` 修改资源限制/重启策略（确认 + 审计）。
+- [ ] **C05 Compose 堆栈 YAML 部署**：受管目录（可配置 roots）保存 compose 文件与 `.env`；`docker compose config` 校验、`up -d`/`down`/`pull`/`restart`、部署前备份旧文件、失败回滚上一版；写审计。
+- [ ] **C06 Git 源 Compose 部署**：仓库 URL/分支/子目录、拉取最新 commit、部署、定时/webhook 自动检查更新、部署历史与一键回滚；Git 凭据仅从 vault 引用；不把密钥写入 compose。
+- [ ] **C07 容器事件流**：`docker events --since` 读取最近事件（start/stop/die/health_status 等），与操作审计同页展示；支持时间窗口筛选与截图。
+- [ ] **C08 镜像更新检测**：本地镜像 digest 与 registry 对比（可选登录凭据），标记“可更新”；提供一键 pull + 重建栈（沿用 C05 确认与回滚）。
+- [ ] **C09 Registry 凭据**：在服务器上执行 `docker login` 的凭据引用（vault 引用/临时 env，不落日志）、登出；凭据管理页面脱敏展示。
+- [ ] **C10 Compose 模板与部署历史 UI**：堆栈列表、编辑/部署/重建/回滚弹窗、镜像/卷/网络/事件子页、移动端适配；全量测试与截图。
+
+### D. Cockpit 主机管理（对应 Cockpit）
+
+- [ ] **D01 防火墙状态与规则只读**：检测 ufw/firewalld/nftables/iptables，展示默认策略、规则列表、开放端口摘要；命令只读，不修改。
+- [ ] **D02 防火墙白名单变更**：仅允许添加/删除明确端口的 allow 规则（可限定来源 IP），操作前展示 diff、输入确认词、保存快照并支持回滚；写审计；不支持任意 iptables 链插入。
+- [ ] **D03 存储总览**：lsblk/findmnt/LVM/ZFS 池/挂载点/磁盘用量（现有巡检扩展）；分区利用率告警覆盖所有关键挂载点。
+- [ ] **D04 SMART 详情与自检**：`smartctl -a` 结构化展示健康、温度、通电时间、重映射扇区、待映射扇区；可选触发短自检（需管理员确认与审计）。
+- [ ] **D05 用户、组与 SSH 公钥**：只读列出系统用户/组/最后登录/authorized_keys 摘要；允许管理员添加/禁用指定公钥条目（写入前备份文件、确认 + 审计）；禁止修改 root 密码/删除用户。
+- [ ] **D06 网络配置只读**：接口、地址、路由、DNS、监听端口摘要（与巡检合并去重）；只读，不允许远程改网卡导致失联。
+- [ ] **D07 软件包管理**：已安装列表搜索、可更新列表（已有数量）、单包升级/安全更新（确认 + 日志 + 审计）、升级前后版本对比；全量升级需二次确认与快照提示。
+- [ ] **D08 systemd timers 与 SELinux/kdump 只读**：timers 列表/下次触发/上次结果；`getenforce`/`kdumpctl status` 可用时展示；无命令时返回不可用原因。
+
+### E. 1Panel 文件、站点、证书、数据库与备份（对应 1Panel）
+
+- [ ] **I01 文件管理写操作**：在配置的 `file_roots` 范围内上传（大小限制/类型校验）、下载、新建目录/文件、重命名、删除（二次确认）、chmod/chown 白名单、压缩/解压（zip/tar.gz，路径穿越校验）、文本搜索；全部写审计。
+- [ ] **I02 网站反向代理管理**：列出 Nginx 站点、生成/编辑受管站点配置（proxy_pass/静态目录/SSL/headers），`nginx -t` 后 reload，失败自动回滚旧配置；不接管非受管站点。
+- [ ] **I03 SSL 证书管理**：证书上传/导入、到期列表（复用/联动 TLS 探针）、ACME 申请/续期（优先 lego 或 acme.sh，独立账户与 DNS/HTTP 挑战配置）、自动续期定时任务、绑定站点。
+- [ ] **I04 数据库备份/恢复**：MySQL/PostgreSQL/Redis（本机或 Docker 容器内客户端），导出备份文件、下载、按保留天数清理、恢复需输入库名确认并先自动备份当前库；操作日志与失败摘要。
+- [ ] **I05 远程备份目的地**：S3/兼容对象存储（MinIO/OSS/COS）、WebDAV、SFTP 目标配置（凭据存 vault 引用）；SQLite/vault/config/数据库备份加密上传、下载恢复演练、保留策略与最近成功/失败状态。
+- [ ] **I06 数据库/文件远程同步任务**：任务中心新增 `db_backup`、`file_backup`、`remote_sync`、`ssl_renew`、`docker_prune`、`website_check` 类型。
+- [ ] **I07 Cron 表达式调度**：任务支持 `cron`（5/6 段）与现有 `interval_minutes` 并存；时区显示、下次运行时间计算、并发去重；UI 提供常用预设与表达式校验。
+- [ ] **I08 应用/Compose 模板**：内置少量常见模板（Nginx/MySQL/PostgreSQL/Redis/MinIO/Uptime Kuma）可生成 Compose 到服务器并部署（沿用 C05 受管目录与回滚）；支持用户自定义模板。
+- [ ] **I09 备份恢复中心 UI**：本地/远程备份列表、大小、校验（sha256）、下载、删除、恢复演练向导、备份失败告警（接入通知/告警历史）。
+- [ ] **I10 1Panel 批次验收**：所有写操作在本地演示容器/受管目录验证，危险操作回滚验证，截图与测试补齐。
+
+### F. Komodo 部署与程序（对应 Komodo）
+
+- [ ] **K01 Git 源码资源**：登记 Git 仓库（URL/分支/路径/凭据 vault 引用），拉取并记录 commit、文件摘要与最后同步状态。
+- [ ] **K02 部署历史与回滚**：每次部署记录版本/commit/配置/操作者，支持 diff、重新部署旧版本、失败自动提示；部署日志可查看。
+- [ ] **K03 部署变量与密钥**：项目/堆栈级变量，普通值明文展示（仅编辑者可见配置），密钥值只存 vault 引用/加密存储且永不回显；部署时注入。
+- [ ] **K04 Procedure 多步骤操作**：定义步骤（刷新/巡检/备份/重启白名单单元/容器栈操作/快捷命令/等待/条件），支持手动与定时执行、逐步骤输出、失败中止与历史。
+- [ ] **K05 跨服务器批量资源操作**：按服务器/标签选择堆栈或服务，批量启动/停止/重启/部署，必须输入确认词并逐项审计。
+- [ ] **K06 资源级权限（ACL）**：在现有三角色基础上，可把服务器/服务器组授权给指定 operator/viewer（默认全部可见可关闭）；API 与 UI 同步过滤，写审计。
+
+### G. Nezha 轻量 Agent、拨测、DDNS 与 SLA（对应 Nezha）
+
+- [ ] **Z01 可选轻量 Agent**：单文件 Python（标准库优先）或 Go 二进制，`enroll_token` 注册；定时上报 CPU/内存/Swap/磁盘/网络/负载/温度/OS/运行时长/公网出口（可选）；HMAC/Token 鉴权、失败缓存、低资源占用。
+- [ ] **Z02 Agent 管理**：Agent 列表/在线状态/最后上报/版本/IP/分组、注册令牌生成与吊销、重装/升级说明；Agent 上报异常进入服务器离线事件与通知。
+- [ ] **Z03 多节点网络质量（与 M11 合并验收）**：按服务器组配置探测目标与频率，展示延迟/丢包/抖动曲线、最近结果矩阵、阈值告警；支持 TCP/ICMP/HTTP。
+- [ ] **Z04 DDNS 更新**：Cloudflare/DNSPod/Aliyun（可扩展 provider 接口）记录 A/AAAA 同步，检测当前公网 IP、变更历史、定时任务与失败重试；凭据来自 vault。
+- [ ] **Z05 服务器分组与公开地图主题**：服务器组 CRUD、按组筛选/总览；公开状态页可选地图/区域分组主题（不暴露私网地址/敏感字段）。
+- [ ] **Z06 SLA 与在线历史**：按服务/服务器统计 24h/7d/30d 可用率、故障时长、按日/周报表与导出；状态页展示 90 天可用率。
+
+### H. Homepage Widget SDK 与卡片（对应 Homepage）
+
+- [ ] **W01 Widget SDK / 自定义 API Widget**：声明式 config（URL、method、headers/凭据 vault 引用、JSONPath 字段映射、单位、缓存 TTL、超时、SSRF 防护禁止默认访问内网除非显式白名单）；后端代理请求避免暴露密钥；错误降级不拖垮首页。
+- [ ] **W02 首批 20 个核心 Widget**：Docker/Portainer、Proxmox、Cloudflare、GitHub、Nginx Proxy Manager、Uptime Kuma、Beszel、Prometheus、Grafana、Pi-hole、AdGuard、Synology、TrueNAS、Unraid、qBittorrent、Transmission、Jellyfin、Plex、Glances、Tailscale；每个有单元测试 mock 响应与卡片样式。
+- [ ] **W03 Widget 缓存与健康提示**：TTL 缓存、强制刷新、上游失败错误态、凭据缺失提示；设置页配置并测试连接；不泄漏 headers/token。
+- [ ] **W04 书签与快速链接**：分组、图标/首字母、排序、内外链、打开方式；服务目录与书签共存。
+- [ ] **W05 首页/目录布局定制**：卡片模式/紧凑列表、分组排序隐藏、服务+Widget 混合卡片、搜索框/快捷命令入口；配置存 SQLite 或 inventory（可导出导入）。
+- [ ] **W06 全局搜索增强**：跨服务器/服务/目录/书签/Widget/告警/任务/审计入口搜索；键盘可达；移动端适配。
+
+### I. 长尾全覆盖（对应 Uptime Kuma 全部 provider 与 Homepage 全部 widget）
+
+- [ ] **L01 Uptime Kuma 通知 provider 长尾全覆盖**：完成附录 A 中全部剩余 `[ ]`；统一 provider adapter 注册表（name、配置字段、校验、mock payload builder、测试），长尾渠道支持 JSON/模板配置兜底；每项或每批 mock 单测，外部账号不可用不阻塞代码落地。
+- [ ] **L02 Homepage Widget 长尾全覆盖**：完成附录 B 中全部剩余 `[ ]`；优先用 Widget SDK 声明式模板映射，复杂项单独实现解析器与 mock 测试；无法访问的私有产品保留模板与 mock 验证并标 `[!]` 原因。
+- [ ] **L03 协议监控长尾**：gRPC、MongoDB、RabbitMQ/AMQP、Kafka、Memcached、IMAP/POP3、UDP 端口、Steam/游戏查询等（复用 M07 探针框架与统一 registry，按配置字段校验与超时）。
+- [ ] **L04 参考项目剩余外围功能**：Uptime Kuma 代理设置/远程浏览器占位能力评估、Cockpit sosreport/kdump 展示、1Panel 应用商店扩展、Komodo 构建流水线评估、Nezha WAF 不纳入（超出 OpsHub 定位），每项在本节记录取舍与结论，不无声消失。
+
+### J. 平台工程化与体验（跨项目）
+
+- [ ] **P01 前端模块化拆分**：把 `static/app.js` 按 core/router/api/state/ui/pages/charts/3d-adapter 拆为 ES modules（保持零构建静态文件架构），旧路由/行为不变，逐页截图回归。
+- [ ] **P02 Playwright E2E 进 CI**：启动本地演示服务（fake docker/journalctl/apt-get），CI 跑桌面+移动端冒烟与关键交互（登录、RBAC、批量、监控、团队、告警），断言无 pageerror/overflow。
+- [ ] **P03 OpenAPI 与 API 文档**：生成 OpenAPI schema（生产可关闭 docs 路由），docs/API.md 与实际路由一致性测试。
+- [ ] **P04 Prometheus `/metrics` 导出**：可选鉴权，导出服务器在线/资源、服务健康/延迟、告警活跃、任务状态等指标；不导出敏感标签。
+- [ ] **P05 会话管理 UI 与 Token 细粒度权限**：活跃会话列表/踢出、全部下线；API Token 增加 scopes（read/operate/admin）与速率限制；`/api/me` 返回 scope。
+- [ ] **P06 分页/搜索/性能**：事件/告警/审计/任务历史/日志列表分页或游标；SQLite 索引检查；大列表响应时间基线；前端无限滚动或分页组件。
+- [ ] **P07 审计保留策略可配置**：`retention` 配置项（metrics/checks/events/audit/incidents/task_runs），清理任务与文档一致；清理前统计。
+- [ ] **P08 i18n 与时间显示**：UI 中英切换（至少核心导航/登录/设置/团队/监控），时区设置与相对时间本地化；README/README.en 同步。
+- [ ] **P09 WebAuthn / Passkey 与恢复码**：除 TOTP 外支持 Passkey 登录、恢复码生成/一次性使用；保留密码登录回落；安全文档更新。
+- [ ] **P10 导入/导出与演示模式**：inventory 可视化编辑/导出（不含真实密钥）、`/demo` 只读演示数据、首次引导；不污染生产数据。
+- [ ] **P11 PWA / APK 与主题选项**：Service Worker 版本刷新验收；APK 构建脚本纳入发版流程；可选深色主题（亮色仍默认）并截图验收。
+
+## 4. 版本批次路线图
+
+| 版本 | 主题 | 包含条目 | 核心里程碑/验收 |
 |---|---|---|---|
-| Uptime Kuma | 心跳、状态页、维护窗口、事件/事故、多渠道通知 | 48 格心跳、`/status` 公开状态页（白名单字段最小化）、单次/每日维护窗口 + 公开维护横幅、`incidents` 告警历史闭环、Webhook/飞书/企微/钉钉/邮件/Bark/Telegram/Server酱/PushPlus/ntfy | 状态页零构建无登录、维护窗口按服务器/服务/事件类型限定；另含 SSH 服务器监控、Web 终端与 3D 观测台 |
-| Beszel | CPU/内存/磁盘/负载阈值告警、持续时长、静默时段、告警历史 | 6 类指标阈值规则（含 load1/5/15）、`sustain` 持续判定、回落恢复、`alert_state` 持久化、`quiet_hours` 级别感知静默、告警历史与 30 天 MTTR | 规则在 `inventory.yml` 声明式配置 + 实时触发状态展示；服务器级别指标与 SSH 采集 |
-| Cockpit | journald 日志、systemd 服务管理、终端、文件 | journald 只读日志（unit / 15m–7d / 行数 / 安全关键词过滤）、白名单 systemd 启停、Web 终端、只读文件浏览/下载/语法高亮 | 一次登录跨多台服务器（SSH/本地/隧道）、可审计操作、批量白名单操作 |
-| Portainer | 容器启停、日志、inspect、exec、Compose 栈 | 容器列表/启停/重启、ANSI 着色日志 + tail/过滤/刷新/下载、inspect 脱敏摘要、一次性 exec、Compose 栈聚合与筛选 | 跨主机容器管理、容器日志/执行写审计、与服务器巡检/监控/告警联动 |
-| Komodo | 批量选择、确认模态、批量执行 | 批量刷新、批量只读巡检、白名单批量启停/重启（必须输入动作确认词，全项预检，逐项审计） | 批量操作内嵌在云服务器列表与节点服务白名单，不绕过清单与只读标记 |
-| Homepage | 服务分组、图标、标签、入口卡片 | 服务目录页：分组、图标、标签、排序、健康状态、24h 可用率、维护态、模糊搜索与一键访问 | 目录实时联动真实健康检查与公开状态页，内置服务器节点跳转 |
-| 1Panel | 定时任务中心、运行记录、备份 | `tasks` 调度（backup/refresh/diagnose/quick）、`task_runs` 历史、`task_state` 基线、任务中心页与手动执行 | 备份/巡检/快捷命令直接复用 OpsHub 采集、SSH 与审计链路 |
-| Nezha | 状态页、通知渠道模板 | 公开状态页、10 种通知渠道、模板化请求体 | 维护横幅、告警历史 MTTR、渠道密钥脱敏与非对称权限边界 |
+| v1.20.0 | 监控深度与网络质量 | A（M01–M12，含容器监控探针联动） | 新指标/探针全部在本地夹具通过；温度/SMART/ZFS 无工具时优雅降级；API/降采样兼容；截图与 README 更新 |
+| v1.21.0 | 通知、状态页与告警闭环 | B（N01–N10） | 通知模板/历史重试/确认静默/路由升级可用；≥15 新渠道 mock 通过；多状态页与事故历史可访问 |
+| v1.22.0 | 容器与 Compose 完整编排 | C（C01–C10） | 镜像/卷/网络/创建/编辑/堆栈 YAML/Git/事件/更新检查全链路本地 Docker 或 fake 验证；危险操作确认+审计+回滚 |
+| v1.23.0 | Cockpit 主机管理 | D（D01–D08） | 防火墙/存储/SMART/用户公钥/网络/包升级/timers 只读+受控写；无命令环境降级；操作回滚验证 |
+| v1.24.0 | 1Panel 文件/站点/证书/数据库/备份 | E（I01–I10） | file_roots 越权测试、Nginx 配置回滚、ACME mock、DB 备份恢复演练、远程备份(S3/WebDAV mock) 与 Cron |
+| v1.25.0 | Komodo 部署 + Nezha Agent/DDNS/SLA | F（K01–K06）+ G（Z01–Z06） | Git 部署历史回滚、Procedure、变量密钥不回显、Agent 上报/离线、多节点拨测图、DDNS mock、SLA 报表 |
+| v1.26.0 | Homepage Widget SDK + 首批 20 Widget | H（W01–W06） | SDK SSRF/缓存测试，20 个 mock 单测，书签/布局/全局搜索，桌面+移动截图 |
+| v1.27.0 | 长尾全覆盖 | I（L01–L04）+ 附录 A/B/C 全勾 | 所有附录 `[ ]` 清零或标 `[!原因]`；provider/widget/protocol 统一 registry 与 mock 测试；文档清单同步 |
+| v1.28.0 | 平台工程化与体验 | J（P01–P11） | 前端拆分后 0 回归；E2E CI 绿；OpenAPI/Prometheus/会话/分页/i18n/Passkey/导入导出/APK 流程文档齐备 |
 
-## 实施批次
+> 版本顺序不是“后置不做”：每一批都按顺序进入执行队列。若某批条目被外部依赖卡住，标记 `[!]` 后在同批内继续其他条目；只有整批全部 `[x]` 或 `[!]` 才算完成。
 
-### v1.17.0 · 第一批（已完成）
+## 5. 每版 Definition of Done（DoD）
 
-- **告警降噪**：服务器连续 2 次采集失败才判离线、连续 2 次成功才恢复；服务探测默认重试 1 次（`retries` 0–5）。
-- **资源阈值告警**：`inventory.alerts` 规则、5 条默认规则、`alert_state` 持久化、`resource_alert` / `resource_recovered`；`GET /api/alerts` 与设置页规则卡片。
-- **通知渠道模板**：`webhook / feishu / wecom / dingtalk` 请求体、地址脱敏加强。
-- **服务心跳与公开状态页**：48 格 30 分钟心跳桶、7 天可用率；`/api/public/status` 与 `/status` 只读状态页。
-- **journald 系统日志**：unit / 时间范围 / 行数 / 关键词，只读写审计；容器日志弹窗 tail/过滤/刷新/下载。
-- 发布记录：测试 29 passed，本地 + 线上验证，APK v1.17.0。
+每个批次/版本必须同时满足，缺一项不算完成：
 
-### v1.18.0 · 第二批（已完成，原 P1/P2 backlog 全覆盖）
+1. **实现**：条目对应的后端接口/迁移/前端 UI/权限校验/审计全部完成；新 inventory 字段有示例与校验；不存在无意义旧兼容分支。
+2. **测试**：后端 pytest 全量通过（新增条目必须有测试），针对外部网络/第三方 API 用 mock；ruff 通过；`node --check` 所有前端脚本通过。
+3. **安全**：`scripts/check_privacy.py --deny-file ../opshub-private/privacy-deny.txt` 通过；无密钥/Token/真实 IP/私钥/私有配置进公开仓；危险操作有确认词/二次确认/回滚/审计。
+4. **真实界面**：本地演示环境启动真实服务，用 Playwright 截图巡检新增页面与关键交互（桌面 + 390px 移动端，overflow 0，无 pageerror/未预期 API 4xx）；修复视觉/交互问题后更新 README/README.en 截图（如 UI 变化）。
+5. **版本与文档**：`backend/app.py VERSION`、`static/index.html`/`status.html` 查询串、`static/sw.js` 缓存、`android/AndroidManifest.xml` versionCode/versionName、`android/build_apk.sh`、README 徽章、CHANGELOG、docs/API、docs/DEPLOY、本文件勾选全部同步。
+6. **发布**：commit 同步 GitHub/Gitee/GitCode 三端 main；GitHub Actions CI success；部署 HK2 前备份当前代码、tar 排除 `config/inventory*.yml`，部署后 `curl /api/health` 版本正确、`md5sum -c` inventory 未变，线上 6/6 服务器在线/服务健康回归并通过 API/Playwright 验证；APK 按同签名流程构建并交付（UI/前端有改动的版本）。
+7. **收尾**：本文件把完成的 `[ ]` 改为 `[x]` 并记录 commit/CI/线上/APK；更新长期记忆；不把“列剩余清单”当完成。
 
-- **维护窗口与静默时段**：`maintenance`（单次 ISO 窗口 / 每日重复窗口，支持 `weekdays`、`days_of_month`、跨午夜、`servers` / `services` / `kinds` 范围、`public` 状态页可见）与 `quiet_hours`（按级别 `levels` 静默，默认只静默 `warning/info`）；`/api/maintenance` 与设置页「维护窗口与静默时段」卡片；通知抑制发生在渠道匹配前，事件与告警历史仍完整记录。
-- **告警历史 / 事件闭环**：`incidents` 表记录 server / service / resource / cert 的 `started_ts / last_ts / resolved_ts / peak_value / last_value / threshold / unit`；`/api/incidents` 返回 `summary`（active、last_24h、mttr_30d）；前端「告警历史」页支持状态、类型筛选。
-- **通知渠道扩展**：新增 `email`（SMTP，SSL/STARTTLS/明文、多收件人、主题前缀）、`bark`、`telegram`、`serverchan`、`pushplus`、`ntfy`；钉钉支持 `secret` 加签；`describe_hooks` 只暴露脱敏目标与密钥状态。
-- **监控保留期与降采样**：`metrics_rollup` 保存小时（180 天）与天（730 天）聚合，原始指标 7 天；`db.rollup_metrics()` 由清理循环调用；`/api/servers/{sid}/metrics?hours=` 0.25–8760h 自动切换 `raw / hour / day`；监控页新增 7 天 / 30 天 / 90 天 / 180 天并显示数据源。
-- **批量操作**：`/api/batch/refresh`、`/api/batch/diagnose`、`/api/batch/units/action`（必须输入动作大写确认词 `RESTART/START/STOP`，全项预检白名单与 `control: true`，逐项审计）；服务器页多选与批量操作栏、批量确认弹窗。
-- **服务目录**：Service 新增 `group / icon / order / tags`；`/api/catalog` 分组聚合；前端「服务目录」页支持分组筛选、模糊搜索、健康/维护态与入口跳转。
-- **任务中心**：`tasks`（`backup / refresh / diagnose / quick`，`interval_minutes`、`server_id`、`index`）、`task_runs`、`task_state`；后台 30 秒调度循环，首次启动只写基线、不立刻执行；`/api/tasks`、`POST /api/tasks/{id}/run`、`/api/tasks/runs`；前端「任务中心」页可立即执行并查看完整输出；默认内置每日数据库备份。
-- **Docker 增强**：Compose 栈聚合（按 `com.docker.compose.project` 标签）与栈筛选；inspect 脱敏摘要（环境变量仅键名）；容器内一次性 exec（`sh -lc`，20s 超时，写审计）；修复系统日志刷新后不重载、任务基线误计成功等问题。
-- **界面与导航**：侧栏新增 服务目录 / 告警历史 / 任务中心（共 10 项），顶栏计入进行中事件与维护中数量，总览与目录显示维护横幅，公开状态页展示维护横幅与维护态服务。
-- 发布记录：测试 36 passed；本地 + 线上验证，APK v1.18.0。
+## 6. 自主执行队列（下一轮直接从这里取第一条）
 
-### v1.19.0 · 第三批（已完成，跨项目工程化缺口）
+1. `[ ]` **v1.20.0 监控深度与网络质量** — 条目 A（M01–M12）
+2. `[ ]` **v1.21.0 通知、状态页与告警闭环** — 条目 B（N01–N10）
+3. `[ ]` **v1.22.0 容器与 Compose 完整编排** — 条目 C（C01–C10）
+4. `[ ]` **v1.23.0 Cockpit 主机管理** — 条目 D（D01–D08）
+5. `[ ]` **v1.24.0 1Panel 文件/站点/证书/数据库/备份** — 条目 E（I01–I10）
+6. `[ ]` **v1.25.0 Komodo 部署 + Nezha Agent/DDNS/SLA** — 条目 F（K01–K06）+ G（Z01–Z06）
+7. `[ ]` **v1.26.0 Homepage Widget SDK + 首批 20 Widget** — 条目 H（W01–W06）
+8. `[ ]` **v1.27.0 长尾全覆盖** — 条目 I（L01–L04）+ 附录 A/B/C 全勾
+9. `[ ]` **v1.28.0 平台工程化与体验** — 条目 J（P01–P11）
 
-- **多用户 RBAC**：三角色（admin / operator / viewer）、成员管理（新增 / 角色 / 启停 / 重置密码 / 删除）、最后管理员保护、停用清会话；前后端按角色隐藏/拒绝终端、写操作、文件下载、凭据库与账号管理。参考 1Panel/Cockpit/Portainer 的用户与权限产品设计，按 OpsHub 命名与单进程 SQLite 模型重写。
-- **API Token**：`opshub_` 前缀、SHA-256 摘要存储、过期时间、最近使用时间 / IP、独立吊销、Bearer 鉴权、Token 不能创建 Token；补足 Uptime Kuma/Komodo API 集成场景。
-- **HTTP 高级检查 + 多类型探针**：HTTP 方法/头/体/状态码/文本包含/JSON 路径断言；TCP 连接、ICMP Ping、DNS A/AAAA、Push 被动心跳（`/api/push/{token}` + 宽限期）；服务页面展示类型、目标与心跳地址复制。参考 Uptime Kuma 监控类型思路，不引入 Node 运行时或大量供应商目录。
-- **监控与提醒**：Swap 使用率、网卡累计字节差分上下行速率、独立网络吞吐图；待更新软件包数量 / 重启标志事实采集（apt/dnf/yum，每 6 小时）；重启/更新提醒事件闭环；`alerts` 支持 `swap_pct` / `net_rx_bps` / `net_tx_bps` 阈值，默认新增 `swap-high`。对应 Beszel 网络/Swap/package/reboot 提醒。
-- **批量容器与 Compose 栈操作**：栈内全部容器启动/停止/重启、单机/跨机批量容器操作（确认词 + 预检 + 逐项审计）；参考 Portainer/Komodo 批量确认交互。
-- **验证**：单元测试 40 passed；本地 Playwright 覆盖管理员 / 运维员 / 只读访客三角色与桌面 / 移动端截图；ruff / node --check / 隐私扫描 / doctor 全部通过；线上部署 HK2 后验收 6/6 服务器在线、服务健康与角色接口。
-- **仍属可选深度项（未声称全量复制）**：Uptime Kuma 约 120 个通知 provider（OpsHub 已有 10 类主力渠道）、Homepage 约 170 个 Widget（OpsHub 为服务目录 + 状态入口）、Cockpit 防火墙/存储管理、1Panel 数据库备份/网站/SSL 管理、Nezha 分布式 Agent 多探针、远程备份任务与浏览器端自动化测试进 CI；这些属于后续候选，可按同样「学做法、按需补齐」方式继续演进。
+**执行规则**：按 1→9 顺序自动推进；上一批全部条目为 `[x]`/`[!]` 后立即进入下一批，无需等用户确认。用户中途提出新需求时，把新需求插入队首并在本文件登记编号；未完成项永远保留在本文件，不丢失、不口头遗忘。
 
-## 后续候选（按需再迭代）
+## 7. 明确非目标（避免无边界膨胀，写入即不再争论）
 
-- 维护窗口按 cron 表达式与节假日日历（当前单次 / 每日 / 周 / 月已覆盖日常场景）；
-- 通知模板自定义（自定义标题/正文、飞书卡片交互）与更多推送渠道；
-- 容器批量启停 / 重启（沿用确认词与逐项审计模型）；
-- 网络拨测（HTTP/TCP/ICMP/Ping）与延迟探测节点；
-- 监控异常检测 / 趋势预测（仅在数据量与需求明确后引入轻量算法，不引入重型依赖）。
+- 不做 IaaS 云厂商控制台式（购买/计费/创建云主机/K8s 集群管理）；OpsHub 定位是已有机器的统一运维与观测面板。
+- 不强制被管机安装 Agent；SSH 仍是默认零侵入方式，轻量 Agent 仅作为 NAT/无 SSH 场景的可选项。
+- 不复制 GPL/LGPL 源码；不照搬参考项目的 UI 资产/品牌；所有实现用 OpsHub 自身命名与代码风格重写。
+- 长尾 provider/widget 的统一标准是「adapter + mock 测试 + 可配置 JSON 兜底」，不把每个第三方私有 API 的账号联调作为发版阻塞条件；无凭证场景标 `[!]` 但不阻塞队列。
+
+---
+
+## 附录 A · Uptime Kuma 通知 provider 全量清单（119 个可适配 provider）
+
+> 来源：`../refs/uptime-kuma/server/notification-providers/*.js`（不含 base helper `notification-provider`）。
+> 已勾选的 10 个是 OpsHub v1.19.0 已有的等价/更强渠道（`dingding`→钉钉、`smtp`→邮件 SMTP）；其余全部纳入 L01 长尾适配，统一走 provider adapter 注册表与 mock 测试。
+
+- [ ] `360messenger`
+- [ ] `46elks`
+- [ ] `HaloPSA`
+- [ ] `Webpush`
+- [ ] `alerta`
+- [ ] `alertnow`
+- [ ] `aliyun-sms`
+- [ ] `amootsms`
+- [ ] `apprise`
+- [ ] `bale`
+- [x] `bark`（等价渠道已支持）
+- [ ] `bearsms`
+- [ ] `bitrix24`
+- [ ] `brevo`
+- [ ] `call-me-bot`
+- [ ] `cellsynt`
+- [ ] `clicksendsms`
+- [ ] `clickup`
+- [x] `dingding`（等价渠道已支持）
+- [ ] `discord`
+- [ ] `egosms`
+- [ ] `evolution`
+- [x] `feishu`（等价渠道已支持）
+- [ ] `flashduty`
+- [ ] `flowtriq`
+- [ ] `fluxer`
+- [ ] `freemobile`
+- [ ] `goalert`
+- [ ] `google-chat`
+- [ ] `google-sheets`
+- [ ] `gorush`
+- [ ] `gotify`
+- [ ] `grafana-oncall`
+- [ ] `gtx-messaging`
+- [ ] `heii-oncall`
+- [ ] `home-assistant`
+- [ ] `indigo`
+- [ ] `jira-service-management`
+- [ ] `keep`
+- [ ] `kook`
+- [ ] `kudosity`
+- [ ] `kwtsms`
+- [ ] `line`
+- [ ] `lunasea`
+- [ ] `matrix`
+- [ ] `mattermost`
+- [ ] `max`
+- [ ] `meowpush`
+- [ ] `microsoft-graph`
+- [ ] `milky`
+- [ ] `nextcloudtalk`
+- [ ] `nostr`
+- [ ] `notifery`
+- [ ] `notifyapp`
+- [x] `ntfy`（等价渠道已支持）
+- [ ] `octopush`
+- [ ] `onebot`
+- [ ] `onechat`
+- [ ] `onesender`
+- [ ] `ooredoo`
+- [ ] `openwa`
+- [ ] `opsgenie`
+- [ ] `opsimate`
+- [ ] `opush`
+- [ ] `pagerduty`
+- [ ] `pagertree`
+- [ ] `pinglet`
+- [ ] `plivo`
+- [ ] `promosms`
+- [ ] `pumble`
+- [ ] `pushbullet`
+- [ ] `pushdeer`
+- [ ] `pushmark`
+- [ ] `pushover`
+- [x] `pushplus`（等价渠道已支持）
+- [ ] `pushy`
+- [ ] `resend`
+- [ ] `rocket-chat`
+- [ ] `selfping`
+- [ ] `send-grid`
+- [x] `serverchan`（等价渠道已支持）
+- [ ] `serwersms`
+- [ ] `sevenio`
+- [ ] `signal`
+- [ ] `signalgrid`
+- [ ] `signl4`
+- [ ] `slack`
+- [ ] `sms-gateway`
+- [ ] `sms-planet`
+- [ ] `smsc`
+- [ ] `smseagle`
+- [ ] `smsir`
+- [ ] `smsmanager`
+- [ ] `smspartner`
+- [x] `smtp`（等价渠道已支持）
+- [ ] `splunk`
+- [ ] `spugpush`
+- [ ] `squadcast`
+- [ ] `stackfield`
+- [ ] `teampager`
+- [ ] `teams`
+- [ ] `techulus-push`
+- [x] `telegram`（等价渠道已支持）
+- [ ] `telnyx`
+- [ ] `teltonika`
+- [ ] `threema`
+- [ ] `trigv`
+- [ ] `turbosmtp`
+- [ ] `twilio`
+- [ ] `vk`
+- [ ] `vkteams`
+- [ ] `waha`
+- [x] `webhook`（等价渠道已支持）
+- [x] `wecom`（等价渠道已支持）
+- [ ] `whapi`
+- [ ] `wpush`
+- [ ] `wxpusher`
+- [ ] `yzj`
+- [ ] `zoho-cliq`
+
+## 附录 B · Homepage Widget 全量清单（168 个）
+
+> 来源：`../refs/homepage/src/widgets/*` 目录。W02 优先实现首批 20 个核心 Widget，其余全部进入 L02 长尾适配；可用声明式 Widget SDK 模板的按模板映射，复杂项单独实现解析器与 mock 测试。
+
+- [ ] `adguard`
+- [ ] `apcups`
+- [ ] `arcane`
+- [ ] `argocd`
+- [ ] `atsumeru`
+- [ ] `audiobookshelf`
+- [ ] `authentik`
+- [ ] `autobrr`
+- [ ] `azuredevops`
+- [ ] `backrest`
+- [ ] `bazarr`
+- [ ] `beszel`
+- [ ] `booklore`
+- [ ] `bookorbit`
+- [ ] `caddy`
+- [ ] `calendar`
+- [ ] `calibreweb`
+- [ ] `changedetectionio`
+- [ ] `channelsdvrserver`
+- [ ] `checkmk`
+- [ ] `cloudflared`
+- [ ] `coinmarketcap`
+- [ ] `crowdsec`
+- [ ] `customapi`
+- [ ] `deluge`
+- [ ] `develancacheui`
+- [ ] `diskstation`
+- [ ] `dispatcharr`
+- [ ] `docker`
+- [ ] `dockhand`
+- [ ] `downloadstation`
+- [ ] `duplicati`
+- [ ] `emby`
+- [ ] `esphome`
+- [ ] `evcc`
+- [ ] `feed`
+- [ ] `filebrowser`
+- [ ] `fileflows`
+- [ ] `firefly`
+- [ ] `flood`
+- [ ] `freshrss`
+- [ ] `frigate`
+- [ ] `fritzbox`
+- [ ] `gamedig`
+- [ ] `gatus`
+- [ ] `ghostfolio`
+- [ ] `gitea`
+- [ ] `gitlab`
+- [ ] `glances`
+- [ ] `gluetun`
+- [ ] `gotify`
+- [ ] `grafana`
+- [ ] `hdhomerun`
+- [ ] `headscale`
+- [ ] `healthchecks`
+- [ ] `homeassistant`
+- [ ] `homebox`
+- [ ] `homebridge`
+- [ ] `iframe`
+- [ ] `immich`
+- [ ] `jackett`
+- [ ] `jdownloader`
+- [ ] `jellyfin`
+- [ ] `jellystat`
+- [ ] `karakeep`
+- [ ] `kavita`
+- [ ] `komga`
+- [ ] `komodo`
+- [ ] `kopia`
+- [ ] `kubernetes`
+- [ ] `lidarr`
+- [ ] `linkwarden`
+- [ ] `lubelogger`
+- [ ] `mailcow`
+- [ ] `maintainerr`
+- [ ] `mastodon`
+- [ ] `mealie`
+- [ ] `medusa`
+- [ ] `mikrotik`
+- [ ] `minecraft`
+- [ ] `miniflux`
+- [ ] `mjpeg`
+- [ ] `moonraker`
+- [ ] `mylar`
+- [ ] `myspeed`
+- [ ] `navidrome`
+- [ ] `netalertx`
+- [ ] `netbird`
+- [ ] `netdata`
+- [ ] `nextcloud`
+- [ ] `nextdns`
+- [ ] `npm`
+- [ ] `ntfy`
+- [ ] `nzbget`
+- [ ] `octoprint`
+- [ ] `omada`
+- [ ] `ombi`
+- [ ] `opendtu`
+- [ ] `openmediavault`
+- [ ] `openwrt`
+- [ ] `opnsense`
+- [ ] `overseerr`
+- [ ] `pangolin`
+- [ ] `paperlessngx`
+- [ ] `peanut`
+- [ ] `pfsense`
+- [ ] `photoprism`
+- [ ] `pihole`
+- [ ] `plantit`
+- [ ] `plex`
+- [ ] `portainer`
+- [ ] `prometheus`
+- [ ] `prometheusmetric`
+- [ ] `prowlarr`
+- [ ] `proxmox`
+- [ ] `proxmoxbackupserver`
+- [ ] `proxmoxvm`
+- [ ] `pterodactyl`
+- [ ] `pulse`
+- [ ] `pyload`
+- [ ] `qbittorrent`
+- [ ] `qnap`
+- [ ] `qui`
+- [ ] `radarr`
+- [ ] `readarr`
+- [ ] `romm`
+- [ ] `rutorrent`
+- [ ] `sabnzbd`
+- [ ] `scrutiny`
+- [ ] `seerr`
+- [ ] `slskd`
+- [ ] `sonarr`
+- [ ] `sparkyfitness`
+- [ ] `speedtest`
+- [ ] `spoolman`
+- [ ] `sportarr`
+- [ ] `stash`
+- [ ] `stocks`
+- [ ] `strelaysrv`
+- [ ] `suwayomi`
+- [ ] `swagdashboard`
+- [ ] `syncthing`
+- [ ] `tailscale`
+- [ ] `tandoor`
+- [ ] `tautulli`
+- [ ] `tdarr`
+- [ ] `technitium`
+- [ ] `tracearr`
+- [ ] `traefik`
+- [ ] `transmission`
+- [ ] `trilium`
+- [ ] `truenas`
+- [ ] `tubearchivist`
+- [ ] `unifi`
+- [ ] `unifi_drive`
+- [ ] `unmanic`
+- [ ] `unraid`
+- [ ] `uptimekuma`
+- [ ] `uptimerobot`
+- [ ] `urbackup`
+- [ ] `vikunja`
+- [ ] `wallos`
+- [ ] `watchtower`
+- [ ] `wgeasy`
+- [ ] `whatsupdocker`
+- [ ] `xteve`
+- [ ] `yourspotify`
+- [ ] `zabbix`
+
+## 附录 C · 协议/监控类型与平台能力长尾清单
+
+- [ ] `grpc`（gRPC 健康/自定义方法，TLS/明文）
+- [ ] `mongodb`（连接/认证/`ping` 命令）
+- [ ] `rabbitmq`（AMQP 连接/队列摘要或管理 API）
+- [ ] `kafka`（broker metadata/连接探测）
+- [ ] `memcached`（连接/version 命令）
+- [ ] `imap` / `pop3`（登录/NOOP 轻量探测）
+- [ ] `udp`（端口可达性，超时/重试）
+- [ ] `websocket`（握手/可选消息回显断言）
+- [ ] `tcp` 扩展：TLS 握手信息（与 M04 联动，复用证书结果）
+- [ ] `docker` 扩展：容器健康状态/重启次数/内存上限检查（与 M08 联动）
+- [ ] 状态页：自定义 CSS 安全过滤、公开事故历史、可用率报表（N06/N07）
+- [ ] 公开地图/区域主题（Z05）
+- [ ] 通知模板占位符覆盖所有事件类型（N01）
+- [ ] 长尾通知 provider 全部 `[x]`（附录 A）
+- [ ] 长尾 Homepage widget 全部 `[x]`（附录 B）
