@@ -751,7 +751,8 @@ def incident_resolve(dedupe_key: str, ts: int | None = None, detail: str | None 
         conn.close()
 
 
-def incident_list(limit: int = 100, active_only: bool = False, kind: str = "", server_id: str = "") -> list[dict]:
+def incident_list(limit: int = 100, active_only: bool = False, kind: str = "", server_id: str = "",
+                  before_id: int = 0) -> list[dict]:
     limit = max(1, min(int(limit), 500))
     where, args = [], []
     if active_only:
@@ -762,9 +763,12 @@ def incident_list(limit: int = 100, active_only: bool = False, kind: str = "", s
     if server_id:
         where.append("server_id=?")
         args.append(server_id)
+    if before_id and before_id > 0:
+        where.append("id<?")
+        args.append(int(before_id))
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     args.append(limit)
-    return q(f"SELECT * FROM incidents {clause} ORDER BY (resolved_ts IS NULL) DESC, started_ts DESC LIMIT ?", tuple(args))
+    return q(f"SELECT * FROM incidents {clause} ORDER BY (resolved_ts IS NULL) DESC, started_ts DESC, id DESC LIMIT ?", tuple(args))
 
 
 def incident_summary() -> dict:
