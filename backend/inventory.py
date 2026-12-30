@@ -66,12 +66,16 @@ class UnitModel(Loose):
         return name
 
 
-NOTIFY_TYPES = ("webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy")
+NOTIFY_TYPES = ("webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy",
+                "slack", "discord", "teams", "googlechat", "gotify", "pushover", "pagerduty", "opsgenie", "matrix",
+                "mattermost", "rocketchat", "nextcloud", "pushbullet", "pushdeer", "wxpusher", "resend", "line")
 
 
 class NotificationModel(Loose):
     id: str = Field(pattern=ID_PAT)
-    type: Literal["webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy"] = "webhook"
+    type: Literal["webhook", "feishu", "wecom", "dingtalk", "email", "bark", "telegram", "serverchan", "pushplus", "ntfy",
+                  "slack", "discord", "teams", "googlechat", "gotify", "pushover", "pagerduty", "opsgenie", "matrix",
+                  "mattermost", "rocketchat", "nextcloud", "pushbullet", "pushdeer", "wxpusher", "resend", "line"] = "webhook"
     url: str = ""
     events: list[str] = Field(default_factory=list)
     headers: dict[str, str] = Field(default_factory=dict)
@@ -92,9 +96,12 @@ class NotificationModel(Loose):
     api_base: str = ""        # Telegram / Bark 可选自定义 API 根
     topic: str = ""           # ntfy topic（也可直接写在 url）
     group: str = ""           # Bark group
+    title_template: str = ""  # 可选通知标题模板，支持 {{site}} {{level}} {{kind}} {{message}} {{time}}
+    body_template: str = ""   # 可选通知正文模板
 
     @field_validator("id", "url", "smtp_host", "smtp_user", "smtp_pass", "smtp_from", "subject_prefix",
-                     "secret", "token", "chat_id", "api_base", "topic", "group", mode="before")
+                     "secret", "token", "chat_id", "api_base", "topic", "group",
+                     "title_template", "body_template", mode="before")
     @classmethod
     def _strip(cls, v: Any) -> str:
         return str(v or "").strip()
@@ -136,6 +143,20 @@ class NotificationModel(Loose):
         elif t == "pushplus":
             if not self.token:
                 raise ValueError("type=pushplus 需要 token")
+        elif t in ("slack", "discord", "teams", "googlechat", "mattermost", "rocketchat"):
+            if not self.url.startswith(("http://", "https://")):
+                raise ValueError(f"type={t} 需要 http(s) url")
+        elif t == "gotify":
+            if not (self.url or (self.api_base and self.token)):
+                raise ValueError("type=gotify 需要 url 或 api_base + token")
+        elif t in ("matrix", "nextcloud"):
+            if not (self.url.startswith(("http://", "https://")) and self.token and self.chat_id):
+                raise ValueError(f"type={t} 需要 url、token 与 chat_id（房间/会话 id）")
+        elif t in ("pushover", "pagerduty", "opsgenie", "pushbullet", "pushdeer", "wxpusher", "resend", "line"):
+            if not (self.token or self.url):
+                raise ValueError(f"type={t} 需要 token（或 webhook url）")
+            if t == "line" and not (self.token and self.chat_id):
+                raise ValueError("type=line 需要 channel access token 与 chat_id（用户/群组 id）")
         return self
 
     @field_validator("type", mode="before")
@@ -161,6 +182,99 @@ class NotificationModel(Loose):
         if not isinstance(v, dict):
             raise ValueError("headers 必须是映射")
         return {str(k): str(x) for k, x in v.items()}
+
+
+class NotifyGroupModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    name: str = ""
+    enabled: bool = True
+    hooks: list[str] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=lambda: ["*"])
+    servers: list[str] = Field(default_factory=lambda: ["*"])
+    kinds: list[str] = Field(default_factory=lambda: ["*"])
+    services: list[str] = Field(default_factory=lambda: ["*"])
+    escalate_after_minutes: int = Field(0, ge=0, le=1440)
+    escalate_hooks: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("notification_groups 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["name"] = str(d.get("name") or d["id"]).strip()
+        for key in ("hooks", "levels", "servers", "kinds", "services", "escalate_hooks"):
+            v = d.get(key)
+            if isinstance(v, str):
+                v = [x.strip() for x in v.split(",") if x.strip()]
+            if key in ("hooks", "escalate_hooks"):
+                v = v or []
+            if v is None:
+                v = ["*"] if key in ("levels", "servers", "kinds", "services") else []
+            if not isinstance(v, (list, tuple)):
+                raise ValueError(f"notification_groups.{key} 必须是列表")
+            d[key] = [str(x).strip() for x in v if str(x).strip()]
+        en = d.get("enabled", True)
+        d["enabled"] = en if isinstance(en, bool) else str(en).strip().lower() in ("1", "true", "yes", "on")
+        try:
+            d["escalate_after_minutes"] = int(d.get("escalate_after_minutes", 0) or 0)
+        except (TypeError, ValueError):
+            raise ValueError("escalate_after_minutes 必须是整数")
+        return d
+
+    @model_validator(mode="after")
+    def _check(self) -> "NotifyGroupModel":
+        if not self.hooks:
+            raise ValueError("notification_groups.hooks 不能为空")
+        return self
+
+
+class StatusPageModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    slug: str = ""
+    title: str = ""
+    description: str = ""
+    logo: str = ""
+    services: list[str] = Field(default_factory=lambda: ["*"])
+    show_incidents: bool = False
+    custom_css: str = ""
+    enabled: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("status_pages 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or d.get("slug") or "").strip()
+        slug = str(d.get("slug") or d["id"]).strip().lower()
+        d["slug"] = slug
+        d["title"] = str(d.get("title") or d.get("name") or d["slug"]).strip()
+        d["description"] = str(d.get("description") or "").strip()
+        d["logo"] = str(d.get("logo") or "").strip()
+        for key in ("services",):
+            v = d.get(key)
+            if isinstance(v, str):
+                v = [x.strip() for x in v.split(",") if x.strip()]
+            if v is None:
+                v = ["*"]
+            if not isinstance(v, (list, tuple)) or not v:
+                raise ValueError("status_pages.services 必须是服务 id 列表或 ['*']")
+            d[key] = [str(x).strip() for x in v if str(x).strip()]
+        for key in ("show_incidents", "enabled"):
+            v = d.get(key, key == "enabled")
+            d[key] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
+        d["custom_css"] = str(d.get("custom_css") or "")[:4000]
+        return d
+
+    @model_validator(mode="after")
+    def _check(self) -> "StatusPageModel":
+        if not re.match(r"^[a-z0-9][a-z0-9-]{1,31}$", self.slug or ""):
+            raise ValueError("status_pages.slug 需为 2-32 位小写字母/数字/连字符")
+        if self.logo and not self.logo.startswith(("http://", "https://", "/")):
+            raise ValueError("status_pages.logo 必须是 http(s) 地址或站内路径")
+        return self
 
 
 class ServiceModel(Loose):
@@ -821,6 +935,24 @@ class Inventory:
             raise ValueError("inventory.certificates 必须是域名（字符串）列表")
         data["certificates"] = [c.strip() for c in certs]
         data["notifications"] = self._notifications(data.get("notifications"))
+        hook_ids = {h.get("id") for h in data["notifications"]}
+        raw_groups = data.get("notification_groups") or []
+        if not isinstance(raw_groups, list):
+            raise ValueError("inventory.notification_groups 必须是列表")
+        groups, seen_g = [], set()
+        for raw_g in raw_groups:
+            try:
+                g = NotifyGroupModel.model_validate(raw_g).model_dump()
+            except ValidationError as e:
+                raise _clean_error(e, "notification_groups") from None
+            if g["id"] in seen_g:
+                raise ValueError(f"notification_groups id 重复：{g['id']}")
+            seen_g.add(g["id"])
+            for hid in list(g["hooks"]) + list(g["escalate_hooks"]):
+                if hid not in hook_ids:
+                    raise ValueError(f"notification_groups {g['id']}: 引用了不存在的通知渠道 {hid}")
+            groups.append(g)
+        data["notification_groups"] = groups
         if "alerts" not in data or data.get("alerts") is None:
             raw_alerts: Any = DEFAULT_ALERTS
         else:
@@ -913,6 +1045,35 @@ class Inventory:
                     raise ValueError(f"probes {pr['id']}: source {src} 不存在")
             probes.append(pr)
         data["probes"] = probes
+        # 公开状态页与标签样式
+        raw_pages = data.get("status_pages") or []
+        if not isinstance(raw_pages, list):
+            raise ValueError("inventory.status_pages 必须是列表")
+        pages, seen_pg = [], set()
+        all_service_ids = {svc["id"] for s in servers for svc in s.get("services", [])}
+        for raw_pg in raw_pages:
+            try:
+                pg = StatusPageModel.model_validate(raw_pg).model_dump()
+            except ValidationError as e:
+                raise _clean_error(e, "status_pages") from None
+            if pg["id"] in seen_pg or any(x["slug"] == pg["slug"] for x in pages):
+                raise ValueError(f"status_pages id/slug 重复：{pg['id']}")
+            seen_pg.add(pg["id"])
+            for sid in pg["services"]:
+                if sid != "*" and sid not in all_service_ids:
+                    raise ValueError(f"status_pages {pg['id']}: 服务 {sid} 不存在")
+            pages.append(pg)
+        data["status_pages"] = pages
+        raw_ts = data.get("tag_styles") or {}
+        if not isinstance(raw_ts, dict):
+            raise ValueError("inventory.tag_styles 必须是 标签→颜色 映射")
+        ts_out = {}
+        for k, v in raw_ts.items():
+            col = str(v or "").strip()
+            if not re.match(r"^#[0-9a-fA-F]{6}$", col):
+                raise ValueError(f"tag_styles {k}: 颜色必须是 #RRGGBB")
+            ts_out[str(k).strip()] = col
+        data["tag_styles"] = ts_out
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)
@@ -994,6 +1155,19 @@ class Inventory:
 
     def alert_rules(self, include_disabled: bool = False) -> list[dict]:
         return [a for a in self.data.get("alerts", []) if include_disabled or a.get("enabled", True)]
+
+    def notify_groups(self, include_disabled: bool = False) -> list[dict]:
+        return [g for g in self.data.get("notification_groups", []) if include_disabled or g.get("enabled", True)]
+
+    def status_pages(self, include_disabled: bool = True) -> list[dict]:
+        return [pg for pg in self.data.get("status_pages", []) if include_disabled or pg.get("enabled", True)]
+
+    def status_page(self, slug: str) -> dict | None:
+        slug = str(slug or "").strip().lower()
+        return next((pg for pg in self.data.get("status_pages", []) if pg.get("slug") == slug), None)
+
+    def tag_styles(self) -> dict[str, str]:
+        return dict(self.data.get("tag_styles") or {})
 
     def probe_rules(self, include_disabled: bool = False) -> list[dict]:
         return [p for p in self.data.get("probes", []) if include_disabled or p.get("enabled", True)]

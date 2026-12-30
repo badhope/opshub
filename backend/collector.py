@@ -142,9 +142,67 @@ class Collector:
         if row:
             return
         event = {"ts": ts, "level": level, "kind": kind, "message": message,
-                 "server_id": server_id, "service_key": service_key}
+                 "server_id": server_id, "service_key": service_key, "rule_id": rule_id or ""}
         db.add_event(level, kind, message, server_id=server_id, service_key=service_key, ts=ts)
         self._dispatch_notifications(event)
+
+    @staticmethod
+    def _group_matches(group: dict, event: dict) -> bool:
+        def hit(vals: list, cur: str) -> bool:
+            if not vals or "*" in vals:
+                return True
+            return cur in vals
+        svc = str(event.get("service_key") or "")
+        svc_ids = {svc, svc.split("/")[-1]} if svc else {""}
+        if not hit(group.get("levels") or ["*"], str(event.get("level") or "")):
+            return False
+        if not hit(group.get("servers") or ["*"], str(event.get("server_id") or "")):
+            return False
+        if not hit(group.get("kinds") or ["*"], str(event.get("kind") or "")):
+            return False
+        services = group.get("services") or ["*"]
+        if "*" not in services and not (svc_ids & set(services)):
+            return False
+        return True
+
+    async def _send_hook_logged(self, hook: dict, payload: dict, event: dict) -> bool:
+        """发送并记录 notification_logs；失败重试最多 3 次（短退避，避免阻塞事件循环）。"""
+        ts0 = time.time()
+        ok, detail, attempts = False, "", 0
+        for attempt in range(3):
+            attempts = attempt + 1
+            try:
+                assert self._client is not None
+                ok, detail = await notify.send_hook(self._client, hook, payload)
+            except Exception as e:
+                ok, detail = False, str(getattr(e, "detail", e))[:120]
+            if ok:
+                break
+            if attempt < 2:
+                await asyncio.sleep(0.25 * (2 ** attempt))
+        dur = int((time.time() - ts0) * 1000)
+        ev = payload.get("event") or event or {}
+        db.notification_log_add(str(hook.get("id") or ""), str(hook.get("type") or ""),
+                                str(ev.get("kind") or ""), str(ev.get("level") or ""),
+                                str(ev.get("message") or ""), int(ev.get("ts") or time.time()),
+                                ok, attempts, detail, dur)
+        if not ok:
+            logger.warning("通知渠道 %s 发送失败（%s 次）：%s", hook.get("id"), attempts, detail)
+        return ok
+
+    async def _escalate_group(self, group: dict, payload: dict, event: dict) -> None:
+        minutes = int(group.get("escalate_after_minutes") or 0)
+        if minutes <= 0:
+            return
+        await asyncio.sleep(minutes * 60)
+        if not db.incident_active_any(str(event.get("server_id") or ""), str(event.get("service_key") or ""),
+                                      str(event.get("rule_id") or "")):
+            return
+        hooks = {h.get("id"): h for h in (self.inv.data.get("notifications") or [])}
+        for hid in group.get("escalate_hooks") or []:
+            hook = hooks.get(hid)
+            if hook:
+                await self._send_hook_logged(hook, payload, event)
 
     def _dispatch_notifications(self, event: dict) -> None:
         if self._client is None:
@@ -156,15 +214,38 @@ class Collector:
         if self.inv.quiet_hours_active(ts, event.get("level")):
             logger.info("notification suppressed by quiet_hours: %s %s", event.get("kind"), event.get("message"))
             return
-        hooks = notify.matching_hooks(self.inv.data, event["kind"])
-        if not hooks:
+        if db.silence_active(str(event.get("rule_id") or ""), str(event.get("server_id") or ""),
+                             str(event.get("service_key") or ""), ts):
+            logger.info("notification suppressed by silence: %s %s", event.get("kind"), event.get("message"))
+            return
+        groups = self.inv.notify_groups()
+        if groups:
+            matched = [g for g in groups if self._group_matches(g, event)]
+            if not matched:
+                return
+            hook_map = {h.get("id"): h for h in (self.inv.data.get("notifications") or []) if h.get("enabled", True)}
+            hooks, seen = [], set()
+            for g in matched:
+                for hid in g.get("hooks") or []:
+                    if hid in hook_map and hid not in seen:
+                        seen.add(hid)
+                        hooks.append(hook_map[hid])
+        else:
+            matched = []
+            hooks = notify.matching_hooks(self.inv.data, event["kind"])
+        if not hooks and not matched:
             return
         site_name = (self.inv.data.get("site") or {}).get("name", "OpsHub")
         payload = notify.build_payload(site_name, event)
         for hook in hooks:
-            task = asyncio.create_task(notify.send_webhook(self._client, hook, payload))
+            task = asyncio.create_task(self._send_hook_logged(hook, payload, event))
             self._notify_tasks.add(task)
             task.add_done_callback(self._notify_tasks.discard)
+        for g in matched:
+            if g.get("escalate_after_minutes") and g.get("escalate_hooks"):
+                task = asyncio.create_task(self._escalate_group(g, payload, event))
+                self._notify_tasks.add(task)
+                task.add_done_callback(self._notify_tasks.discard)
 
     # ---------- 服务器指标 ----------
     async def collect_server(self, server: dict) -> None:

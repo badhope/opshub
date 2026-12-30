@@ -3,7 +3,7 @@
   'use strict';
   const $ = s => document.querySelector(s);
   const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const safeUrl = v => { try { const u = new URL(String(v || ''), location.origin); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch (e) { return ''; } };
+  const safeUrl = v => { try { if (!v) return ''; const u = new URL(String(v), location.origin); return /^https?:$/.test(u.protocol) ? u.href : ''; } catch (e) { return ''; } };
   function clock(ts) { if (!ts) return '—'; const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
   function fmtTime(ts) { if (!ts) return '—'; const d = new Date(ts * 1000); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
   function pct(v) { return v == null ? '—' : Number(v).toFixed(1).replace(/\.0$/, ''); }
@@ -23,10 +23,33 @@
     }).join('');
   }
 
+  const SLUG = (function () { const m = location.pathname.match(/^\/status\/([a-z0-9-]{2,32})\/?$/); return m ? m[1] : ''; })();
+
+  function applyPage(page, site) {
+    const descEl = $('#sp-page-desc');
+    const brandImg = document.querySelector('.sp-brand img');
+    if (!page) {
+      document.title = `服务状态 · ${site}`;
+      $('#sp-site').textContent = site;
+      if (descEl) { descEl.hidden = true; descEl.textContent = ''; }
+      return;
+    }
+    document.title = `${page.title || '服务状态'} · ${site}`;
+    $('#sp-site').textContent = page.title || site;
+    if (descEl) { descEl.hidden = !(page.description || ''); descEl.textContent = page.description || ''; }
+    const logo = safeUrl(page.logo) || (String(page.logo || '').startsWith('/') ? String(page.logo) : '');
+    if (brandImg && logo) brandImg.src = logo;
+    if (page.custom_css) {
+      let st = document.getElementById('sp-page-style');
+      if (!st) { st = document.createElement('style'); st.id = 'sp-page-style'; document.head.appendChild(st); }
+      st.textContent = page.custom_css;
+    }
+  }
+
   function render(data) {
     const site = (data.site && data.site.name) || 'OpsHub';
-    document.title = `服务状态 · ${site}`;
-    $('#sp-site').textContent = site;
+    const page = data.page || null;
+    applyPage(page, site);
     const sm = data.summary || {};
     const overall = $('#sp-overall');
     const statusMap = {
@@ -55,6 +78,17 @@
        <span class="sp-stat"><b>${sm.ok || 0}</b> 当前正常</span>
        <span class="sp-stat"><b>${avg == null ? '—' : pct(avg) + '%'}</b> 平均 24h 可用率</span>`;
     $('#sp-updated').textContent = '更新于 ' + fmtTime(data.ts);
+    const incSec = $('#sp-incidents-sec'), incBox = $('#sp-incidents');
+    if (incSec && incBox) {
+      const incs = data.incidents || [];
+      incSec.hidden = !(page && page.show_incidents);
+      incBox.innerHTML = incs.map(it => {
+        const active = !it.resolved_ts;
+        const dot = it.level === 'critical' ? 'bad' : it.level === 'warning' ? 'warn' : 'ok';
+        const dur = active ? '进行中' : `已恢复 · ${fmtTime(it.resolved_ts)}`;
+        return `<div class="sp-inc-row"><span class="dot ${dot}"></span><div><b>${esc(it.title)}</b><span>开始于 ${fmtTime(it.started_ts)} · ${esc(dur)}</span></div></div>`;
+      }).join('') || '<div class="sp-empty" style="padding:18px">暂无公开事故记录</div>';
+    }
     const box = $('#sp-services');
     if (!svcs.length) {
       box.innerHTML = `<div class="sp-empty">暂未公开服务状态<br><span style="color:var(--faint);font-size:12px">管理员可以在 inventory.yml 中为服务设置 <code>public: true</code></span></div>`;
@@ -75,6 +109,7 @@
         <div class="sp-metrics">
           <div class="sp-metric"><div class="k">24H UPTIME</div><div class="v">${pct(s.uptime_24h)}${s.uptime_24h == null ? '' : '<small>%</small>'}</div></div>
           <div class="sp-metric"><div class="k">7D UPTIME</div><div class="v">${pct(s.uptime_7d)}${s.uptime_7d == null ? '' : '<small>%</small>'}</div></div>
+          <div class="sp-metric"><div class="k">90D UPTIME</div><div class="v">${pct(s.uptime_90d)}${s.uptime_90d == null ? '' : '<small>%</small>'}</div></div>
           <div class="sp-metric"><div class="k">LATENCY</div><div class="v">${s.latency_ms != null ? s.latency_ms + '<small>ms</small>' : '—'}</div></div>
         </div>
         <div class="sp-card-foot"><span>${maint ? '维护窗口生效中 · 仍会记录真实探测状态' : ok ? '最近探测 ' + (s.latency_ms != null ? s.latency_ms + ' ms · ' : '') + (s.ts ? clock(s.ts) : '—') : (bad ? '当前异常 · ' + (s.status_code ? 'HTTP ' + s.status_code : '探测失败') : '等待首次探测')}</span>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">访问服务 <span aria-hidden="true">↗</span></a>` : ''}</div>
@@ -84,7 +119,7 @@
 
   async function load() {
     try {
-      const res = await fetch('/api/public/status', { cache: 'no-store' });
+      const res = await fetch('/api/public/status' + (SLUG ? '?page=' + encodeURIComponent(SLUG) : ''), { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       render(await res.json());
     } catch (e) {

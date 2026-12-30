@@ -310,3 +310,30 @@ servers:
     quick_commands:
       - label: 磁盘占用
         cmd: df -h / | tail -1
+
+
+# v1.21.0：通知路由组示例（可选；不配置时按 notifications[].events 原逻辑匹配）
+# notification_groups:
+#   - id: critical-team
+#     name: 核心告警组
+#     hooks: [ops-webhook]
+#     levels: [critical, warning]
+#     servers: ["*"]
+#     kinds: [service_down, server_down, resource_alert]
+#     escalate_after_minutes: 15
+#     escalate_hooks: [ops-webhook]
+
+# v1.21.0：多公开状态页示例（可选）
+# status_pages:
+#   - id: public
+#     title: 服务状态
+#     description: 仅展示公开服务
+#     services: ["*"]            # 或服务 id/key 白名单
+#     show_incidents: true
+#     custom_css: ""             # 仅保留纯 CSS，服务端剥离标签
+#     enabled: true
+
+# v1.21.0：标签颜色（可选）
+# tag_styles:
+#   prod: "#e11d48"
+#   web: "#0f766e"

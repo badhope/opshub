@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#eef2f4">
   <title>服务状态 · OpsHub</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/status.css?v=1.20.0">
+  <link rel="stylesheet" href="/static/status.css?v=1.21.0">
 </head>
 <body>
   <header class="sp-top">
@@ -22,6 +22,7 @@
       <div class="sp-eyebrow">OBSERVATORY · LIVE STATUS</div>
       <div class="sp-overall" id="sp-overall"><span class="dot"></span><span>正在读取服务状态…</span></div>
       <p class="sp-sub" id="sp-sub">正在连接观测台</p>
+      <p class="sp-page-desc" id="sp-page-desc" hidden></p>
       <div class="sp-stats" id="sp-stats"></div>
     </section>
 
@@ -35,6 +36,11 @@
       <div class="sp-grid" id="sp-services">
         <div class="sp-empty">正在加载…</div>
       </div>
+    </section>
+
+    <section class="sp-section" id="sp-incidents-sec" hidden>
+      <div class="sp-sec-head"><h2>近期事故</h2><span class="sp-updated">仅展示公开状态页启用的历史记录</span></div>
+      <div class="sp-incidents" id="sp-incidents"></div>
     </section>
 
     <section class="sp-legend" aria-label="图例">
@@ -51,6 +57,6 @@
     <span>只读状态页，不包含任何服务器地址或内部配置</span>
   </footer>
 
-  <script src="/static/status.js?v=1.20.0"></script>
+  <script src="/static/status.js?v=1.21.0"></script>
 </body>
 </html>

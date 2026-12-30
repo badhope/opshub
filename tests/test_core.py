@@ -1323,3 +1323,151 @@ def test_v120_redis_probe_and_interval(tmp_path, fresh_db, monkeypatch):
     monkeypatch.setattr(col, "check_service", fake_check)
     asyncio.run(col.check_health())
     assert called == ["b"]
+
+
+def test_v121_notify_templates_and_new_channels(tmp_path, fresh_db):
+    db.ex("DELETE FROM incidents")
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "site:\n  name: 测试站\n"
+        "servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+        "    services:\n      - {id: web, name: Web, health_url: 'http://127.0.0.1:1', public: true}\n"
+        "      - {id: api, name: API, health_url: 'http://127.0.0.1:1', public: true}\n"
+        "notifications:\n"
+        "  - {id: n1, type: slack, url: 'https://hooks.slack.example/x', events: [service_down], title_template: '[{{level}}] {{site}} · {{service_key}}', body_template: '{{message}} @ {{time}}'}\n"
+        "  - {id: n2, type: discord, url: 'https://discord.example/api/webhooks/1/x', events: [service_down]}\n"
+        "  - {id: n3, type: gotify, api_base: 'https://gotify.example', token: 'tok123', events: [service_down]}\n"
+        "  - {id: n4, type: pagerduty, token: 'routing-key', events: [service_down]}\n"
+        "notification_groups:\n"
+        "  - id: g1\n    name: 关键组\n    hooks: [n1, n3]\n    levels: [critical, warning]\n    servers: [s1]\n"
+        "    escalate_after_minutes: 5\n    escalate_hooks: [n2]\n"
+        "  - id: g2\n    hooks: [n2]\n    levels: [info]\n"
+        "status_pages:\n"
+        "  - id: demo\n    title: 演示状态\n    description: 仅演示服务\n    services: [web]\n    show_incidents: true\n    custom_css: 'body{color:red}</style><script>x</script>'\n"
+        "  - id: hidden\n    enabled: false\n"
+        "tag_styles:\n  prod: '#e11d48'\n", encoding="utf-8")
+    inv = inventory.Inventory(p)
+    assert inv.status_page("demo")["title"] == "演示状态"
+    assert inv.status_page("hidden")["enabled"] is False
+    assert inv.notify_groups()[0]["id"] == "g1" and len(inv.notify_groups()) == 2
+    assert inv.tag_styles()["prod"] == "#e11d48"
+    assert "slack" in notify.TYPE_LABELS and "wxpusher" in notify.TYPE_LABELS and "line" in notify.TYPE_LABELS
+    payload = notify.build_payload("测试站", {"ts": 1700000000, "level": "warning", "kind": "service_down",
+                                            "message": "Web 挂了", "server_id": "s1", "service_key": "s1/web"})
+    slack = inv.data["notifications"][0]
+    title, body = notify._text_body(payload, slack)
+    assert title == "[warning] 测试站 · s1/web" and "Web 挂了 @ " in body
+    assert notify.format_payload(slack, payload)["text"].startswith("*[warning]")
+    assert "content" in notify.format_payload(inv.data["notifications"][1], payload)
+    desc = notify.describe_hooks(inv.data)
+    assert desc[0]["title_template"] and desc[2]["target"].startswith("gotify://")
+    # 状态页按页面筛选 + 公开事故 + CSS 净化
+    db.init_db()
+    db.incident_open("service_down", "s1/web:down", "Web 故障", "warning", "s1", "s1/web")
+    col = collector.Collector(inv)
+    page = status.build_public_status(inv, col, "demo")
+    assert page is not None and [s["name"] for s in page["services"]] == ["Web"]
+    assert page["page"]["title"] == "演示状态" and len(page["incidents"]) == 1
+    assert "</style" not in page["page"]["custom_css"] and "<" not in page["page"]["custom_css"]
+    assert status.build_public_status(inv, col, "hidden") is None and status.build_public_status(inv, col, "nope") is None
+
+
+def test_v121_silence_logs_groups_retry(tmp_path, fresh_db, monkeypatch):
+    import time as _t
+    for t in ("notification_logs", "silences", "incidents"):
+        db.ex(f"DELETE FROM {t}")
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "site:\n  name: 测试站\n"
+        "servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+        "notifications:\n"
+        "  - {id: n1, type: webhook, url: 'https://example.com/hook', events: [service_down]}\n"
+        "  - {id: n2, type: webhook, url: 'https://example.com/hook2', events: [service_down]}\n"
+        "notification_groups:\n  - id: g1\n    hooks: [n1]\n    levels: [warning]\n", encoding="utf-8")
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    col._client = object()
+    sent, attempts = [], []
+
+    async def fake_send(client, hook, payload):
+        attempts.append(hook["id"])
+        if len(attempts) == 1:
+            return False, "temporary error"
+        sent.append((hook["id"], payload["event"]["kind"]))
+        return True, "ok"
+
+    monkeypatch.setattr(notify, "send_hook", fake_send)
+    ev = {"ts": int(_t.time()), "level": "warning", "kind": "service_down", "message": "服务异常",
+          "server_id": "s1", "service_key": "s1/web", "rule_id": "service-down"}
+
+    async def run():
+        col._dispatch_notifications(ev)
+        if col._notify_tasks:
+            await asyncio.gather(*list(col._notify_tasks))
+    asyncio.run(run())
+    assert sent == [("n1", "service_down")] and attempts == ["n1", "n1"]
+    logs = db.notification_logs()
+    assert len(logs) == 1 and logs[0]["ok"] == 1 and logs[0]["attempts"] == 2
+    # 静默生效：不再发送、不写新日志
+    until = int(_t.time()) + 3600
+    sid = db.silence_add("service-down", "s1", "", until, "admin", "维护")
+    assert db.silence_active("service-down", "s1", "s1/web") is True
+    asyncio.run(run())
+    assert len(db.notification_logs()) == 1
+    assert db.silence_list()[0]["id"] == sid
+    assert db.silence_active("other-rule", "s1", "", int(_t.time()) + 7200) is False
+    # 手动确认 / 恢复 / 活跃检查
+    iid = db.incident_open("service_down", "s1/web:down", "Web 故障", "warning", "s1", "s1/web", "service-down")
+    assert db.incident_ack(iid, "alice", "已知晓") is True
+    assert db.incident_get(iid)["acked"] == 1 and db.incident_get(iid)["ack_by"] == "alice"
+    assert db.incident_manual_resolve(iid, "alice", "已修复") is True
+    assert db.incident_manual_resolve(iid, "alice", "重复") is False
+    assert db.incident_active_any("s1", "s1/web", "service-down") is False
+
+
+def test_v121_api_incident_actions_exports_and_status_slug(tmp_path, fresh_db, monkeypatch):
+    import time as _t
+    for t in ("notification_logs", "silences", "incidents"):
+        db.ex(f"DELETE FROM {t}")
+    from fastapi.testclient import TestClient
+    import app as app_mod
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "site:\n  name: 测试站\n"
+        "servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+        "    services:\n      - {id: web, name: Web, health_url: 'http://127.0.0.1:1', public: true}\n"
+        "status_pages:\n  - {id: demo, title: 演示状态页, services: [web], show_incidents: true}\n", encoding="utf-8")
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    monkeypatch.setattr(app_mod, "inv", inv)
+    monkeypatch.setattr(app_mod, "coll", col)
+    monkeypatch.setattr(app_mod, "SECURE_COOKIES", False)
+    db.ex("INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,?,?)",
+          ("admin121", auth.hash_password("admin-pass-123"), "admin", 1, int(_t.time())))
+    iid = db.incident_open("service_down", "s1/web:down", "Web 故障", "warning", "s1", "s1/web", "service-down")
+    c = TestClient(app_mod.app)
+    assert c.post("/api/login", json={"username": "admin121", "password": "admin-pass-123"}).status_code == 200
+    c.headers.update({"X-CSRF-Token": c.get("/api/me").json()["csrf_token"]})
+    r = c.post(f"/api/incidents/{iid}/ack", json={"note": "处理中"})
+    assert r.status_code == 200 and r.json()["incident"]["acked"] == 1
+    r = c.post(f"/api/incidents/{iid}/silence", json={"minutes": 30, "note": "发布窗口"})
+    assert r.status_code == 200 and r.json()["silence_id"] > 0
+    assert len(c.get("/api/notifications").json()["silences"]) == 1
+    r = c.post(f"/api/incidents/{iid}/resolve", json={"note": "已恢复"})
+    assert r.status_code == 200 and r.json()["incident"]["resolved_ts"] is not None
+    assert c.post(f"/api/incidents/{iid}/resolve", json={}).status_code == 400
+    assert c.post("/api/incidents/9999/ack", json={}).status_code == 404
+    # 模板预览 / 导出 / 静默解除
+    r = c.post("/api/notifications/template-preview", json={"title_template": "{{level}} {{site}}", "body_template": "{{message}}"})
+    assert r.status_code == 200 and r.json()["title"].startswith("warning 测试站")
+    for kind, ctype in (("incidents", "告警"), ("events", "事件"), ("audit", "操作")):
+        r = c.get(f"/api/export/{kind}")
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv") and "ts" in r.text
+    assert c.get("/api/export/nope").status_code == 404
+    assert c.get("/api/services").json()["tag_styles"] == {}
+    # 多状态页公开访问（无需登录）
+    pub = TestClient(app_mod.app)
+    assert pub.get("/status/demo").status_code == 200 and "服务状态" in pub.get("/status/demo").text
+    r = pub.get("/api/public/status?page=demo")
+    assert r.status_code == 200 and r.json()["page"]["title"] == "演示状态页" and r.json()["incidents"][0]["title"] == "Web 故障"
+    assert pub.get("/api/public/status?page=nope").status_code == 404

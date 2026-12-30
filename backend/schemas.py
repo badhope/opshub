@@ -101,3 +101,17 @@ class BatchContainerItem(BaseModel):
 class BatchContainersIn(BaseModel):
     items: list[BatchContainerItem] = Field(min_length=1, max_length=100)
     confirm: str = ""
+
+
+class NoteIn(BaseModel):
+    note: str = ""
+
+
+class SilenceIn(BaseModel):
+    minutes: StrictInt = 60
+    note: str = ""
+
+
+class TemplatePreviewIn(BaseModel):
+    title_template: str = ""
+    body_template: str = ""

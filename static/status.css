@@ -145,3 +145,11 @@ a { color: inherit; text-decoration: none; }
 .sp-card.maint { border-color: rgba(227, 161, 38, .28); }
 .sp-heartbeat .hb.partial { background: #e3a126; }
 .sp-legend .hb.partial { background: #e3a126; }
+
+/* v1.21.0：多状态页描述与公开事故历史 */
+.sp-page-desc { max-width: 680px; margin: 10px auto 0; color: var(--muted, #647a86); font-size: 13px; line-height: 1.7; text-align: center; white-space: pre-line; }
+.sp-incidents { display: flex; flex-direction: column; gap: 8px; }
+.sp-inc-row { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid rgba(12, 29, 40, .08); border-radius: 12px; background: rgba(255, 255, 255, .72); }
+.sp-inc-row .dot { margin-top: 5px; flex: 0 0 auto; }
+.sp-inc-row b { display: block; font-size: 13px; color: var(--ink, #122a36); font-weight: 600; }
+.sp-inc-row span:last-child { display: block; margin-top: 3px; font-family: "DejaVu Sans Mono", monospace; font-size: 10.5px; color: var(--faint, #7d919b); }

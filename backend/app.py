@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import csv
 import hmac
+import io
 import json
 import os
 import re
@@ -34,7 +36,7 @@ import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.20.0"
+VERSION = "1.21.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -437,8 +439,11 @@ async def api_site():
 
 
 @app.get("/api/public/status")
-async def api_public_status():
-    return status_mod.build_public_status(get_inv(), get_coll())
+async def api_public_status(page: str = ""):
+    data = status_mod.build_public_status(get_inv(), get_coll(), page_slug=page)
+    if data is None:
+        raise HTTPException(status_code=404, detail="状态页不存在")
+    return data
 
 
 @app.api_route("/api/push/{token}", methods=["GET", "POST"])
@@ -754,7 +759,38 @@ async def api_stacks(sid: str, ses: dict = Depends(require_session)):
 
 @app.get("/api/notifications")
 async def api_notifications(ses: dict = Depends(require_session)):
-    return {"notifications": notify.describe_hooks(get_inv().data), "site": site_info()["name"]}
+    return {"notifications": notify.describe_hooks(get_inv().data), "site": site_info()["name"],
+            "groups": get_inv().notify_groups(include_disabled=True), "logs": db.notification_logs(60),
+            "silences": db.silence_list(active_only=False)}
+
+
+@app.post("/api/notifications/template-preview")
+async def api_notification_template_preview(body: schemas.TemplatePreviewIn, ses: dict = Depends(require_csrf_operator)):
+    payload = notify.build_payload(site_info()["name"], {
+        "ts": int(time.time()), "level": "warning", "kind": "service_down",
+        "message": "服务异常：示例服务（HTTP 503）", "server_id": "edge", "service_key": "edge/web", "rule_id": "",
+    })
+    hook = {"title_template": body.title_template, "body_template": body.body_template}
+    title, text = notify._text_body(payload, hook)
+    return {"title": title, "body": text}
+
+
+@app.post("/api/notifications/logs/{log_id}/retry")
+async def api_notification_log_retry(log_id: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    log = db.notification_log_get(log_id)
+    if not log:
+        raise HTTPException(status_code=404, detail="通知记录不存在")
+    hook = next((h for h in (get_inv().data.get("notifications") or []) if h.get("id") == log["hook_id"]), None)
+    if not hook:
+        raise HTTPException(status_code=404, detail="通知渠道已不存在")
+    payload = notify.build_payload(site_info()["name"], {
+        "ts": int(time.time()), "level": log.get("level") or "info", "kind": log.get("event_kind") or "retry",
+        "message": log.get("message") or "通知重试", "server_id": None, "service_key": None,
+    })
+    ts0 = time.time()
+    ok, detail = await get_coll()._send_hook_logged(hook, payload, payload["event"])
+    db.add_audit(ses["username"], "重试通知", f"{log['hook_id']} / #{log_id}", detail[:300], client_ip(request))
+    return {"ok": ok, "detail": detail, "duration_ms": int((time.time() - ts0) * 1000)}
 
 
 @app.post("/api/notifications/{hid}/test")
@@ -809,7 +845,7 @@ async def api_services(ses: dict = Depends(require_session)):
         item["heartbeats"] = st["heartbeats"]
         item["public"] = bool(svc.get("public"))
         out.append(item)
-    return {"services": out, "ts": now}
+    return {"services": out, "ts": now, "tag_styles": get_inv().tag_styles()}
 
 
 @app.get("/api/alerts")
@@ -834,6 +870,116 @@ async def api_incidents(limit: int = 100, active_only: bool = False, kind: str =
     limit = max(1, min(limit, 500))
     return {"incidents": db.incident_list(limit=limit, active_only=active_only, kind=kind, server_id=server_id),
             "summary": db.incident_summary(), "ts": int(time.time())}
+
+
+@app.post("/api/incidents/{iid}/ack")
+async def api_incident_ack(iid: int, body: schemas.NoteIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    inc = db.incident_get(iid)
+    if not inc:
+        raise HTTPException(status_code=404, detail="告警不存在")
+    db.incident_ack(iid, ses["username"], body.note)
+    db.add_audit(ses["username"], "确认告警", inc.get("title") or f"#{iid}", body.note[:200], client_ip(request), inc.get("server_id"))
+    return {"ok": True, "incident": db.incident_get(iid)}
+
+
+@app.post("/api/incidents/{iid}/resolve")
+async def api_incident_resolve(iid: int, body: schemas.NoteIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    inc = db.incident_get(iid)
+    if not inc:
+        raise HTTPException(status_code=404, detail="告警不存在")
+    if inc.get("resolved_ts") is not None:
+        raise HTTPException(status_code=400, detail="告警已恢复")
+    ok = db.incident_manual_resolve(iid, ses["username"], body.note)
+    if not ok:
+        raise HTTPException(status_code=400, detail="告警已恢复")
+    db.add_audit(ses["username"], "手动恢复告警", inc.get("title") or f"#{iid}", body.note[:200], client_ip(request), inc.get("server_id"))
+    return {"ok": True, "incident": db.incident_get(iid)}
+
+
+@app.post("/api/incidents/{iid}/silence")
+async def api_incident_silence(iid: int, body: schemas.SilenceIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    inc = db.incident_get(iid)
+    if not inc:
+        raise HTTPException(status_code=404, detail="告警不存在")
+    minutes = max(1, min(1440, int(body.minutes)))
+    until = int(time.time()) + minutes * 60
+    rule_key = inc.get("rule_id") or inc.get("dedupe_key") or f"incident:{iid}"
+    sid = db.silence_add(rule_key, inc.get("server_id") or "", inc.get("service_key") or "", until,
+                         ses["username"], body.note or inc.get("title") or "")
+    db.add_audit(ses["username"], "临时静默告警", inc.get("title") or f"#{iid}", f"{minutes} 分钟",
+                 client_ip(request), inc.get("server_id"))
+    return {"ok": True, "silence_id": sid, "until_ts": until}
+
+
+@app.get("/api/silences")
+async def api_silences(ses: dict = Depends(require_session)):
+    return {"silences": db.silence_list(active_only=False), "ts": int(time.time())}
+
+
+@app.delete("/api/silences/{sid}")
+async def api_silence_delete(sid: int, request: Request, ses: dict = Depends(require_csrf_operator)):
+    row = db.q1("SELECT * FROM silences WHERE id=?", (sid,))
+    if not row:
+        raise HTTPException(status_code=404, detail="静默规则不存在")
+    db.ex("DELETE FROM silences WHERE id=?", (sid,))
+    db.add_audit(ses["username"], "解除静默", f"#{sid}", row.get("rule_id") or "", client_ip(request), row.get("server_id"))
+    return {"ok": True}
+
+
+def _csv_export(rows: list[dict], columns: list[str], filename: str) -> Response:
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    w = csv.DictWriter(buf, fieldnames=columns, extrasaction="ignore")
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: r.get(k) for k in columns})
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+@app.get("/api/export/{kind}")
+async def api_export(kind: str, request: Request, limit: int = 1000, fmt: str = "csv", since: int = 0,
+                     level: str = "", server_id: str = "", ses: dict = Depends(require_operator)):
+    """审计 / 事件 / 告警历史导出：支持时间、级别、服务器筛选与 CSV/JSON。"""
+    limit = max(1, min(int(limit), 5000))
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    where, args = [], []
+    if since > 0:
+        where.append("ts>=?")
+        args.append(int(since))
+    if server_id and kind in ("events", "audit", "incidents"):
+        where.append("server_id=?")
+        args.append(server_id)
+    if level and kind in ("events", "incidents"):
+        where.append("level=?")
+        args.append(level)
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    if kind == "audit":
+        cols = ["ts", "username", "action", "target", "detail", "ip", "server_id"]
+        rows = db.q(f"SELECT {', '.join(cols)} FROM audit{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit,))
+    elif kind == "events":
+        cols = ["ts", "level", "kind", "message", "server_id", "service_key"]
+        rows = db.q(f"SELECT {', '.join(cols)} FROM events{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit,))
+        if level:
+            pass
+    elif kind == "incidents":
+        cols = ["id", "kind", "level", "title", "server_id", "rule_id", "started_ts", "resolved_ts",
+                "peak_value", "last_value", "threshold", "unit", "acked", "ack_by", "ack_ts", "note"]
+        w = list(where)
+        a = list(args)
+        if since > 0:
+            # incidents 用 started_ts 做时间筛选：把 ts>=? 换算为 started_ts>=?
+            w[0] = "started_ts>=?"
+        rows = db.q(f"SELECT {', '.join(cols)} FROM incidents{(' WHERE ' + ' AND '.join(w)) if w else ''} "
+                    f"ORDER BY started_ts DESC LIMIT ?", tuple(a) + (min(limit, 500),))
+    else:
+        raise HTTPException(status_code=404, detail="不支持的导出类型")
+    label = {"audit": "导出审计日志", "events": "导出事件", "incidents": "导出告警历史"}[kind]
+    db.add_audit(ses["username"], label, f"{len(rows)} 条 · {fmt}", "", client_ip(request), server_id or None)
+    if fmt == "json":
+        return JSONResponse(rows, headers={"Content-Disposition": f'attachment; filename="opshub-{kind}-{ts}.json"',
+                                           "Cache-Control": "no-store"})
+    return _csv_export(rows, cols, f"opshub-{kind}-{ts}.csv")
 
 
 @app.get("/api/catalog")
@@ -1378,7 +1524,8 @@ async def index_head():
 
 @app.get("/status")
 @app.get("/status/")
-async def public_status_page():
+@app.get("/status/{slug}")
+async def public_status_page(slug: str = ""):
     return FileResponse(STATIC_DIR / "status.html", headers={"Cache-Control": "no-cache"})
 
 

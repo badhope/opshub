@@ -66,7 +66,7 @@ const S = {
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
   notifications: null, alerts: null, maintenance: null, catalog: null, catalogQuery: '', catalogGroup: '',
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
-  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0,
+  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '',
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   teamUsers: null, tokens: null, _newToken: '', probes: null,
   site: { name: 'OpsHub' },
@@ -655,7 +655,7 @@ async function onRoute() {
       try {
         const [nt, al, mt] = await Promise.all([api('/api/notifications'), api('/api/alerts'), api('/api/maintenance')]);
         if (!alive()) return;
-        S.notifications = nt.notifications || []; S.alerts = al; S.maintenance = mt;
+        S.notifications = nt.notifications || []; S.notifyLogs = nt.logs || []; S.notifyGroups = nt.groups || []; S.silences = nt.silences || []; S.alerts = al; S.maintenance = mt;
       }
       catch (e) { if (!alive()) return; S.notifications = S.notifications || []; S.alerts = S.alerts || null; S.maintenance = S.maintenance || null; }
       if (!alive()) return;
@@ -859,6 +859,7 @@ function filteredServers() {
   const list = ((S.overview && S.overview.servers) || []).filter(s => {
     if (S.srvFilter === 'online' && !s.online) return false;
     if (S.srvFilter === 'offline' && s.online) return false;
+    if (S.srvTag && !(s.tags || []).includes(S.srvTag)) return false;
     return true;
   });
   return fuzzyFilter(list, S.srvQuery, ['name', 'host', 'hostname', 'provider', 'region', 'os', 'desc', 'tags'], 0.55);
@@ -1009,6 +1010,7 @@ function serversPageHtml() {
     </div>
     <div class="toolbar-right">显示 ${list.length} 台</div>
   </div>
+  ${(() => { const tags = [...new Set(all.flatMap(s => s.tags || []))]; if (!tags.length) return ''; if (S.srvTag && !tags.includes(S.srvTag)) S.srvTag = ''; return `<div class="tag-filter-row"><span class="tag-filter-label">标签</span><button class="filter-chip ${!S.srvTag ? 'active' : ''}" data-action="srv-tag" data-tag="">全部</button>${tags.map(t => `<button class="filter-chip ${S.srvTag === t ? 'active' : ''}" data-action="srv-tag" data-tag="${esc(t)}">#${esc(t)}</button>`).join('')}${S.srvTag && canOperate() ? `<button class="btn sm" data-action="srv-tag-select">按 #${esc(S.srvTag)} 全选</button>` : ''}</div>`; })()}
   ${batchBarHtml()}
   <div id="srv-list">${serversTableView(list)}</div>`;
 }
@@ -2098,7 +2100,11 @@ function probesPageHtml() {
 }
 
 function servicesPageHtml() {
-  const svcs = (S.services && S.services.services) || [];
+  const allSvcs = (S.services && S.services.services) || [];
+  const allTags = [...new Set(allSvcs.flatMap(s => s.tags || []))];
+  if (S.svcTag && !allTags.includes(S.svcTag)) S.svcTag = '';
+  const svcs = S.svcTag ? allSvcs.filter(s => (s.tags || []).includes(S.svcTag)) : allSvcs;
+  const tagStyles = (S.services && S.services.tag_styles) || {};
   const okN = svcs.filter(s => s.ok === true).length;
   const badN = svcs.filter(s => s.ok === false).length;
   const latList = svcs.map(s => s.latency_ms).filter(v => v != null);
@@ -2126,6 +2132,7 @@ function servicesPageHtml() {
       <div class="stat-box"><div><div class="lab">最低 24H 可用率</div><div class="val gold">${minUp == null ? '—' : minUp}<small>%</small></div></div>${icon('shield', 21)}</div>
       <div class="stat-box"><div><div class="lab">检查频率</div><div class="val">40<small>s</small></div></div>${icon('refresh', 21)}</div>
     </div>
+    ${allTags.length ? `<div class="tag-filter-row"><span class="tag-filter-label">标签筛选</span><button class="filter-chip ${!S.svcTag ? 'active' : ''}" data-action="svc-tag" data-tag="">全部</button>${allTags.map(t => `<button class="filter-chip ${S.svcTag === t ? 'active' : ''}" data-action="svc-tag" data-tag="${esc(t)}"${tagStyles[t] ? ` style="border-color:${esc(tagStyles[t])}"` : ''}>#${esc(t)}</button>`).join('')}</div>` : ''}
     ${cards ? `<div class="svc-grid">${cards}</div>` : '<div class="card"><div class="empty"><b>还没有可检查的服务</b>在 inventory.yml 里为服务配置 health_url，或使用 type: tcp / ping / dns / push 监控</div></div>'}`;
 }
 
@@ -2259,8 +2266,10 @@ function incidentsListHtml(items) {
       ${it.detail ? `<div class="inc-detail">${esc(it.detail)}</div>` : ''}
       <div class="inc-meta">
         ${sname ? `<span class="chip">${esc(sname)}</span>` : ''}${it.rule_id ? `<span class="chip mono">${esc(it.rule_id)}</span>` : ''}
+        ${it.acked ? `<span class="chip">已确认${it.ack_by ? ' · ' + esc(it.ack_by) : ''}</span>` : ''}
         ${incidentMetricHtml(it)}
         <span class="inc-dur">持续 ${incidentDuration(it)}${active ? '' : ' · 恢复于 ' + fmtTime(it.resolved_ts)}</span>
+        ${active && canOperate() ? `<span class="inc-actions">${it.acked ? '' : `<button class="btn sm" data-action="incident-ack" data-id="${it.id}" data-title="${esc(it.title)}">确认</button>`}<button class="btn sm" data-action="incident-silence" data-id="${it.id}" data-title="${esc(it.title)}">静默 1h</button><button class="btn sm primary" data-action="incident-resolve" data-id="${it.id}" data-title="${esc(it.title)}">手动恢复</button></span>` : ''}
       </div>
     </article>`;
   }).join('')}</div>`;
@@ -2276,7 +2285,7 @@ function incidentsPageHtml() {
   const mttr = sm.mttr_30d == null ? '—' : sm.mttr_30d < 3600 ? Math.round(sm.mttr_30d / 60) + ' 分钟' : (sm.mttr_30d / 3600).toFixed(1).replace(/\.0$/, '') + ' 小时';
   return `<div class="page-head">
       <div><div class="eyebrow">INCIDENTS · 告警历史</div><h1>告警历史</h1><p class="sub">每一次异常从触发到恢复都有完整记录：服务器 / 服务 / 资源阈值 / 证书，支持查看持续时长与恢复时间。</p></div>
-      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+      <div class="head-actions"><a class="btn sm" href="/api/export/incidents" target="_blank" rel="noopener">导出 CSV</a><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
     </div>
     <div class="stat-row">
       <div class="stat-box"><div><div class="lab">进行中</div><div class="val ${sm.active ? 'gold' : 'mint'}">${sm.active || 0}<small>项</small></div></div>${icon('bell', 21)}</div>
@@ -2366,7 +2375,7 @@ function eventsPageHtml() {
   const badge = l => l === 'critical' ? '<span class="level-badge critical">严重</span>' : l === 'warning' ? '<span class="level-badge warning">警告</span>' : '<span class="level-badge info">恢复 / 提示</span>';
   return `<div class="page-head">
       <div><div class="eyebrow">EVENTS · 警灯</div><h1>事件告警</h1><p class="sub">服务器离线 / 恢复、服务异常 / 恢复、资源阈值告警与证书临期都会记在这里；连续失败防抖 + 持续时长判定，只记录状态变化。</p></div>
-      <div class="head-actions"><a class="btn" href="#/incidents">${icon('history', 15)} 告警历史</a><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+      <div class="head-actions"><a class="btn sm" href="/api/export/events" target="_blank" rel="noopener">导出 CSV</a><a class="btn" href="#/incidents">${icon('history', 15)} 告警历史</a><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
     </div>
     <div class="toolbar"><div class="filter-chips">${filters.map(f => `<button class="filter-chip ${S.eventFilter === f[0] ? 'active' : ''}" data-action="event-filter" data-level="${f[0]}">${f[1]}</button>`).join('')}</div></div>
     <div class="card events-list">${items.length ? `<div style="padding:4px 18px">${items.map(e => `<div class="ev-item" style="padding:12px 0;gap:12px"><div style="padding-top:3px">${badge(e.level)}</div><div class="ev-msg event-msg" style="font-size:13px;font-weight:550">${esc(e.message)}</div><div class="ev-time" style="font-size:11.5px">${fmtTime(e.ts)}<br>${timeAgo(e.ts)}</div></div>`).join('')}</div>` : `<div class="empty"><b>暂无事件</b>${S.eventFilter ? '换个筛选条件看看' : '系统平稳运行中'}</div>`}</div>`;
@@ -2395,7 +2404,7 @@ function auditPageHtml() {
   const hasQuery = !!S.auditQuery.trim();
   return `<div class="page-head">
       <div><div class="eyebrow">AUDIT · 留痕</div><h1>操作审计</h1><p class="sub">登录、重启服务、执行命令、打开终端，每一次动手都留痕 · 最近 ${all.length} 条。</p></div>
-      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+      <div class="head-actions"><a class="btn sm" href="/api/export/audit" target="_blank" rel="noopener">导出 CSV</a><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
     </div>
     <div class="toolbar">
       <div class="search-box">${icon('search', 15)}<input id="audit-search" type="search" placeholder="搜索用户、操作、对象、详情、IP…" value="${esc(S.auditQuery)}" autocomplete="off"></div>
@@ -2751,13 +2760,17 @@ function settingsPageHtml() {
       ${maintenanceCardHtml()}
       <div class="card set-card">
         <h3>${icon('bell', 17)} 事件通知渠道</h3>
-        <p class="set-sub">服务器离线、服务异常、资源告警或证书临期时推送；支持 Webhook、飞书、企业微信、钉钉、邮件 SMTP、Bark、Telegram、Server酱、PushPlus、ntfy。测试会发送一条 <span class="mono">kind=test</span> 的示例通知。</p>
+        <p class="set-sub">服务器离线、服务异常、资源告警或证书临期时推送；支持 Webhook、飞书、企业微信、钉钉、邮件 SMTP、Bark、Telegram、Server酱、PushPlus、ntfy、Slack、Discord、Teams、Google Chat、Gotify、Pushover、PagerDuty、Opsgenie、Matrix、Mattermost、Rocket.Chat、Nextcloud Talk、Pushbullet、Pushdeer、WxPusher、Resend、LINE，以及标题/正文模板与路由升级组。</p>
         <div class="hook-list">${(S.notifications || []).length ? (S.notifications || []).map(h => `<div class="hook-row">
           <div class="hook-main"><div class="hook-id"><span class="dot ${h.enabled ? 'ok' : ''}"></span><b>${esc(h.id)}</b><span class="pill neutral">${esc(h.type_label || '通用 Webhook')}</span><span class="pill ${h.enabled ? 'ok' : 'neutral'}">${h.enabled ? '启用' : '停用'}</span></div>
             <div class="hook-target mono" title="${esc(h.target)}">${esc(h.target)}</div>
             <div class="hook-events">${(h.events && h.events.length ? h.events : ['全部事件']).map(e => `<span class="chip">${esc(e)}</span>`).join('')}${h.has_headers ? '<span class="chip">已配置鉴权头</span>' : ''}${h.has_secret ? '<span class="chip">已配置密钥</span>' : ''}</div></div>
-          ${canOperate() ? `<button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>` : ''}
+          <div class="hook-btns">${canOperate() && (h.title_template || h.body_template) ? `<button class="btn sm" data-action="notify-template-preview" data-id="${esc(h.id)}">模板预览</button>` : ''}${canOperate() ? `<button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>` : ''}</div>
         </div>`).join('') : '<div class="mini-empty">尚未在 inventory.yml 的 notifications 中配置 Webhook；配置后可在这里查看并发送测试。</div>'}</div>
+        ${(S.notifyGroups || []).length ? `<div class="sub-card-title">通知路由组 / 升级</div><div class="hook-list">${S.notifyGroups.map(g => `<div class="hook-row"><div class="hook-main"><div class="hook-id"><span class="dot ${g.enabled !== false ? 'ok' : ''}"></span><b>${esc(g.name || g.id)}</b><span class="mono" style="font-size:10px;color:var(--faint)">${esc(g.id)}</span></div><div class="hook-target">渠道：${esc((g.hooks || []).join('、'))} · 级别：${esc((g.levels || ['*']).join('/'))}${g.escalate_after_minutes ? ` · ${g.escalate_after_minutes} 分钟后升级至 ${esc((g.escalate_hooks || []).join('、'))}` : ''}</div></div></div>`).join('')}</div>` : ''}
+        ${(S.silences || []).length ? `<div class="sub-card-title">当前 / 最近静默</div><div class="hook-list">${S.silences.filter(x => x.until_ts > Math.floor(Date.now() / 1000)).map(x => `<div class="hook-row"><div class="hook-main"><div class="hook-target">${esc(x.rule_id || '规则')} · ${esc(x.server_id || '全部服务器')} · 至 ${fmtTime(x.until_ts)} · 由 ${esc(x.created_by || '—')}</div></div>${canOperate() ? `<button class="btn sm" data-action="silence-del" data-id="${x.id}">解除</button>` : ''}</div>`).join('')}</div>` : ''}
+        <div class="sub-card-title">通知发送记录（最近 ${Math.min((S.notifyLogs || []).length, 20)} 条）</div>
+        <div class="table-wrap">${(S.notifyLogs || []).length ? `<table class="data-table notify-log-table"><thead><tr><th>时间</th><th>渠道</th><th>事件</th><th>结果</th><th>尝试</th><th>说明</th><th></th></tr></thead><tbody>${(S.notifyLogs || []).slice(0, 20).map(l => `<tr><td class="nowrap">${fmtTime(l.ts)}</td><td>${esc(l.hook_id)}</td><td><span class="chip">${esc(l.event_kind || '—')}</span></td><td>${l.ok ? '<span class="pill ok">成功</span>' : '<span class="pill bad">失败</span>'}</td><td>${esc(l.attempts)}</td><td class="audit-detail">${esc(truncate(l.detail || '—', 50))}</td><td>${canOperate() && !l.ok ? `<button class="btn sm" data-action="notify-retry" data-id="${l.id}">重试</button>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="mini-empty">暂无通知发送记录</div>'}</div>
       </div>
       <div class="card set-card">
         <h3>${icon('lock', 17)} 安全与存储</h3>
@@ -3056,6 +3069,34 @@ document.addEventListener('click', async ev => {
   }
   if (act === 'file-refresh') { if (S.detail) loadFiles(S.detail, S.filePath); return; }
   if (act === 'diag-refresh') { if (S.detail) loadDiagnostics(S.detail, false); return; }
+  if (act === 'notify-retry') {
+    if (!guardOperate()) return;
+    t.disabled = true;
+    try {
+      const res = await api(`/api/notifications/logs/${Number(t.dataset.id)}/retry`, { method: 'POST', body: {} });
+      toast(res.ok ? '通知已重新发送' : '重试失败：' + (res.detail || ''), res.ok ? 'ok' : 'err');
+      const nt = await api('/api/notifications'); S.notifyLogs = nt.logs || [];
+      if (S.route && S.route.name === 'settings') { $('#page').innerHTML = settingsPageHtml(); initSettingsPage(); }
+    } catch (e) { toast(e.message, 'err'); t.disabled = false; }
+    return;
+  }
+  if (act === 'notify-template-preview') {
+    const h = (S.notifications || []).find(x => x.id === t.dataset.id);
+    if (!h) return;
+    try {
+      const res = await api('/api/notifications/template-preview', { method: 'POST', body: { title_template: h.title_template || '', body_template: h.body_template || '' } });
+      outputModal(`模板预览 · ${h.id}`, `标题：${res.title}
+
+${res.body}`, true);
+    } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'silence-del') {
+    if (!guardOperate()) return;
+    try { await api(`/api/silences/${Number(t.dataset.id)}`, { method: 'DELETE' }); toast('已解除静默', 'ok'); const nt = await api('/api/notifications'); S.silences = nt.silences || []; if (S.route && S.route.name === 'settings') { $('#page').innerHTML = settingsPageHtml(); initSettingsPage(); } }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
   if (act === 'notify-test') {
     if (!guardOperate()) return;
     const id = t.dataset.id || '';
@@ -3101,6 +3142,49 @@ document.addEventListener('click', async ev => {
   if (act === 'stack-filter') {
     S.stackFilter = t.dataset.stack || '';
     if (S.containers) renderContainers(S.containers);
+    return;
+  }
+  if (act === 'srv-tag') {
+    S.srvTag = t.dataset.tag || '';
+    if (S.route && S.route.name === 'servers') { $('#page').innerHTML = serversPageHtml(); }
+    return;
+  }
+  if (act === 'srv-tag-select') {
+    if (!guardOperate()) return;
+    ((S.overview && S.overview.servers) || []).forEach(s => { if ((s.tags || []).includes(S.srvTag)) S.srvSelected.add(s.id); });
+    if (S.route && S.route.name === 'servers') { $('#page').innerHTML = serversPageHtml(); }
+    return;
+  }
+  if (act === 'svc-tag') {
+    S.svcTag = t.dataset.tag || '';
+    if (S.route && S.route.name === 'services') { $('#page').innerHTML = servicesPageHtml(); }
+    return;
+  }
+  if (act === 'incident-ack') {
+    if (!guardOperate()) return;
+    const id = Number(t.dataset.id);
+    const ok = await confirmDialog({ title: '确认此告警？', message: `将 <b>${esc(t.dataset.title || '#' + id)}</b> 标记为已确认（仍保持进行中，不停止探测）。`, okText: '确认' });
+    if (!ok) return;
+    try { await api(`/api/incidents/${id}/ack`, { method: 'POST', body: { note: '' } }); toast('告警已确认', 'ok'); S.incidents = await api('/api/incidents?limit=300'); if (S.route && S.route.name === 'incidents') $('#page').innerHTML = incidentsPageHtml(); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'incident-silence') {
+    if (!guardOperate()) return;
+    const id = Number(t.dataset.id);
+    const ok = await confirmDialog({ title: '临时静默 1 小时？', message: `此规则在 1 小时内不再发送通知，事件仍会记录在告警历史中：<b>${esc(t.dataset.title || '#' + id)}</b>`, okText: '静默 60 分钟' });
+    if (!ok) return;
+    try { await api(`/api/incidents/${id}/silence`, { method: 'POST', body: { minutes: 60, note: '' } }); toast('已静默 60 分钟', 'ok'); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'incident-resolve') {
+    if (!guardOperate()) return;
+    const id = Number(t.dataset.id);
+    const ok = await confirmDialog({ title: '手动恢复告警？', message: `将把 <b>${esc(t.dataset.title || '#' + id)}</b> 标记为已恢复并写入审计。`, okText: '确认恢复', danger: true });
+    if (!ok) return;
+    try { await api(`/api/incidents/${id}/resolve`, { method: 'POST', body: { note: '' } }); toast('告警已手动恢复', 'ok'); S.incidents = await api('/api/incidents?limit=300'); if (S.route && S.route.name === 'incidents') $('#page').innerHTML = incidentsPageHtml(); }
+    catch (e) { toast(e.message, 'err'); }
     return;
   }
   if (act === 'probe-run') {

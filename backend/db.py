@@ -242,6 +242,33 @@ CREATE TABLE IF NOT EXISTS probe_results (
 );
 CREATE INDEX IF NOT EXISTS idx_probe_results_key_ts ON probe_results(probe_id, source_id, target_id, ts);
 CREATE INDEX IF NOT EXISTS idx_probe_results_ts ON probe_results(ts);
+
+CREATE TABLE IF NOT EXISTS notification_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    hook_id TEXT NOT NULL,
+    hook_type TEXT NOT NULL DEFAULT '',
+    event_kind TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    ok INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    detail TEXT NOT NULL DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_notify_logs_ts ON notification_logs(ts);
+
+CREATE TABLE IF NOT EXISTS silences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id TEXT NOT NULL DEFAULT '',
+    server_id TEXT NOT NULL DEFAULT '',
+    service_key TEXT NOT NULL DEFAULT '',
+    until_ts INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_ts INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_silences_until ON silences(until_ts);
 """
 
 
@@ -275,6 +302,8 @@ def init_db() -> None:
             _ensure_column(conn, "metrics", col, typ)
         for col, typ in (("disk_read_bps", "REAL"), ("disk_write_bps", "REAL"), ("temp_max", "REAL")):
             _ensure_column(conn, "metrics_rollup", col, typ)
+        for col, typ in (("ack_ts", "INTEGER"), ("ack_by", "TEXT"), ("public", "INTEGER NOT NULL DEFAULT 1")):
+            _ensure_column(conn, "incidents", col, typ)
         conn.commit()
     finally:
         conn.close()
@@ -345,6 +374,8 @@ def cleanup_old(days_metrics: int = 7, days_checks: int = 30, days_events: int =
     ex("DELETE FROM incidents WHERE resolved_ts IS NOT NULL AND resolved_ts < ?", (now - days_incidents * 86400,))
     ex("DELETE FROM task_runs WHERE ts < ?", (now - days_tasks * 86400,))
     ex("DELETE FROM probe_results WHERE ts < ?", (now - days_checks * 86400,))
+    ex("DELETE FROM notification_logs WHERE ts < ?", (now - days_checks * 86400,))
+    ex("DELETE FROM silences WHERE until_ts < ?", (now - 86400,))
     ex("DELETE FROM sessions WHERE expires_at < ?", (now,))
 
 
@@ -453,6 +484,113 @@ def probe_results(probe_id: str | None = None, since_ts: int | None = None, limi
              tuple(args) + (int(limit),))
 
 
+# ---------------- 告警确认 / 静默 / 通知日志 ----------------
+
+def notification_log_add(hook_id: str, hook_type: str, event_kind: str, level: str, message: str,
+                         ts: int, ok: bool, attempts: int, detail: str = "", duration_ms: int = 0) -> int:
+    return ex(
+        "INSERT INTO notification_logs(hook_id, hook_type, event_kind, level, message, ts, ok, attempts, detail, duration_ms) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (hook_id, hook_type, event_kind, level, (message or "")[:240], int(ts), 1 if ok else 0,
+         int(attempts), (detail or "")[:240], int(duration_ms)),
+    )
+
+
+def notification_logs(limit: int = 100, hook_id: str = "") -> list[dict]:
+    limit = max(1, min(int(limit), 500))
+    if hook_id:
+        return q("SELECT * FROM notification_logs WHERE hook_id=? ORDER BY id DESC LIMIT ?", (hook_id, limit))
+    return q("SELECT * FROM notification_logs ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def notification_log_get(log_id: int) -> dict | None:
+    return q1("SELECT * FROM notification_logs WHERE id=?", (log_id,))
+
+
+def incident_get(incident_id: int) -> dict | None:
+    return q1("SELECT * FROM incidents WHERE id=?", (incident_id,))
+
+
+def incident_ack(incident_id: int, username: str, note: str = "", ts: int | None = None) -> bool:
+    ts = int(time.time()) if ts is None else int(ts)
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "UPDATE incidents SET acked=1, ack_ts=?, ack_by=?, note=COALESCE(NULLIF(?, ''), note) WHERE id=?",
+            (ts, username[:64], (note or "")[:300], incident_id),
+        )
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def incident_manual_resolve(incident_id: int, username: str, note: str = "", ts: int | None = None) -> bool:
+    ts = int(time.time()) if ts is None else int(ts)
+    row = q1("SELECT * FROM incidents WHERE id=?", (incident_id,))
+    if not row or row.get("resolved_ts") is not None:
+        return False
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "UPDATE incidents SET resolved_ts=?, last_ts=?, note=COALESCE(NULLIF(?, ''), note) WHERE id=? AND resolved_ts IS NULL",
+            (ts, ts, (note or f"由 {username} 手动恢复")[:300], incident_id),
+        )
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def incident_active_any(server_id: str = "", service_key: str = "", rule_id: str = "") -> bool:
+    where, args = ["resolved_ts IS NULL"], []
+    if server_id:
+        where.append("server_id=?")
+        args.append(server_id)
+    if service_key:
+        where.append("service_key=?")
+        args.append(service_key)
+    if rule_id:
+        where.append("rule_id=?")
+        args.append(rule_id)
+    return bool(q1(f"SELECT id FROM incidents WHERE {' AND '.join(where)} LIMIT 1", tuple(args)))
+
+
+def incident_public_recent(limit: int = 20, days: int = 90) -> list[dict]:
+    limit = max(1, min(int(limit), 50))
+    since = int(time.time()) - max(1, int(days)) * 86400
+    return q("SELECT id, kind, level, title, started_ts, resolved_ts FROM incidents "
+             "WHERE COALESCE(public, 1)=1 AND started_ts>=? ORDER BY started_ts DESC LIMIT ?", (since, limit))
+
+
+def silence_add(rule_id: str, server_id: str, service_key: str, until_ts: int, created_by: str, note: str = "") -> int:
+    return ex(
+        "INSERT INTO silences(rule_id, server_id, service_key, until_ts, created_by, created_ts, note) VALUES(?,?,?,?,?,?,?)",
+        ((rule_id or "")[:80], (server_id or "")[:80], (service_key or "")[:120], int(until_ts), (created_by or "")[:64],
+         int(time.time()), (note or "")[:200]),
+    )
+
+
+def silence_active(rule_id: str, server_id: str, service_key: str, ts: int | None = None) -> bool:
+    ts = int(time.time()) if ts is None else int(ts)
+    rows = q("SELECT * FROM silences WHERE until_ts>=?", (ts,))
+    for r in rows:
+        if r.get("rule_id") and rule_id and r["rule_id"] != rule_id:
+            continue
+        if r.get("server_id") and server_id and r["server_id"] != server_id:
+            continue
+        if r.get("service_key") and service_key and r["service_key"] != service_key:
+            continue
+        return True
+    return False
+
+
+def silence_list(active_only: bool = True) -> list[dict]:
+    if active_only:
+        return q("SELECT * FROM silences WHERE until_ts>=? ORDER BY until_ts ASC", (int(time.time()),))
+    return q("SELECT * FROM silences ORDER BY id DESC LIMIT 100")
+
+
 # ---------------- 告警历史 / 事件闭环 ----------------
 
 def incident_open(kind: str, dedupe_key: str, title: str, level: str = "warning", server_id: str | None = None,
@@ -473,8 +611,8 @@ def incident_open(kind: str, dedupe_key: str, title: str, level: str = "warning"
         return int(row["id"])
     return ex(
         "INSERT INTO incidents(kind, dedupe_key, server_id, service_key, rule_id, level, title, detail, started_ts, last_ts, "
-        "peak_value, last_value, threshold, unit, note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (kind, dedupe_key, server_id, service_key, rule_id, level, title, detail, ts, ts, value, value, threshold, unit, note),
+        "peak_value, last_value, threshold, unit, note, public) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (kind, dedupe_key, server_id, service_key, rule_id, level, title, detail, ts, ts, value, value, threshold, unit, note, 1),
     )
 
 

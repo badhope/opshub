@@ -2,6 +2,18 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.21.0 · 2026-12-30
+
+第五批开源对标（Uptime Kuma 通知模板/分组 + Nezha 公开状态页/事故历史 + 告警闭环）：
+
+- **通知模板与 17 个新渠道**：通知渠道支持 `title_template` / `body_template` 与安全占位符；新增 Slack、Discord、Microsoft Teams、Google Chat、Gotify、Pushover、PagerDuty、Opsgenie、Matrix、Mattermost、Rocket.Chat、Nextcloud Talk、Pushbullet、Pushdeer、WxPusher、Resend、LINE 适配器（mock 测试，不依赖真实账号）。
+- **通知发送日志与重试**：`notification_logs` 记录渠道、事件、级别、消息摘要、尝试次数、耗时、错误摘要；失败最多重试 3 次（短指数退避），设置页可查看历史并手动重发。
+- **告警确认/静默/手动恢复**：`incidents` 增加 `ack_ts`/`ack_by`/`public`；告警历史支持确认、手动恢复（写审计）、按规则/服务器/服务临时静默（默认 1 小时）；静默期内仍记录事件与事故但不重复通知。
+- **通知路由组与升级**：`notification_groups`（hooks/levels/servers/kinds/services/escalate_after_minutes/escalate_hooks）；支持首次通知后 N 分钟未恢复升级到第二组；未配置路由组时保持原行为。
+- **多公开状态页**：`status_pages` 配置（slug、title、description、logo、services 白名单、show_incidents、custom_css 安全过滤、enabled），新增 `/status/<slug>` 与 `/api/public/status?page=<slug>`；展示 24h/7d/90d 可用率、公开事故历史与维护公告；`/status` 默认页面兼容。
+- **标签与导出**：`tag_styles` 标签颜色；服务器/服务列表支持标签筛选与按标签全选批量操作；审计、事件、告警历史支持 `since`/`level`/`server_id` 过滤与 CSV/JSON 导出（写审计、条数上限 5000）。
+- **测试与文档**：47 passed；更新启动脚本/API/DEPLOY/示例清单/README/计划书，并构建 v1.21.0 APK。
+
 ## v1.20.0 · 2026-12-30
 
 第四批开源对标（Beszel 硬件/存储健康 + Uptime Kuma 协议探针 + Nezha 多节点拨测）：

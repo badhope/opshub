@@ -8,7 +8,7 @@
 
 English · [简体中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v1.20.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.21.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
@@ -46,7 +46,7 @@ English · [简体中文](README.md)
 </tr>
 <tr>
 <td width="50%">
-  <img src="docs/assets/screenshots/status.png" alt="Public status page with maintenance banner, 48-slot heartbeats and 24h / 7d uptime" width="100%">
+  <img src="docs/assets/screenshots/status.png" alt="Public status page with maintenance banner, 48-slot heartbeats, 24h / 7d / 90d uptime and public incident history" width="100%">
   <p align="center"><sub><b>Public status page</b> · <span class="mono">/status</span> shows whitelisted services, maintenance windows, 48-slot heartbeats and 24h / 7d uptime, never exposing server addresses or internal errors</sub></p>
 </td>
 <td width="50%">
@@ -60,7 +60,7 @@ English · [简体中文](README.md)
   <p align="center"><sub><b>Service catalog</b> · grouped service entry points with icons, tags, search and quick access</sub></p>
 </td>
 <td width="50%">
-  <img src="docs/assets/screenshots/incidents.png" alt="Alert history from trigger to recovery" width="100%">
+  <img src="docs/assets/screenshots/incidents.png" alt="Alert history from trigger to recovery with acknowledge, silence and manual resolve" width="100%">
   <p align="center"><sub><b>Alert history</b> · full incident lifecycle for servers, services, resource thresholds and certificates with 30-day MTTR</sub></p>
 </td>
 </tr>

@@ -9,7 +9,7 @@ import logging
 import smtplib
 import time
 from email.message import EmailMessage
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 import httpx
 
@@ -24,6 +24,23 @@ TYPE_LABELS = {
     "serverchan": "Server酱",
     "pushplus": "PushPlus",
     "ntfy": "ntfy",
+    "slack": "Slack",
+    "discord": "Discord",
+    "teams": "Microsoft Teams",
+    "googlechat": "Google Chat",
+    "gotify": "Gotify",
+    "pushover": "Pushover",
+    "pagerduty": "PagerDuty",
+    "opsgenie": "Opsgenie",
+    "matrix": "Matrix",
+    "mattermost": "Mattermost",
+    "rocketchat": "Rocket.Chat",
+    "nextcloud": "Nextcloud Talk",
+    "pushbullet": "Pushbullet",
+    "pushdeer": "Pushdeer",
+    "wxpusher": "WxPusher",
+    "resend": "Resend Email",
+    "line": "LINE",
 }
 
 logger = logging.getLogger("opshub.notify")
@@ -56,7 +73,24 @@ def build_payload(site_name: str, event: dict) -> dict:
     }
 
 
-def _text_body(payload: dict) -> tuple[str, str]:
+def render_template(tpl: str, payload: dict) -> str:
+    """安全占位符替换：仅支持 {{site}} {{level}} {{kind}} {{message}} {{time}} {{server_id}} {{service_key}}。"""
+    site = str(payload.get("site") or "OpsHub")
+    ev = payload.get("event") or {}
+    ts = int(ev.get("ts") or time.time())
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+    mapping = {
+        "site": site, "level": str(ev.get("level") or "info"), "kind": str(ev.get("kind") or ""),
+        "message": str(ev.get("message") or ""), "time": when,
+        "server_id": str(ev.get("server_id") or ""), "service_key": str(ev.get("service_key") or ""),
+    }
+    out = str(tpl or "")
+    for k, v in mapping.items():
+        out = out.replace("{{" + k + "}}", v)
+    return out
+
+
+def _text_body(payload: dict, hook: dict | None = None) -> tuple[str, str]:
     site = str(payload.get("site") or "OpsHub")
     ev = payload.get("event") or {}
     level = str(ev.get("level") or "info")
@@ -66,13 +100,18 @@ def _text_body(payload: dict) -> tuple[str, str]:
     when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
     title = f"[{level.upper()}] {message}"
     body = f"{title}\n站点：{site} · 类型：{kind} · 时间：{when}"
+    if hook:
+        if str(hook.get("title_template") or "").strip():
+            title = render_template(str(hook.get("title_template")), payload)[:200]
+        if str(hook.get("body_template") or "").strip():
+            body = render_template(str(hook.get("body_template")), payload)[:4000]
     return title, body
 
 
 def format_payload(hook: dict, payload: dict) -> dict:
     """按通知渠道类型生成 Webhook / 机器人可识别的 JSON 请求体。"""
     kind = str(hook.get("type") or "webhook")
-    title, body = _text_body(payload)
+    title, body = _text_body(payload, hook)
     site = payload.get("site") or "OpsHub"
     ev = payload.get("event") or {}
     if kind == "feishu":
@@ -93,6 +132,14 @@ def format_payload(hook: dict, payload: dict) -> dict:
         return {"token": hook.get("token", ""), "title": title[:100], "content": body, "template": "txt"}
     if kind == "serverchan":
         return {"title": title[:100], "desp": body}
+    if kind == "slack":
+        return {"text": f"*{title}*\n{body}"}
+    if kind == "discord":
+        return {"content": f"**{title}**\n{body}"[:1900]}
+    if kind in ("teams", "googlechat", "mattermost", "rocketchat"):
+        return {"text": f"{title}\n{body}"}
+    if kind == "gotify":
+        return {"title": title[:100], "message": body, "priority": 5}
     return payload
 
 
@@ -122,7 +169,7 @@ def _safe_err(e: Exception) -> str:
 
 def send_email(hook: dict, payload: dict) -> tuple[bool, str]:
     """同步发送邮件（由 asyncio.to_thread 包裹，避免阻塞事件循环）。"""
-    title, body = _text_body(payload)
+    title, body = _text_body(payload, hook)
     prefix = str(hook.get("subject_prefix") or "[OpsHub]").strip()
     subject = f"{prefix} {title}".strip()[:180]
     host = str(hook.get("smtp_host") or "").strip()
@@ -201,6 +248,89 @@ async def _send_http(client: httpx.AsyncClient, hook: dict, payload: dict) -> tu
             resp = await client.post(url, json=format_payload(hook, payload), headers=base_headers, timeout=8.0)
         elif kind == "dingtalk":
             resp = await client.post(_dingtalk_url(hook), json=format_payload(hook, payload), headers=base_headers, timeout=8.0)
+        elif kind in ("slack", "discord", "teams", "googlechat", "mattermost", "rocketchat"):
+            resp = await client.post(str(hook.get("url") or ""), json=format_payload(hook, payload), headers=base_headers, timeout=8.0)
+        elif kind == "gotify":
+            title, body = _text_body(payload, hook)
+            url = str(hook.get("url") or "").strip() or (str(hook.get("api_base") or "").rstrip("/") + "/message")
+            headers = dict(base_headers)
+            if hook.get("token"):
+                headers["X-Gotify-Key"] = str(hook.get("token"))
+            resp = await client.post(url, json={"title": title[:100], "message": body, "priority": 5}, headers=headers, timeout=8.0)
+        elif kind == "pushover":
+            title, body = _text_body(payload, hook)
+            url = str(hook.get("url") or "").strip() or "https://api.pushover.net/1/messages.json"
+            data = {"token": str(hook.get("token") or ""), "user": str(hook.get("chat_id") or hook.get("token") or ""),
+                    "title": title[:100], "message": body[:1000]}
+            resp = await client.post(url, data=data, headers=base_headers, timeout=8.0)
+        elif kind == "pagerduty":
+            title, body = _text_body(payload, hook)
+            url = str(hook.get("url") or "").strip() or "https://events.pagerduty.com/v2/enqueue"
+            sev = "error" if str((payload.get("event") or {}).get("level")) == "critical" else "warning"
+            body_json = {"routing_key": str(hook.get("token") or ""), "event_action": "trigger",
+                         "payload": {"summary": title[:200], "source": str(payload.get("site") or "OpsHub"),
+                                     "severity": sev, "custom_details": {"message": body[:1000]}}}
+            resp = await client.post(url, json=body_json, headers=base_headers, timeout=8.0)
+        elif kind == "opsgenie":
+            title, body = _text_body(payload, hook)
+            url = str(hook.get("url") or "").strip() or "https://api.opsgenie.com/v2/alerts"
+            headers = dict(base_headers)
+            headers["Authorization"] = f"GenieKey {hook.get('token', '')}"
+            resp = await client.post(url, json={"message": title[:130], "description": body[:1000]}, headers=headers, timeout=8.0)
+        elif kind == "matrix":
+            title, body = _text_body(payload, hook)
+            base = str(hook.get("url") or "").rstrip("/")
+            room = quote(str(hook.get("chat_id") or ""), safe="")
+            txn = f"opshub{int(time.time() * 1000)}"
+            headers = dict(base_headers)
+            headers["Authorization"] = f"Bearer {hook.get('token', '')}"
+            resp = await client.put(f"{base}/_matrix/client/v3/rooms/{room}/send/m.room.message/{txn}",
+                                    json={"msgtype": "m.text", "body": f"{title}\n{body}"}, headers=headers, timeout=8.0)
+        elif kind == "nextcloud":
+            title, body = _text_body(payload, hook)
+            base = str(hook.get("url") or "").rstrip("/")
+            room = quote(str(hook.get("chat_id") or ""), safe="")
+            headers = dict(base_headers)
+            headers["Authorization"] = f"Bearer {hook.get('token', '')}"
+            headers["OCS-APIRequest"] = "true"
+            resp = await client.post(f"{base}/ocs/v2.php/apps/spreed/api/v1/chat/{room}?format=json",
+                                     json={"message": f"{title}\n{body}"}, headers=headers, timeout=8.0)
+        elif kind == "pushbullet":
+            title, body = _text_body(payload, hook)
+            headers = dict(base_headers)
+            headers["Access-Token"] = str(hook.get("token") or "")
+            resp = await client.post(str(hook.get("url") or "https://api.pushbullet.com/v2/pushes"),
+                                     json={"type": "note", "title": title[:120], "body": body[:2000]}, headers=headers, timeout=8.0)
+        elif kind == "pushdeer":
+            title, body = _text_body(payload, hook)
+            resp = await client.post(str(hook.get("url") or "https://api2.pushdeer.com/message/push"),
+                                     json={"pushkey": str(hook.get("token") or ""), "text": title[:100], "desp": body[:2000]},
+                                     headers=base_headers, timeout=8.0)
+        elif kind == "wxpusher":
+            title, body = _text_body(payload, hook)
+            data = {"appToken": str(hook.get("token") or ""), "content": f"{title}\n{body}", "summary": title[:100], "contentType": 1}
+            cid = str(hook.get("chat_id") or "").strip()
+            if cid.isdigit():
+                data["uids"] = [cid]
+            elif cid:
+                data["topicIds"] = [int(x) for x in cid.split(",") if x.strip().isdigit()]
+            resp = await client.post(str(hook.get("url") or "https://wxpusher.zjiecode.com/api/send/message"),
+                                     json=data, headers=base_headers, timeout=8.0)
+        elif kind == "resend":
+            title, body = _text_body(payload, hook)
+            to = hook.get("smtp_to") or ([hook.get("chat_id")] if hook.get("chat_id") else [])
+            headers = dict(base_headers)
+            headers["Authorization"] = f"Bearer {hook.get('token', '')}"
+            resp = await client.post(str(hook.get("url") or "https://api.resend.com/emails"),
+                                     json={"from": str(hook.get("smtp_from") or "OpsHub <onboarding@resend.dev>"), "to": to,
+                                           "subject": title[:180], "text": body}, headers=headers, timeout=8.0)
+        elif kind == "line":
+            title, body = _text_body(payload, hook)
+            headers = dict(base_headers)
+            headers["Authorization"] = f"Bearer {hook.get('token', '')}"
+            resp = await client.post(str(hook.get("url") or "https://api.line.me/v2/bot/message/push"),
+                                     json={"to": str(hook.get("chat_id") or ""), "messages": [{"type": "text", "text": f"{title}\n{body}"[:4900]}]},
+                                     headers=headers, timeout=8.0)
         else:
             resp = await client.post(str(hook.get("url") or ""), json=format_payload(hook, payload), headers=base_headers, timeout=8.0)
         if resp.status_code >= 400:
@@ -260,8 +390,10 @@ def describe_hooks(inv_data: dict) -> list[dict]:
         elif t == "ntfy":
             base = str(h.get("url") or (str(h.get("api_base") or "https://ntfy.sh").rstrip("/") + "/" + str(h.get("topic") or "")))
             target = mask_target(base) if base.startswith(("http://", "https://")) else "ntfy://（未设置）"
-        else:
+        elif h.get("url"):
             target = mask_target(str(h.get("url", "")))
+        else:
+            target = f"{t}://••••••（Token 已隐藏）" if h.get("token") else f"{t}://（未设置）"
         out.append({
             "id": str(h.get("id", "")),
             "type": t,
@@ -271,6 +403,8 @@ def describe_hooks(inv_data: dict) -> list[dict]:
             "enabled": bool(h.get("enabled", True)),
             "has_headers": bool(h.get("headers")),
             "has_secret": bool(h.get("smtp_pass") or h.get("secret") or h.get("token")),
+            "title_template": str(h.get("title_template") or ""),
+            "body_template": str(h.get("body_template") or ""),
         })
     return out
 

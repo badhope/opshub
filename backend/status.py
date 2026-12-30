@@ -1,6 +1,7 @@
 """服务可用率、心跳桶与公开状态页数据（只暴露公开必要字段）。"""
 from __future__ import annotations
 
+import re
 import time
 from urllib.parse import urlparse
 
@@ -44,8 +45,9 @@ def service_stats(key: str, now: int | None = None) -> dict:
     now = now or int(time.time())
     up24, total24 = _range_uptime(key, now - 86400)
     up7d, total7d = _range_uptime(key, now - 7 * 86400)
+    up90d, total90d = _range_uptime(key, now - 90 * 86400)
     return {"uptime_24h": up24, "checks_24h": total24, "uptime_7d": up7d, "checks_7d": total7d,
-            "heartbeats": heartbeats(key, now)}
+            "uptime_90d": up90d, "checks_90d": total90d, "heartbeats": heartbeats(key, now)}
 
 
 def _safe_public_link(value: str | None) -> str:
@@ -59,15 +61,34 @@ def _safe_public_link(value: str | None) -> str:
     return ""
 
 
-def build_public_status(inv, coll) -> dict:
-    """构造公开状态页数据：只含 public:true 的服务，不返回服务器地址、错误原文、health_url。"""
+def _safe_css(css: str) -> str:
+    raw = str(css or "")
+    raw = re.sub(r"</\s*style", "", raw, flags=re.I)
+    raw = raw.replace("<", "")
+    return raw[:4000]
+
+
+def build_public_status(inv, coll, page_slug: str = "") -> dict | None:
+    """构造公开状态页数据：默认只含 public:true 的服务；指定 page_slug 时按 status_pages 配置筛选。"""
     now = int(time.time())
+    page = None
+    if page_slug:
+        fn = getattr(inv, "status_page", None)
+        page = fn(page_slug) if callable(fn) else None
+        if not page or not page.get("enabled", True):
+            return None
+    allowed_services = set(page.get("services") or ["*"]) if page else set()
     services: list[dict] = []
     public_pairs = []
     for srv, svc in inv.services():
-        if not svc.get("public") or not inventory.is_monitored(svc):
+        if not inventory.is_monitored(svc):
             continue
         key = inv.service_key(srv["id"], svc["id"])
+        if page:
+            if "*" not in allowed_services and svc["id"] not in allowed_services and key not in allowed_services:
+                continue
+        elif not svc.get("public"):
+            continue
         public_pairs.append((srv, svc, key))
     public_pairs.sort(key=lambda x: (int(x[1].get("order") or 0), str(x[1].get("group") or ""), str(x[1].get("name") or x[1].get("id"))))
     for srv, svc, key in public_pairs:
@@ -90,6 +111,8 @@ def build_public_status(inv, coll) -> dict:
             "checks_24h": stats["checks_24h"],
             "uptime_7d": stats["uptime_7d"],
             "checks_7d": stats["checks_7d"],
+            "uptime_90d": stats["uptime_90d"],
+            "checks_90d": stats["checks_90d"],
             "heartbeats": stats["heartbeats"],
         })
     total = len(services)
@@ -110,7 +133,7 @@ def build_public_status(inv, coll) -> dict:
         if w.get("active") and w.get("public", True):
             mts.append({"id": w["id"], "name": w.get("name") or w["id"], "description": w.get("description") or "",
                         "end": w.get("end") or w.get("daily_end") or ""})
-    return {
+    out = {
         "site": {"name": site.get("name") or "OpsHub"},
         "ts": now,
         "summary": {"total": total, "ok": ok_count, "bad": bad_count, "status": status,
@@ -118,3 +141,12 @@ def build_public_status(inv, coll) -> dict:
         "maintenance": mts,
         "services": services,
     }
+    if page:
+        out["page"] = {"slug": page.get("slug"), "title": page.get("title") or page.get("slug"),
+                       "description": page.get("description") or "", "logo": _safe_public_link(page.get("logo") or "") or (page.get("logo") if str(page.get("logo") or "").startswith("/") else ""),
+                       "custom_css": _safe_css(page.get("custom_css") or ""),
+                       "show_incidents": bool(page.get("show_incidents"))}
+        if page.get("show_incidents"):
+            import db
+            out["incidents"] = db.incident_public_recent(15)
+    return out

@@ -1070,3 +1070,11 @@ svg { display: block; }
   .probe-grid { padding: 12px; grid-template-columns: minmax(0, 1fr); }
   .probe-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ===== v1.21.0 · 告警操作 / 通知日志 / 标签筛选 ===== */
+.inc-actions { display: inline-flex; gap: 5px; margin-left: auto; flex-wrap: wrap; }
+.sub-card-title { margin: 14px 0 6px; font-size: 11.5px; font-weight: 650; color: var(--ink-2); letter-spacing: .02em; }
+.hook-btns { display: inline-flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.notify-log-table td { vertical-align: middle; }
+.tag-filter-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.tag-filter-label { font-size: 11px; color: var(--faint); margin-right: 3px; }
