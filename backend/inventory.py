@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+
+import cronutil
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 DATA_DIR = Path(os.environ.get("OPSHUB_DATA", "/opt/opshub"))
@@ -765,9 +767,19 @@ class QuietHoursModel(BaseModel):
 class TaskModel(BaseModel):
     id: str = Field(pattern=ID_PAT)
     name: str = ""
-    type: Literal["backup", "refresh", "diagnose", "quick"] = "backup"
+    type: Literal["backup", "refresh", "diagnose", "quick", "db_backup", "file_backup", "remote_sync",
+                  "ssl_renew", "docker_prune", "website_check"] = "backup"
     enabled: bool = True
     interval_minutes: int = Field(1440, ge=1, le=43200)
+    cron: str = ""
+    # 新任务类型的可选参数
+    kind: str = "mysql"
+    database: str = ""
+    container: str = ""
+    backup_file: str = ""
+    target_id: str = ""
+    domain: str = ""
+    webroot: str = "/var/www/certbot"
     server_id: str = "*"
     index: int | None = None
 
@@ -781,6 +793,7 @@ class TaskModel(BaseModel):
         d["name"] = str(d.get("name") or d["id"]).strip()
         d["type"] = str(d.get("type") or "backup").strip().lower()
         d["server_id"] = str(d.get("server_id") or "*").strip()
+        d["cron"] = str(d.get("cron") or "").strip()
         if d.get("index") in ("", None):
             d["index"] = None
         return d
@@ -794,6 +807,13 @@ class TaskModel(BaseModel):
                 raise ValueError("quick 任务必须指定 server_id")
             if self.index is None or self.index < 0:
                 raise ValueError("quick 任务需要非负 index（服务器 quick_commands 下标）")
+        if self.cron:
+            try:
+                cronutil.validate_cron(self.cron)
+            except cronutil.CronError as e:
+                raise ValueError(f"cron 表达式非法：{e}") from None
+        if self.type in ("db_backup", "file_backup", "remote_sync", "ssl_renew", "website_check") and self.server_id == "*":
+            raise ValueError(f"{self.type} 任务必须指定 server_id")
         return self
 
 
@@ -945,6 +965,40 @@ class Inventory:
             if rp not in roots:
                 roots.append(rp)
         data["compose_roots"] = roots
+        for key, default in (("file_roots", "/opt/opshub/files"), ("site_roots", "/opt/opshub/sites"),
+                             ("cert_roots", "/opt/opshub/certs")):
+            raw_list = data.get(key) or [default]
+            if not isinstance(raw_list, list) or not raw_list:
+                raise ValueError(f"inventory.{key} 必须是非空路径列表")
+            vals = []
+            for rr in raw_list:
+                rp = str(rr or "").strip().rstrip("/")
+                if not rp.startswith("/") or "/../" in (rp + "/") or len(rp) > 180:
+                    raise ValueError(f"{key} 路径非法：{rr}")
+                if rp not in vals:
+                    vals.append(rp)
+            data[key] = vals
+        br = str(data.get("backup_root") or "/opt/opshub/backups").strip().rstrip("/")
+        if not br.startswith("/") or "/../" in (br + "/") or len(br) > 180:
+            raise ValueError("inventory.backup_root 路径非法")
+        data["backup_root"] = br
+        tgs = data.get("backup_targets") or []
+        if not isinstance(tgs, list):
+            raise ValueError("inventory.backup_targets 必须是列表")
+        clean_tgs, seen_tg = [], set()
+        for tg in tgs:
+            if not isinstance(tg, dict):
+                raise ValueError("backup_targets 条目必须是映射")
+            tid = str(tg.get("id") or "").strip()
+            typ = str(tg.get("type") or "").strip().lower()
+            if not ID_RE.match(tid) or tid in seen_tg:
+                raise ValueError(f"backup_targets id 非法或重复：{tid}")
+            if typ not in ("s3", "webdav", "sftp"):
+                raise ValueError(f"backup_targets {tid}: type 仅支持 s3/webdav/sftp")
+            seen_tg.add(tid)
+            clean_tgs.append({"id": tid, "name": str(tg.get("name") or tid), "type": typ,
+                              "remote": str(tg.get("remote") or "").strip(), "enabled": bool(tg.get("enabled", True))})
+        data["backup_targets"] = clean_tgs
         data["notifications"] = self._notifications(data.get("notifications"))
         hook_ids = {h.get("id") for h in data["notifications"]}
         raw_groups = data.get("notification_groups") or []
@@ -1179,6 +1233,24 @@ class Inventory:
 
     def compose_roots(self) -> list[str]:
         return list(self.data.get("compose_roots") or ["/opt/opshub/compose"])
+
+    def _roots(self, key: str, default: str) -> list[str]:
+        return list(self.data.get(key) or [default])
+
+    def file_roots(self) -> list[str]:
+        return self._roots("file_roots", "/opt/opshub/files")
+
+    def site_roots(self) -> list[str]:
+        return self._roots("site_roots", "/opt/opshub/sites")
+
+    def cert_roots(self) -> list[str]:
+        return self._roots("cert_roots", "/opt/opshub/certs")
+
+    def backup_root(self) -> str:
+        return str(self.data.get("backup_root") or "/opt/opshub/backups").rstrip("/")
+
+    def backup_targets(self) -> list[dict]:
+        return list(self.data.get("backup_targets") or [])
 
     def tag_styles(self) -> dict[str, str]:
         return dict(self.data.get("tag_styles") or {})

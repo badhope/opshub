@@ -29,22 +29,30 @@ OpsHub 是一套可复用的服务器统一管理框架：代码不需要改后�
    - `probes` 配置多节点网络质量拨测（`sources` × `targets`：`tcp`/`ping`/`http`，`interval_seconds`）；结果保留 30 天，连续 2 次失败触发 `resource_alert`（`rule_id: netprobe:*`）并在「网络质量」页展示延迟、丢包、抖动、24h 可用率与趋势。
    - `alerts` 新增指标 `temp_max`、`disk_read_bps`、`disk_write_bps`、`battery_pct`、`smart_ok`、`zfs_ok` 与比较符 `op`（`ge/gt/le/lt/eq`）；默认新增 `temp-high`、`smart-failed`、`zfs-degraded`。
 
-10. **通知模板/路由/状态页与告警闭环（v1.23.0+）**：
+10. **通知模板/路由/状态页与告警闭环（v1.24.0+）**：
    - `notifications[]` 新增 `title_template` / `body_template`（占位符 `{{site}}`、`{{level}}`、`{{kind}}`、`{{message}}`、`{{time}}`、`{{server_id}}`、`{{service_key}}`）以及 17 类新渠道：`slack` / `discord` / `teams` / `googlechat` / `gotify` / `pushover` / `pagerduty` / `opsgenie` / `matrix` / `mattermost` / `rocketchat` / `nextcloud` / `pushbullet` / `pushdeer` / `wxpusher` / `resend` / `line`（字段按渠道复用 `url` / `api_base` / `token` / `chat_id` / `smtp_from` / `smtp_to`）；不承诺外部真实账号可发，设置页可测试与查看发送日志/手动重试。
    - `notification_groups` 按 `levels` / `servers` / `kinds` / `services` 路由到不同 `hooks`，`escalate_after_minutes` + `escalate_hooks` 在未恢复 N 分钟后升级；不配置时沿用原 `matching_hooks` 逻辑。
    - `status_pages` 配置多公开状态页（`id`/`slug`、`title`、`description`、`logo`、`services` 白名单、`show_incidents`、`custom_css`、`enabled`），访问 `/status/<slug>`；状态页展示 24h/7d/90d 可用率与公开事故历史（`incidents.public=1` 且 90 天内），摘要不泄露服务器地址/错误原文。
    - `tag_styles` 为标签配置颜色（`#RRGGBB`）；服务器/服务页可按标签筛选，服务器页支持按标签全选批量操作。
    - 告警历史支持确认、手动恢复与 1–1440 分钟静默；审计/事件/告警历史支持 `/api/export/{audit|events|incidents}` 的 `since` / `level` / `server_id` / `fmt=csv|json` 导出，写入审计并限制条数。
 
-11. **容器与 Compose 完整编排（v1.23.0+）**：
+11. **容器与 Compose 完整编排（v1.24.0+）**：
    - 容器页新增「镜像 / 数据卷 / 网络 / Compose 部署 / 事件」子页：镜像列表/inspect/拉取/tag/删除/prune（确认词 `PRUNE`）/registry 摘要更新检测；卷与网络列表/inspect/创建/删除（输入名称确认）/prune；容器创建向导（白名单参数 `docker run -d`，env/端口/挂载/网络/restart/CPU/内存/健康检查/labels，支持 `vault_env` 引用凭据库且不回显）；容器暂停/恢复/终止/重命名/删除（确认词 `REMOVE`）/`docker update` 资源限制。
    - `compose_roots`（默认 `/opt/opshub/compose`）限定受管目录；`POST /api/servers/{sid}/compose/deploy` 写入 `docker-compose.yml`/`.env`，先 `docker compose config -q` 校验，保留 `.docker-compose.prev.yml`，`up -d` 失败自动恢复旧文件；支持 `up/down/pull/restart/rollback` 与部署历史 `compose_deployments`；`POST /api/servers/{sid}/compose/git` 支持 Git 仓库/分支/子目录拉取部署（凭据通过 GIT_ASKPASS 临时传递，不写入 URL）。
    - 镜像更新检测对比本地 `RepoDigests` 与 registry manifest digest；Registry 登录/登出通过 `/api/servers/{sid}/registry/login|logout`（密码仅以 base64 临时传给 `docker login --password-stdin`，审计不记录密码）。
    - Docker 事件流读取最近 N 分钟 `docker events`（start/stop/die/health_status 等）并按时间倒序展示。
 
-12. **Cockpit 主机管理（v1.23.0+）**：
+12. **Cockpit 主机管理（v1.24.0+）**：
    - 节点详情新增「主机」页：防火墙（ufw/firewalld/nftables/iptables 只读状态；ufw/firewalld 支持按端口白名单 allow/delete，预览命令、输入 `APPLY` 确认、写前快照、反向回滚）、存储（`df -PkT` 挂载点用量与 ≥85% 高水位、lsblk/LVM/ZFS 只读）、SMART（`smartctl` 健康/温度/通电/重映射/待映射，管理员输入 `TEST` 触发短自检）、用户与 SSH 公钥（用户/组/最近登录/authorized_keys 摘要；管理员输入 `ADDKEY`/`DELKEY` 添加或按行号删除单行公钥，写前备份原文件）、网络只读（接口/路由/DNS/监听端口）、软件包（apt/rpm 可更新列表与搜索；单包升级需 `UPGRADE` 确认词，全量升级仅管理员）、systemd timers/SELinux/kdump 只读。
    - 所有防火墙/公钥/软件包/自检写操作写审计；不允许远程改网卡/删除用户/修改 root 密码。
+
+13. **1Panel 工具箱（v1.24.0+）**：
+   - `file_roots` / `site_roots` / `cert_roots` / `backup_root` 受管目录（默认 `/opt/opshub/{files,sites,certs,backups}`）；工具箱「文件管理」支持新建目录/写入文件（≤1MB）/重命名/删除（`DELETE` 或文件名确认）/chmod/tar.gz 打包与路径安全解压/文本搜索，全部限定根目录白名单并写审计。
+   - 「网站配置」保存 `<site_roots>/<name>.conf`，校验 `server {` 与危险指令，使用独立 nginx 包装配置 `nginx -t` 校验（不要求系统主配置整体通过），可选 `reload`；删除先备份。
+   - 「SSL 证书」列出受管目录证书（openssl 解析 subject/issuer/notBefore/notAfter）、上传 PEM 证书与私钥（私钥 600 权限）、ACME 命令预览/执行（目标机需已安装 acme.sh，执行前确认）。
+   - 「数据库备份」支持 mysql/postgresql（本机客户端或指定 Docker 容器，凭据可用凭据库 ID 引用或临时表单）与 redis，备份文件 600；支持列表、下载、清理过期备份、恢复（必须输入库名确认，恢复前自动备份当前库）。
+   - `backup_targets` 声明 s3/webdav/sftp 远程目标，目标机需已配置对应 `rclone` remote；「远程备份」一键把最新备份上传（未安装 rclone 时返回明确原因）。
+   - 任务模型新增 `cron`（5 段或 6 段，秒仅支持 0/*）与 `db_backup`/`file_backup`/`remote_sync`/`ssl_renew`/`docker_prune`/`website_check` 任务类型；内置 Nginx/MySQL/PostgreSQL/Redis/MinIO/Uptime Kuma Compose 模板，可复制到「Compose 部署」页使用。
 
 ## 部署到一台 Linux 入口机（systemd + Nginx）
 
@@ -166,11 +174,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.23.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.24.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 12300` / `versionName 1.23.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 12400` / `versionName 1.24.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名 / 应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
@@ -228,7 +236,7 @@ SECURITY.md     漏洞报告与部署安全底线
 - **30/90/180 天曲线为空**：历史降采样由后台清理循环生成（启动后首轮 + 每 6 小时），刚升级时只覆盖仍保留在 `metrics` 的原始 7 天数据，之后随时间自然累积。
 - **容器执行失败**：exec 在容器内通过 `sh -lc` 执行，distroless / 无 shell 镜像会失败；超时 20 秒，命令与输出会写入审计。inspect 只返回环境变量键名，不返回值，避免密钥进入浏览器。
 
-## 多公开状态页与自定义域名（v1.23.0+）
+## 多公开状态页与自定义域名（v1.24.0+）
 
 - 在 `inventory.yml` 配置 `status_pages`：`id`/`slug`、`title`、`description`、`logo`、`services`（`['*']` 或服务 id/key 列表）、`show_incidents`、`custom_css`（仅保留纯 CSS，服务端剥离 `</style>` 与 `<` 标签，最多 4000 字符）、`enabled`。
 - 访问 `https://<站点>/status/<slug>` 展示对应页面；无 slug 的 `/status` 继续使用服务上的 `public: true` 白名单，行为不变。状态页只读，不暴露服务器地址、错误原文与内部健康检查 URL。

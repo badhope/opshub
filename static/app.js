@@ -66,7 +66,7 @@ const S = {
   containers: null, containerServerId: '', containerSeq: 0, diagSeq: 0,
   notifications: null, alerts: null, maintenance: null, catalog: null, catalogQuery: '', catalogGroup: '',
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
-  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '', ctrSub: 'containers', ctrSubData: null, hostSub: 'firewall', hostData: null,
+  srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0, svcTag: '', srvTag: '', ctrSub: 'containers', ctrSubData: null, hostSub: 'firewall', hostData: null, toolSub: 'files', toolServerId: '', toolData: null, toolRoots: null,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
   teamUsers: null, tokens: null, _newToken: '', probes: null,
   site: { name: 'OpsHub' },
@@ -418,10 +418,11 @@ const NAV_ITEMS = [
   { key: 'events', label: '事件告警', icon: 'bell', href: '#/events', n: '06' },
   { key: 'incidents', label: '告警历史', icon: 'history', href: '#/incidents', n: '07' },
   { key: 'tasks', label: '任务中心', icon: 'tasks', href: '#/tasks', n: '08' },
-  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '09' },
-  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '10' },
-  { key: 'team', label: '团队与令牌', icon: 'users', href: '#/team', n: '11' },
-  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '12' },
+  { key: 'toolbox', label: '工具箱', icon: 'layers', href: '#/toolbox', n: '09' },
+  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '10' },
+  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '11' },
+  { key: 'team', label: '团队与令牌', icon: 'users', href: '#/team', n: '12' },
+  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '13' },
 ];
 
 function visibleNavItems() {
@@ -650,6 +651,9 @@ async function onRoute() {
         page.innerHTML = teamPageHtml();
         bindTokenForm();
       } catch (e) { if (e.status !== 401 && alive()) page.innerHTML = `<div class="card card-pad"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`; }
+      updateNav(r);
+    } else if (r.name === 'toolbox') {
+      await renderToolboxPage(alive);
       updateNav(r);
     } else if (r.name === 'settings') {
       try {
@@ -1659,6 +1663,111 @@ function renderHostSub(sub, data) {
   if (sub === 'timers') {
     if (sum) sum.innerHTML = `<span class="chip">${(data.timers || []).length} 行 timer</span>`;
     box.innerHTML = `<div class="compose-grid"><div><div class="sub-card-title">systemd timers</div>${pre((data.timers || []).join('\n'))}</div><div><div class="sub-card-title">SELinux</div>${pre(data.selinux)}<div class="sub-card-title">kdump</div>${pre(data.kdump)}</div></div>`;
+  }
+}
+
+const TOOL_SUBS = [['files', '文件管理'], ['sites', '网站配置'], ['ssl', 'SSL 证书'], ['db', '数据库备份'], ['remote', '远程备份'], ['templates', 'Compose 模板']];
+
+async function renderToolboxPage(alive) {
+  const page = $('#page');
+  page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  if (!S.overview) { try { S.overview = await api('/api/overview'); } catch (e) { if (alive()) page.innerHTML = `<div class="card"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`; return; } }
+  if (!alive()) return;
+  const servers = (S.overview && S.overview.servers) || [];
+  if (!S.toolServerId && servers.length) S.toolServerId = servers[0].id;
+  if (S.toolServerId && !servers.some(x => x.id === S.toolServerId)) S.toolServerId = servers.length ? servers[0].id : '';
+  page.innerHTML = toolboxPageHtml(servers);
+  const sel = $('#tool-server');
+  if (sel) sel.addEventListener('change', () => { S.toolServerId = sel.value; S.toolRoots = null; S.toolFilePath = ''; renderToolboxPage(() => true); });
+  if (!S.toolServerId) return;
+  try {
+    if (!S.toolRoots || S.toolRoots._sid !== S.toolServerId) {
+      S.toolRoots = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/roots`);
+      S.toolRoots._sid = S.toolServerId;
+    }
+  } catch (e) { if (alive()) { const b = $('#tool-body'); if (b) b.innerHTML = `<div class="empty"><b>读取受管目录失败</b>${esc(e.message)}</div>`; } return; }
+  if (!alive()) return;
+  await loadToolSub(false);
+}
+
+function toolboxPageHtml(servers) {
+  const sub = S.toolSub || 'files';
+  const opts = servers.map(s => `<option value="${esc(s.id)}" ${s.id === S.toolServerId ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  return `<div class="page-head"><div><div class="eyebrow">TOOLBOX · 1PANEL</div><h1>主机工具箱</h1><p class="sub">受管文件、Nginx 站点、SSL 证书、数据库备份/恢复、远程备份与 Compose 模板；所有写操作写审计。</p></div><div class="head-actions"><select id="tool-server" class="inp" style="min-width:180px">${opts || '<option value="">暂无服务器</option>'}</select></div></div>
+    <div class="ctr-subnav">${TOOL_SUBS.map(([k, label]) => `<button type="button" class="filter-chip ${sub === k ? 'active' : ''}" data-action="tool-sub" data-sub="${k}">${label}</button>`).join('')}</div>
+    <div class="card ctr-card"><div class="ctr-bar"><div><div class="ctr-title">${icon('layers', 16)} ${TOOL_SUBS.find(x => x[0] === sub)?.[1] || ''}</div><div class="ctr-sub">全部操作限定在对应受管根目录内</div></div><div class="ctr-summary" id="tool-summary"></div><button type="button" class="btn sm" data-action="tool-refresh">${icon('refresh', 13)} 刷新</button></div><div id="tool-body"><div class="loading-wrap"><div class="spinner"></div></div></div></div>`;
+}
+
+async function loadToolSub(silent) {
+  const sid = S.toolServerId, sub = S.toolSub || 'files', box = $('#tool-body'); if (!box) return;
+  if (!sid) { box.innerHTML = '<div class="empty"><b>还没有服务器</b></div>'; return; }
+  if (!silent) box.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+  const enc = encodeURIComponent(sid);
+  let data;
+  try {
+    if (sub === 'files') {
+      const root = (S.toolRoots && S.toolRoots.file_roots && S.toolRoots.file_roots[0]) || '/opt/opshub/files';
+      S.toolFileRoot = S.toolFileRoot || root;
+      data = await api(`/api/servers/${enc}/files?path=${encodeURIComponent(S.toolFileRoot + (S.toolFilePath || ''))}`);
+      data._root = S.toolFileRoot; data._rel = S.toolFilePath || '';
+    } else if (sub === 'sites') data = await api(`/api/servers/${enc}/panel/sites`);
+    else if (sub === 'ssl') data = await api(`/api/servers/${enc}/panel/ssl`);
+    else if (sub === 'db') data = await api(`/api/servers/${enc}/panel/db/backups`);
+    else if (sub === 'remote') data = await api(`/api/servers/${enc}/panel/remote/check`);
+    else if (sub === 'templates') data = await api('/api/templates/compose');
+    S.toolData = data;
+    if (!document.body.contains(box)) return;
+    renderToolSub(sub, data);
+  } catch (e) { if (document.body.contains(box)) box.innerHTML = `<div class="empty"><b>读取失败</b>${esc(e.message)}</div>`; }
+}
+
+function renderToolSub(sub, data) {
+  const box = $('#tool-body'), sum = $('#tool-summary'); if (!box) return;
+  const op = canOperate();
+  const pre = (t) => `<pre class="output-block" style="max-height:240px;overflow:auto">${esc(t || '（空）')}</pre>`;
+  if (sub === 'files') {
+    const root = data._root, rel = data._rel || '';
+    const entries = (data.entries || []).map(e => `<tr><td><span class="mono" style="font-size:12px">${e.is_dir ? '📁' : '📄'} ${esc(e.name)}</span></td><td>${e.is_dir ? '目录' : fmtBytes(e.size || 0)}</td><td class="mono" style="font-size:11px;color:var(--faint)">${esc(e.mode || '')}</td><td>${op ? `<button class="btn sm danger" data-action="tool-fs-del" data-path="${esc((rel ? rel + '/' : '') + e.name)}" data-name="${esc(e.name)}">删除</button>` : ''}</td></tr>`).join('');
+    if (sum) sum.innerHTML = `<span class="chip">${esc(root)}</span>`;
+    box.innerHTML = `<div class="text-note" style="margin:0 0 10px">根目录：<span class="mono">${esc(root)}</span> / <span class="mono">${esc(rel || '')}</span> · 只能在此受管目录下操作</div>
+      <div class="ctr-subtoolbar"><input id="tool-file-name" class="inp" placeholder="新建目录/文件名" style="max-width:220px">${op ? `<button class="btn sm" data-action="tool-fs-mkdir">新建目录</button><button class="btn sm" data-action="tool-fs-write">写入文件（内容在弹窗输入）</button>` : ''}</div>
+      <div class="ctr-subtoolbar"><input id="tool-search-q" class="inp" placeholder="在受管根目录搜索文本…"><button class="btn sm" data-action="tool-fs-search">搜索</button></div><div id="tool-search-box"></div>
+      <div class="table-wrap">${entries ? `<table class="data-table"><thead><tr><th>名称</th><th>类型/大小</th><th>权限</th><th>操作</th></tr></thead><tbody>${entries}</tbody></table>` : '<div class="mini-empty">目录为空</div>'}</div>`;
+    return;
+  }
+  if (sub === 'sites') {
+    const sites = (data.sites || []).map(s => `<tr><td><b>${esc(s.name)}</b></td><td class="mono" style="font-size:11px">${esc(s.path)}</td><td>${op ? `<button class="btn sm danger" data-action="tool-site-del" data-root="${esc(s.root)}" data-name="${esc(s.name)}">删除</button>` : ''}</td></tr>`).join('');
+    if (sum) sum.innerHTML = `<span class="chip">${(data.sites || []).length} 个站点配置</span>`;
+    box.innerHTML = `${op ? `<div class="compose-editor"><div class="sub-card-title">新建 / 覆盖受管站点配置</div><div class="form-row"><input id="site-name" class="inp" placeholder="站点名（如 app）" maxlength="80"><input id="site-root" class="inp" placeholder="受管目录（留空默认）"></div><textarea id="site-content" class="inp mono" rows="8" placeholder="server {\n    listen 8080;\n    server_name app.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}"></textarea><div style="margin-top:8px"><button class="btn sm primary" data-action="tool-site-save">保存配置（nginx -t 校验）</button></div></div>` : '<div class="mini-empty">只读访客仅可查看</div>'}
+      <div class="sub-card-title">受管站点</div><div class="table-wrap">${sites ? `<table class="data-table"><thead><tr><th>名称</th><th>文件</th><th>操作</th></tr></thead><tbody>${sites}</tbody></table>` : '<div class="mini-empty">还没有受管站点配置</div>'}</div>`;
+    return;
+  }
+  if (sub === 'ssl') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.certificates || []).length} 张证书</span>`;
+    const rows = (data.certificates || []).map(c => `<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.subject)}</td><td>${esc(c.issuer)}</td><td class="nowrap">${esc(c.not_after)}</td></tr>`).join('');
+    box.innerHTML = `<div class="sub-card-title">受管证书</div><div class="table-wrap">${rows ? `<table class="data-table"><thead><tr><th>名称</th><th>主题</th><th>签发者</th><th>到期</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="mini-empty">受管证书目录为空</div>'}</div>
+      ${op ? `<div class="compose-grid"><div class="compose-editor"><div class="sub-card-title">上传 PEM 证书与私钥</div><input id="ssl-name" class="inp" placeholder="名称（如 app）" maxlength="80"><textarea id="ssl-cert" class="inp mono" rows="4" placeholder="-----BEGIN CERTIFICATE-----"></textarea><textarea id="ssl-key" class="inp mono" rows="4" placeholder="粘贴 PEM 私钥（仅保存在目标机，不回显）"></textarea><div style="margin-top:8px"><button class="btn sm primary" data-action="tool-ssl-upload">保存证书</button></div></div>
+      <div class="compose-editor"><div class="sub-card-title">ACME 申请（acme.sh）</div><input id="ssl-domain" class="inp" placeholder="example.com"><input id="ssl-email" class="inp" placeholder="邮箱（可选）"><input id="ssl-webroot" class="inp" value="/var/www/certbot" placeholder="webroot"><div style="margin-top:8px"><button class="btn sm" data-action="tool-ssl-issue">仅生成命令</button><button class="btn sm primary" data-action="tool-ssl-issue-run">执行申请</button></div></div></div>` : ''}`;
+    return;
+  }
+  if (sub === 'db') {
+    if (sum) sum.innerHTML = `<span class="chip">${data.total || 0} 个备份 · ${esc(data.root || '')}</span>`;
+    const rows = (data.backups || []).map(b => `<tr><td class="mono" style="font-size:12px">${esc(b.name)}</td><td>${fmtBytes(b.size)}</td><td class="nowrap">${fmtTime(b.ts)}</td><td><div class="ops-cell"><a class="btn sm" href="/api/servers/${encodeURIComponent(S.toolServerId)}/panel/download?path=${encodeURIComponent(b.path)}" target="_blank" rel="noopener">下载</a>${op ? `<button class="btn sm" data-action="tool-db-restore" data-name="${esc(b.name)}">恢复</button>` : ''}</div></td></tr>`).join('');
+    box.innerHTML = `${op ? `<div class="compose-grid"><div class="compose-editor"><div class="sub-card-title">新建数据库备份</div><div class="form-row"><select id="db-kind" class="inp"><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="redis">Redis</option></select><input id="db-name" class="inp" placeholder="数据库名（redis 可空）"><input id="db-container" class="inp" placeholder="容器名（可选，本机客户端留空）"></div><p class="set-sub" style="margin:6px 0">凭据请使用凭据库 ID 引用，避免在页面明文输入</p><div class="form-row"><input id="db-username" class="inp" placeholder="用户名（可选）"><input id="db-vault" class="inp" type="number" placeholder="凭据库 ID（可选）"><input id="db-password" class="inp" type="password" placeholder="密码（可选，不落日志）"></div><div style="margin-top:8px"><button class="btn sm primary" data-action="tool-db-backup">立即备份</button><button class="btn sm" data-action="tool-db-prune">清理 14 天前备份</button></div></div>
+      <div class="compose-editor"><div class="sub-card-title">远程备份目标（rclone）</div><div class="mini-empty">${(S.toolRoots && (S.toolRoots.backup_targets || []).length) ? S.toolRoots.backup_targets.map(t => `<span class="chip">${esc(t.name)} · ${esc(t.type)} · ${esc(t.remote)}</span>`).join(' ') : 'inventory 未配置 backup_targets'}</div></div></div>` : ''}
+      <div class="sub-card-title">备份文件（恢复前会自动备份当前库）</div><div class="table-wrap">${rows ? `<table class="data-table"><thead><tr><th>文件</th><th>大小</th><th>时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="mini-empty">暂无备份文件</div>'}</div>`;
+    return;
+  }
+  if (sub === 'remote') {
+    if (sum) sum.innerHTML = data.available ? `<span class="chip">${(data.remotes || []).length} 个 rclone remote</span>` : `<span class="pill warn">rclone 未安装</span>`;
+    const targets = (S.toolRoots && S.toolRoots.backup_targets) || [];
+    box.innerHTML = `<div class="text-note" style="margin:0 0 10px">${data.available ? '已检测到 rclone remotes：' + esc((data.remotes || []).join('、') || '（空）') : esc(data.reason || 'rclone 不可用')}。上传需要先在目标机配置 rclone remote（s3/webdav/sftp），凭据不保存在 OpsHub。</div>
+      <div class="sub-card-title">inventory.backup_targets</div>${targets.length ? targets.map(t => `<div class="cmp-item"><b>${esc(t.name)}</b><span class="chip">${esc(t.type)}</span><span class="mono">${esc(t.remote)}</span><button class="btn sm primary" data-action="tool-remote-upload" data-target="${esc(t.id)}">上传最新备份</button></div>`).join('') : '<div class="mini-empty">inventory 未配置 backup_targets（id/type/remote）</div>'}`;
+    return;
+  }
+  if (sub === 'templates') {
+    if (sum) sum.innerHTML = `<span class="chip">${(data.templates || []).length} 个模板</span>`;
+    box.innerHTML = `<div class="compose-grid">${(data.templates || []).map(t => `<div class="compose-editor"><div class="sub-card-title">${esc(t.name)}</div><pre class="output-block" style="max-height:180px;overflow:auto">${esc(t.yaml)}</pre><button class="btn sm" data-action="tool-copy-tpl" data-id="${esc(t.id)}">复制 YAML</button></div>`).join('')}</div>`;
   }
 }
 
@@ -3311,6 +3420,120 @@ ${res.body}`, true);
     } catch (e) { toast(e.message, 'err'); }
     t.disabled = false;
     return;
+  }
+  if (act === 'tool-sub') {
+    S.toolSub = t.dataset.sub || 'files'; S.toolData = null;
+    if (S.toolSub === 'files') S.toolFilePath = '';
+    await renderToolboxPage(() => true); return;
+  }
+  if (act === 'tool-refresh') { if (S.route && S.route.name === 'toolbox') await renderToolboxPage(() => true); return; }
+  if (act === 'tool-fs-mkdir' || act === 'tool-fs-write') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const name = ($('#tool-file-name') && $('#tool-file-name').value || '').trim();
+    if (!name) { toast('请输入名称', 'err'); return; }
+    const root = (S.toolRoots && S.toolRoots.file_roots && S.toolRoots.file_roots[0]) || '';
+    const rel = ((S.toolFilePath || '').replace(/^\/+/, '') + '/' + name).replace(/^\/+/, '');
+    if (act === 'tool-fs-mkdir') {
+      try { await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/fs/mkdir`, { method: 'POST', body: { root, path: rel } }); toast('目录已创建', 'ok'); await loadToolSub(true); }
+      catch (e) { toast(e.message, 'err'); }
+      return;
+    }
+    openModal({ title: `写入文件 · ${name}`, wide: true, html: `<form id="tool-write-form" class="set-form"><div class="field"><label>文件内容（最多 1MB）</label><textarea id="tool-write-content" class="inp mono" rows="10"></textarea></div></form>`, foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit" form="tool-write-form" id="tool-write-submit">保存文件</button>` });
+    const f = $('#tool-write-form'); if (!f) return;
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault(); const btn = $('#tool-write-submit'); if (btn) btn.disabled = true;
+      try { await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/fs/write`, { method: 'POST', body: { root, path: rel, content: $('#tool-write-content').value } }); closeModal(); toast('文件已写入', 'ok'); await loadToolSub(true); }
+      catch (e) { toast(e.message, 'err'); if (btn) btn.disabled = false; }
+    });
+    return;
+  }
+  if (act === 'tool-fs-del') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const name = t.dataset.name || '', rel = t.dataset.path || '', root = (S.toolRoots && S.toolRoots.file_roots && S.toolRoots.file_roots[0]) || '';
+    const confirm = window.prompt(`将删除 ${rel}，输入文件名或 DELETE 确认：`); if (confirm === null) return;
+    try { await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/fs/delete`, { method: 'POST', body: { root, path: rel, confirm } }); toast('已删除', 'ok'); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-fs-search') {
+    if (!S.toolServerId) return;
+    const q = ($('#tool-search-q') && $('#tool-search-q').value || '').trim(), root = (S.toolRoots && S.toolRoots.file_roots && S.toolRoots.file_roots[0]) || '', box = $('#tool-search-box');
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/fs/search?root=${encodeURIComponent(root)}&path=${encodeURIComponent(S.toolFilePath || '.')}&q=${encodeURIComponent(q)}`); if (box) box.innerHTML = `<pre class="output-block" style="max-height:220px;overflow:auto">${esc((r.matches || []).join('\n') || '没有匹配')}</pre>`; }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-site-save') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const name = ($('#site-name') && $('#site-name').value || '').trim(), content = ($('#site-content') && $('#site-content').value || ''), root = ($('#site-root') && $('#site-root').value || '').trim();
+    if (!name || !content.trim()) { toast('请填写站点名与配置内容', 'err'); return; }
+    t.disabled = true;
+    try { await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/sites/save`, { method: 'POST', body: { root, name, content, reload: false } }); toast('站点配置已保存并通过校验', 'ok'); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false; return;
+  }
+  if (act === 'tool-site-del') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const name = t.dataset.name || '', root = t.dataset.root || '';
+    const confirm = window.prompt(`将删除站点配置 ${name}，输入站点名确认：`); if (confirm === null) return;
+    try { await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/sites/delete`, { method: 'POST', body: { root, name, confirm } }); toast('站点配置已删除', 'ok'); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-ssl-upload') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const body = { root: '', name: ($('#ssl-name') && $('#ssl-name').value || '').trim(), cert: ($('#ssl-cert') && $('#ssl-cert').value || ''), key: ($('#ssl-key') && $('#ssl-key').value || '') };
+    if (!body.name || !body.cert || !body.key) { toast('请填写名称、证书与私钥', 'err'); return; }
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/ssl/upload`, { method: 'POST', body }); outputModal('SSL 证书已保存', r.output || r.cert_path, true); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-ssl-issue' || act === 'tool-ssl-issue-run') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const domain = ($('#ssl-domain') && $('#ssl-domain').value || '').trim(), email = ($('#ssl-email') && $('#ssl-email').value || '').trim(), webroot = ($('#ssl-webroot') && $('#ssl-webroot').value || '/var/www/certbot').trim();
+    if (!domain) { toast('请输入域名', 'err'); return; }
+    const dry = act === 'tool-ssl-issue';
+    if (!dry) { const ok = await confirmDialog({ title: `执行 ACME 申请 ${domain}？`, message: '将调用目标机上的 acme.sh 申请证书（需要已安装并配置 acme.sh 与 webroot）。', okText: '执行申请' }); if (!ok) return; }
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/ssl/issue`, { method: 'POST', body: { domain, email, webroot, dry_run: dry } }); outputModal(dry ? 'ACME 命令预览' : 'ACME 申请结果', (r.command || '') + '\n' + (r.output || ''), true); if (!dry) await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-db-backup') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const kind = ($('#db-kind') && $('#db-kind').value) || 'mysql', database = ($('#db-name') && $('#db-name').value || '').trim(), container = ($('#db-container') && $('#db-container').value || '').trim(), username = ($('#db-username') && $('#db-username').value || '').trim(), password = ($('#db-password') && $('#db-password').value || ''), vid = ($('#db-vault') && $('#db-vault').value) ? Number($('#db-vault').value) : null;
+    t.disabled = true;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/db/backup`, { method: 'POST', body: { kind, database, container, username, password, vault_id: vid } }); outputModal('数据库备份', `${r.name}（${r.size || '?'}）`, true); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    t.disabled = false; return;
+  }
+  if (act === 'tool-db-restore') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const filename = t.dataset.name || '';
+    const kind = (($('#db-kind') && $('#db-kind').value) || (filename.startsWith('postgresql') ? 'postgresql' : filename.startsWith('redis') ? 'redis' : 'mysql'));
+    const database = ($('#db-name') && $('#db-name').value || '').trim();
+    if (!database) { toast('请先在左侧填写要恢复到的数据库名', 'err'); return; }
+    const confirm = window.prompt(`恢复 ${filename} 到数据库 ${database} 会先自动备份当前库；输入库名确认：`); if (confirm === null) return;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/db/restore`, { method: 'POST', body: { kind, database, filename, container: ($('#db-container') && $('#db-container').value || '').trim(), username: ($('#db-username') && $('#db-username').value || '').trim(), password: ($('#db-password') && $('#db-password').value || ''), vault_id: ($('#db-vault') && $('#db-vault').value) ? Number($('#db-vault').value) : null, confirm } }); outputModal('数据库恢复完成', '恢复前备份：' + (r.pre_backup || '—') + '\n' + (r.output || ''), true); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-db-prune') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const ok = await confirmDialog({ title: '清理 14 天前的备份？', message: '将删除受管备份目录中超过 14 天的 .sql.gz / .rdb / .tar.gz 文件。', okText: '清理', danger: true }); if (!ok) return;
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/db/prune`, { method: 'POST', body: { days: 14 } }); outputModal('清理过期备份', `已删除 ${r.count} 个文件`, true); await loadToolSub(true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-remote-upload') {
+    if (!guardOperate() || !S.toolServerId) return;
+    const latest = (S.toolData && S.toolData.backups && S.toolData.backups[0]) || null;
+    if (!latest) { toast('请先在「数据库备份」页生成至少一个备份', 'err'); return; }
+    try { const r = await api(`/api/servers/${encodeURIComponent(S.toolServerId)}/panel/remote/upload`, { method: 'POST', body: { filename: latest.name, target_id: t.dataset.target || '' } }); outputModal('远程备份上传', `${r.file} → ${r.dest}\n${r.output || ''}`, true); }
+    catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'tool-copy-tpl') {
+    const tpl = ((S.toolData && S.toolData.templates) || []).find(x => x.id === t.dataset.id);
+    if (!tpl) return; const ok = await copyText(tpl.yaml); toast(ok ? '已复制 YAML' : '复制失败', ok ? 'ok' : 'err'); return;
   }
   if (act === 'host-sub') {
     S.hostSub = t.dataset.sub || 'firewall'; S.hostData = null; reloadHostTab(); return;

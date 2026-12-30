@@ -32,12 +32,13 @@ import hostmgr
 import inventory
 import journal
 import notify
+import panel
 import schemas
 import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.23.0"
+VERSION = "1.24.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -145,6 +146,11 @@ async def container_error_handler(request: Request, exc: containers.ContainerErr
 
 @app.exception_handler(hostmgr.HostError)
 async def host_error_handler(request: Request, exc: hostmgr.HostError) -> JSONResponse:
+    return _error_response(exc.status, exc.detail)
+
+
+@app.exception_handler(panel.PanelError)
+async def panel_error_handler(request: Request, exc: panel.PanelError) -> JSONResponse:
     return _error_response(exc.status, exc.detail)
 
 
@@ -761,7 +767,7 @@ async def api_stacks(sid: str, ses: dict = Depends(require_session)):
             "stacks": data.get("stacks", [])}
 
 
-# ---------------- v1.23.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
+# ---------------- v1.24.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
 
 def _compose_root(requested: str = "") -> str:
     roots = get_inv().compose_roots()
@@ -1008,7 +1014,7 @@ async def api_registry_logout(sid: str, body: schemas.RegistryLogoutIn, request:
     return res
 
 
-# ---------------- v1.23.0 Cockpit 主机管理 ----------------
+# ---------------- v1.24.0 Cockpit 主机管理 ----------------
 
 @app.get("/api/servers/{sid}/host/firewall")
 async def api_host_firewall(sid: str, ses: dict = Depends(require_session)):
@@ -1100,6 +1106,195 @@ async def api_host_package_upgrade(sid: str, body: schemas.PackageUpgradeIn, req
 @app.get("/api/servers/{sid}/host/timers")
 async def api_host_timers(sid: str, ses: dict = Depends(require_session)):
     return await hostmgr.timers_overview(require_server(sid))
+
+
+# ---------------- v1.24.0 1Panel 工具箱：文件/站点/SSL/数据库备份/模板 ----------------
+
+def _vault_password(vid: int | None) -> tuple[str, str]:
+    if vid is None:
+        return "", ""
+    item = vault.reveal(int(vid)) or {}
+    return str(item.get("username") or ""), str(item.get("password") or "")
+
+
+@app.get("/api/servers/{sid}/panel/roots")
+async def api_panel_roots(sid: str, ses: dict = Depends(require_session)):
+    inv = get_inv()
+    return {"file_roots": inv.file_roots(), "site_roots": inv.site_roots(), "cert_roots": inv.cert_roots(),
+            "backup_root": inv.backup_root(), "backup_targets": inv.backup_targets()}
+
+
+@app.get("/api/templates/compose")
+async def api_compose_templates(ses: dict = Depends(require_session)):
+    return {"templates": [{"id": k, "name": v["name"], "yaml": v["yaml"]} for k, v in panel.COMPOSE_TEMPLATES.items()]}
+
+
+@app.post("/api/servers/{sid}/panel/fs/mkdir")
+async def api_panel_fs_mkdir(sid: str, body: schemas.PanelFsPathIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().file_roots()[0]
+    res = await panel.fs_mkdir(s, root, body.path, get_inv().file_roots())
+    db.add_audit(ses["username"], "新建受管目录", f"{s['name']} / {res['path']}", "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/fs/write")
+async def api_panel_fs_write(sid: str, body: schemas.PanelFsWriteIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().file_roots()[0]
+    res = await panel.fs_write(s, root, body.path, body.content, get_inv().file_roots())
+    db.add_audit(ses["username"], "写入受管文件", f"{s['name']} / {res['path']}", f"{res['bytes']} bytes", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/fs/rename")
+async def api_panel_fs_rename(sid: str, body: schemas.PanelFsRenameIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().file_roots()[0]
+    res = await panel.fs_rename(s, root, body.path, body.new_name, get_inv().file_roots())
+    db.add_audit(ses["username"], "重命名受管文件", f"{s['name']} / {res['path']}", "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/fs/delete")
+async def api_panel_fs_delete(sid: str, body: schemas.PanelFsDeleteIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().file_roots()[0]
+    res = await panel.fs_delete(s, root, body.path, body.confirm, get_inv().file_roots())
+    db.add_audit(ses["username"], "删除受管文件", f"{s['name']} / {res['path']}", "", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/fs/chmod")
+async def api_panel_fs_chmod(sid: str, body: schemas.PanelFsChmodIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().file_roots()[0]
+    res = await panel.fs_chmod(s, root, body.path, body.mode, get_inv().file_roots())
+    db.add_audit(ses["username"], "修改受管文件权限", f"{s['name']} / {res['path']}", body.mode, client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/fs/archive")
+async def api_panel_fs_archive(sid: str, body: schemas.PanelFsArchiveIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().file_roots()[0]
+    res = await panel.fs_archive(s, root, body.path, body.action, get_inv().file_roots())
+    db.add_audit(ses["username"], "压缩/解压受管文件", f"{s['name']} / {body.path}", body.action, client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/panel/fs/search")
+async def api_panel_fs_search(sid: str, root: str = "", path: str = "", q: str = "", ses: dict = Depends(require_session)):
+    s = require_server(sid)
+    root = root or get_inv().file_roots()[0]
+    return await panel.fs_search(s, root, path or ".", q, get_inv().file_roots())
+
+
+@app.get("/api/servers/{sid}/panel/sites")
+async def api_panel_sites(sid: str, ses: dict = Depends(require_session)):
+    return await panel.site_list(require_server(sid), get_inv().site_roots())
+
+
+@app.post("/api/servers/{sid}/panel/sites/save")
+async def api_panel_site_save(sid: str, body: schemas.PanelSiteIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().site_roots()[0]
+    res = await panel.site_save(s, root, body.name, body.content, get_inv().site_roots(), body.reload)
+    db.add_audit(ses["username"], "保存 Nginx 站点配置", f"{s['name']} / {body.name}", f"reload={body.reload}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/sites/delete")
+async def api_panel_site_delete(sid: str, body: schemas.PanelSiteDeleteIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().site_roots()[0]
+    res = await panel.site_delete(s, root, body.name, body.confirm, get_inv().site_roots())
+    db.add_audit(ses["username"], "删除 Nginx 站点配置", f"{s['name']} / {body.name}", "", client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/panel/ssl")
+async def api_panel_ssl(sid: str, ses: dict = Depends(require_session)):
+    return await panel.ssl_list(require_server(sid), get_inv().cert_roots())
+
+
+@app.post("/api/servers/{sid}/panel/ssl/upload")
+async def api_panel_ssl_upload(sid: str, body: schemas.SslUploadIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    root = body.root or get_inv().cert_roots()[0]
+    res = await panel.ssl_upload(s, root, body.name, body.cert, body.key, get_inv().cert_roots())
+    db.add_audit(ses["username"], "上传 SSL 证书", f"{s['name']} / {body.name}", res.get("cert_path", ""), client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/ssl/issue")
+async def api_panel_ssl_issue(sid: str, body: schemas.SslIssueIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await panel.ssl_issue(s, body.domain, body.email, body.webroot, body.dry_run)
+    if not body.dry_run:
+        db.add_audit(ses["username"], "申请 ACME 证书", f"{s['name']} / {body.domain}", body.webroot, client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/panel/db/backups")
+async def api_panel_db_list(sid: str, ses: dict = Depends(require_session)):
+    return await panel.db_list(require_server(sid), get_inv().backup_root())
+
+
+@app.post("/api/servers/{sid}/panel/db/backup")
+async def api_panel_db_backup(sid: str, body: schemas.DbBackupIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    user, pw = _vault_password(body.vault_id)
+    res = await panel.db_backup(s, body.kind, body.database, body.container, body.username or user,
+                                body.password or pw, get_inv().backup_root())
+    db.add_audit(ses["username"], "数据库备份", f"{s['name']} / {body.kind} {body.database or 'all'}", res.get("name", ""), client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/db/restore")
+async def api_panel_db_restore(sid: str, body: schemas.DbRestoreIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    user, pw = _vault_password(body.vault_id)
+    res = await panel.db_restore(s, body.kind, body.database, body.filename, body.container, body.username or user,
+                                 body.password or pw, body.confirm, get_inv().backup_root())
+    db.add_audit(ses["username"], "数据库恢复", f"{s['name']} / {body.kind} {body.database}", f"{body.filename}（恢复前已自动备份）", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/servers/{sid}/panel/db/prune")
+async def api_panel_db_prune(sid: str, body: schemas.DbPruneIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await panel.db_prune(s, body.days, get_inv().backup_root())
+    db.add_audit(ses["username"], "清理过期备份", f"{s['name']} / {body.days} 天", f"删除 {res['count']} 个", client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/panel/remote/check")
+async def api_panel_remote_check(sid: str, ses: dict = Depends(require_session)):
+    return await panel.remote_check(require_server(sid))
+
+
+@app.post("/api/servers/{sid}/panel/remote/upload")
+async def api_panel_remote_upload(sid: str, body: schemas.RemoteUploadIn, request: Request, ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    target = next((x for x in get_inv().backup_targets() if x.get("id") == body.target_id and x.get("enabled", True)), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="远程备份目标不存在或已停用")
+    res = await panel.remote_backup(s, target, body.filename, root=get_inv().backup_root())
+    db.add_audit(ses["username"], "上传远程备份", f"{s['name']} / {target['id']}", f"{body.filename} → {res.get('dest', '')}", client_ip(request), sid)
+    return res
+
+
+@app.get("/api/servers/{sid}/panel/download")
+async def api_panel_download(sid: str, request: Request, path: str = "", ses: dict = Depends(require_operator)):
+    s = require_server(sid)
+    root = get_inv().backup_root()
+    if not path or not path.startswith(root + "/") or ".." in path:
+        raise HTTPException(status_code=400, detail="只允许下载受管备份目录内的文件")
+    name, data = await files.download_file(s, path)
+    db.add_audit(ses["username"], "下载备份文件", f"{s['name']} / {name}", path[:300], client_ip(request), sid)
+    return Response(content=data, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"})
 
 
 # ---------------- 事件 Webhook / 多渠道通知 ----------------

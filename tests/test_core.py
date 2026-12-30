@@ -18,6 +18,8 @@ import files
 import hostmgr
 import inventory
 import journal
+import panel
+import cronutil
 import metrics
 import notify
 import schemas
@@ -1681,3 +1683,116 @@ def test_v123_storage_smart_network_users_timers(monkeypatch):
     assert nw["interfaces"][0]["name"] == "eth0" and nw["interfaces"][0]["addrs"] == ["192.0.2.10/24"]
     tm = asyncio.run(hostmgr.timers_overview({"id": "s1"}))
     assert "Enforcing" in tm["selinux"] and len(tm["timers"]) >= 1
+
+
+def test_v124_cron_expr_and_task_validation(tmp_path):
+    assert cronutil.validate_cron("*/5 * * * *") == "*/5 * * * *"
+    assert cronutil.validate_cron("0 3 * * 1-5") == "0 3 * * 1-5"
+    assert cronutil.validate_cron("0 0 3 * * *") == "0 0 3 * * *"
+    with pytest.raises(cronutil.CronError):
+        cronutil.validate_cron("61 * * * *")
+    with pytest.raises(cronutil.CronError):
+        cronutil.validate_cron("* * *")
+    import time as _t
+    base = int(_t.mktime((2026, 12, 30, 10, 7, 30, 0, 0, -1)))
+    nxt = cronutil.next_run("*/5 * * * *", base)
+    assert _t.localtime(nxt).tm_min == 10 and _t.localtime(nxt).tm_sec == 0 and nxt > base
+    nxt2 = cronutil.next_run("0 12 * * *", base)
+    assert _t.localtime(nxt2).tm_hour == 12 and _t.localtime(nxt2).tm_min == 0
+    assert cronutil.is_due("*/5 * * * *", base - 600, base) is True
+    assert cronutil.is_due("*/5 * * * *", base - 60, base) is False
+    p = tmp_path / "inv.yml"
+    p.write_text("tasks:\n  - {id: cron1, name: C, type: refresh, cron: '*/10 * * * *'}\n  - {id: db1, name: DB, type: db_backup, server_id: s1, kind: mysql, database: app, cron: '0 3 * * *'}\n", encoding="utf-8")
+    inv = inventory.Inventory(p)
+    assert inv.task("cron1")["cron"] == "*/10 * * * *" and inv.task("db1")["type"] == "db_backup"
+    bad = tmp_path / "bad.yml"
+    bad.write_text("tasks:\n  - {id: c, type: refresh, cron: '99 * * * *'}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        inventory.Inventory(bad)
+    bad.write_text("tasks:\n  - {id: c, type: db_backup, server_id: '*'}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        inventory.Inventory(bad)
+
+
+def test_v124_panel_file_ops_sites_ssl_db_and_guard(tmp_path, fresh_db, monkeypatch):
+    root = tmp_path / "files"
+    root.mkdir()
+    sroot = tmp_path / "sites"
+    sroot.mkdir()
+    croot = tmp_path / "certs"
+    croot.mkdir()
+    srv = {"id": "s1", "name": "S1", "host": "127.0.0.1", "transport": "local"}
+    roots = [str(root)]
+    # 文件写操作限定根目录
+    r = asyncio.run(panel.fs_mkdir(srv, str(root), "sub/dir", roots))
+    assert r["ok"]
+    r = asyncio.run(panel.fs_write(srv, str(root), "sub/dir/a.txt", "hello 世界\nline2\n", roots))
+    assert r["bytes"] > 0
+    assert (root / "sub/dir/a.txt").read_text(encoding="utf-8").startswith("hello")
+    r = asyncio.run(panel.fs_write(srv, str(root), "../escape.txt", "x", roots))
+    assert (root / "escape.txt").exists() and not (root.parent / "escape.txt").exists()
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.fs_mkdir(srv, "/etc", "x", roots))
+    r = asyncio.run(panel.fs_rename(srv, str(root), "sub/dir/a.txt", "b.txt", roots))
+    assert (root / "sub/dir/b.txt").exists()
+    r = asyncio.run(panel.fs_chmod(srv, str(root), "sub/dir/b.txt", "600", roots))
+    assert r["mode"] == "600"
+    r = asyncio.run(panel.fs_search(srv, str(root), "sub", "世界", roots))
+    assert r["matches"] and "b.txt" in r["matches"][0]
+    r = asyncio.run(panel.fs_archive(srv, str(root), "sub/dir", "pack", roots))
+    assert r["ok"] and (root / "sub/dir.tar.gz").exists()
+    r = asyncio.run(panel.fs_archive(srv, str(root), "sub/dir.tar.gz", "unpack", roots))
+    assert r["ok"] and (root / "sub/dir.tar.gz").exists()
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.fs_delete(srv, str(root), "sub/dir/b.txt", "wrong", roots))
+    r = asyncio.run(panel.fs_delete(srv, str(root), "sub/dir/b.txt", "b.txt", roots))
+    assert not (root / "sub/dir/b.txt").exists()
+    # 站点配置校验与写入
+    site = "server {\n    listen 8080;\n    server_name demo.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n"
+    with pytest.raises(panel.PanelError):
+        panel.validate_site_conf("include /etc/nginx/secret;")
+    with pytest.raises(panel.PanelError):
+        panel.validate_site_conf("server { proxy_pass file:///etc/passwd; }")
+    r = asyncio.run(panel.site_save(srv, str(sroot), "demo", site, [str(sroot)]))
+    assert r["ok"] and (sroot / "demo.conf").exists()
+    lst = asyncio.run(panel.site_list(srv, [str(sroot)]))
+    assert [x["name"] for x in lst["sites"]] == ["demo"]
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.site_delete(srv, str(sroot), "demo", "bad", [str(sroot)]))
+    r = asyncio.run(panel.site_delete(srv, str(sroot), "demo", "demo", [str(sroot)]))
+    assert not (sroot / "demo.conf").exists()
+    # SSL 上传校验与写入
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.ssl_upload(srv, str(croot), "bad", "not a cert", "-----BEGIN " + "PRIVATE KEY-----x", [str(croot)]))
+    r = asyncio.run(panel.ssl_issue(srv, "not a domain", "", "/var/www/certbot", True)) if False else None
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.ssl_issue(srv, "bad_domain", "", "/var/www/certbot", True))
+    r = asyncio.run(panel.ssl_issue(srv, "demo.example.com", "", "/var/www/certbot", dry_run=True))
+    assert r["dry_run"] and "acme.sh --issue -d demo.example.com" in r["command"] and not r["output"]
+    # 数据库备份：模拟命令输出，校验确认词与路径
+    async def fake_run(server, script, timeout=30.0):
+        return sshutil.RunResult(0, "-rw------- 1 root root 1234 Jan 1 file\nfile\n", "", 10)
+    monkeypatch.setattr(panel, "_run", fake_run)
+    b = asyncio.run(panel.db_backup(srv, "mysql", "app", "", "root", "pw"))
+    assert b["ok"] and b["name"].startswith("mysql-app-") and b["file"].startswith("/opt/opshub/backups/")
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.db_backup(srv, "oracle", "app"))
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.db_restore(srv, "mysql", "app", "mysql-app-x.sql.gz", "", "root", "pw", "", root="/opt/opshub/backups"))
+    with pytest.raises(panel.PanelError):
+        asyncio.run(panel.db_restore(srv, "mysql", "app", "../evil.sql.gz", "", "root", "pw", "app", root="/opt/opshub/backups"))
+    # 模板与远程检查
+    assert "nginx" in panel.COMPOSE_TEMPLATES and "server" not in panel.COMPOSE_TEMPLATES["nginx"]["yaml"].lower().replace("services", "")
+    async def fake_remote(server, script, timeout=15.0):
+        return sshutil.RunResult(0, "RCLONE_MISSING\n", "", 5)
+    monkeypatch.setattr(panel, "_run", fake_remote)
+    rc = asyncio.run(panel.remote_check(srv))
+    assert rc["available"] is False
+    # 配置默认值/非法值
+    p = tmp_path / "inv.yml"
+    p.write_text("servers:\n  - {id: s1, host: 192.0.2.10}\nbackup_targets:\n  - {id: t1, type: s3, remote: 'bucket/opshub'}\n", encoding="utf-8")
+    inv = inventory.Inventory(p)
+    assert inv.file_roots() == ["/opt/opshub/files"] and inv.backup_root() == "/opt/opshub/backups" and inv.backup_targets()[0]["type"] == "s3"
+    p.write_text("servers: []\nbackup_targets:\n  - {id: t1, type: ftp}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        inventory.Inventory(p)

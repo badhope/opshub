@@ -2,6 +2,17 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.24.0 · 2026-12-30
+
+第八批开源对标（1Panel 文件/网站/SSL/数据库/备份）：
+
+- **工具箱页面**：新增顶部「工具箱」导航，含文件管理、网站配置、SSL 证书、数据库备份、远程备份、Compose 模板 6 个子页。
+- **受管文件操作**：在 `file_roots` 白名单内新建目录、写入文本（≤1MB）、重命名、删除（确认词）、chmod、tar.gz 打包/安全解压（拒绝绝对路径与 .. 成员）、文本搜索；全部写审计。
+- **Nginx 站点与 SSL**：`site_roots` 保存/列表/删除受管站点配置（校验 `server {}`、危险指令黑名单、独立 nginx 包装配置 `nginx -t`、旧版备份）；`cert_roots` 证书解析/上传（PEM 校验、私钥 600）、acme.sh 申请命令预览/执行。
+- **数据库备份/恢复**：支持 MySQL/PostgreSQL/Redis，本机或 Docker 容器导出，凭据支持 vault ID 引用；列表/下载/清理过期备份；恢复需输入库名确认并自动先备份当前库；`backup_targets` + rclone 远程备份上传与检查；内置 6 个 Compose 模板。
+- **调度与任务**：新增 `cronutil`（5/6 段 cron 解析、下次运行时间），任务支持 `cron` 并新增 `db_backup`/`file_backup`/`remote_sync`/`ssl_renew`/`docker_prune`/`website_check` 类型。
+- **测试/配置**：`file_roots`/`site_roots`/`cert_roots`/`backup_root`/`backup_targets` 配置校验；54 passed。
+
 ## v1.23.0 · 2026-12-30
 
 第七批开源对标（Cockpit 主机管理）：

@@ -260,3 +260,78 @@ class PackageUpgradeIn(BaseModel):
     security_only: bool = False
     all: bool = False
     confirm: str = ""
+
+
+class PanelFsPathIn(BaseModel):
+    root: str = ""
+    path: str = Field(min_length=1, max_length=400)
+
+
+class PanelFsWriteIn(PanelFsPathIn):
+    content: str = ""
+
+
+class PanelFsRenameIn(PanelFsPathIn):
+    new_name: str = Field(min_length=1, max_length=80)
+
+
+class PanelFsDeleteIn(PanelFsPathIn):
+    confirm: str = ""
+
+
+class PanelFsChmodIn(PanelFsPathIn):
+    mode: str = ""
+
+
+class PanelFsArchiveIn(PanelFsPathIn):
+    action: Literal["pack", "unpack"] = "pack"
+
+
+class PanelSiteIn(BaseModel):
+    root: str = ""
+    name: str = Field(min_length=1, max_length=80)
+    content: str = ""
+    reload: bool = False
+
+
+class PanelSiteDeleteIn(BaseModel):
+    root: str = ""
+    name: str = Field(min_length=1, max_length=80)
+    confirm: str = ""
+
+
+class SslUploadIn(BaseModel):
+    root: str = ""
+    name: str = Field(min_length=1, max_length=80)
+    cert: str = ""
+    key: str = ""
+
+
+class SslIssueIn(BaseModel):
+    domain: str = Field(min_length=1, max_length=200)
+    email: str = ""
+    webroot: str = "/var/www/certbot"
+    dry_run: bool = True
+
+
+class DbBackupIn(BaseModel):
+    kind: Literal["mysql", "postgresql", "redis"] = "mysql"
+    database: str = ""
+    container: str = ""
+    username: str = ""
+    password: str = ""
+    vault_id: StrictInt | None = None
+
+
+class DbRestoreIn(DbBackupIn):
+    filename: str = Field(min_length=1, max_length=160)
+    confirm: str = ""
+
+
+class DbPruneIn(BaseModel):
+    days: StrictInt = 14
+
+
+class RemoteUploadIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=160)
+    target_id: str = Field(min_length=1, max_length=80)

@@ -71,6 +71,67 @@ async def execute_task(coll, task: dict, manual: bool = False, username: str = "
             ok = res.rc == 0 and not res.timed_out
             summary = f"快捷命令「{qc.get('label', '快捷命令')}」{'执行成功' if ok else '执行失败'}"
             detail = output[:8000] or f"退出码 {res.rc}"
+        elif typ == "db_backup":
+            import panel
+            s = inv.server(sid)
+            if not s:
+                raise ValueError("服务器不存在")
+            r = await panel.db_backup(s, task.get("kind") or "mysql", task.get("database") or "",
+                                      task.get("container") or "", root=inv.backup_root())
+            ok, summary, detail = True, f"数据库备份已生成：{r['name']}", r.get("file", "")
+        elif typ == "file_backup":
+            import panel
+            s = inv.server(sid)
+            if not s:
+                raise ValueError("服务器不存在")
+            roots = inv.file_roots()
+            r = await panel.snapshot_files(s, roots[0], roots)
+            ok, summary, detail = True, f"文件快照已生成：{r['name']}", r.get("archive", "")
+        elif typ == "remote_sync":
+            import panel
+            s = inv.server(sid)
+            if not s:
+                raise ValueError("服务器不存在")
+            fname = str(task.get("backup_file") or "").strip()
+            if not fname:
+                backups = (await panel.db_list(s, inv.backup_root())).get("backups") or []
+                fname = backups[0]["name"] if backups else ""
+            target = next((tg for tg in inv.backup_targets() if tg.get("id") == task.get("target_id")), None)
+            if not target:
+                raise ValueError("远程备份目标不存在")
+            if not fname:
+                raise ValueError("没有可上传的备份文件")
+            r = await panel.remote_backup(s, target, fname, root=inv.backup_root())
+            ok, summary, detail = True, f"已上传 {fname} 至 {r['dest']}", r.get("output", "")
+        elif typ == "ssl_renew":
+            import panel
+            s = inv.server(sid)
+            if not s:
+                raise ValueError("服务器不存在")
+            r = await panel.ssl_issue(s, task.get("domain") or "", "", task.get("webroot") or "/var/www/certbot", dry_run=False)
+            ok, summary, detail = True, f"证书申请完成：{r['domain']}", r.get("output", "") or r.get("command", "")
+        elif typ == "docker_prune":
+            s = inv.server(sid)
+            if not s:
+                raise ValueError("服务器不存在")
+            res = await sshutil.run_script(s, "docker system prune -f 2>&1 | tail -40", timeout=120)
+            out = ((res.out or "") + ("\n" + res.err if (res.err or "").strip() else "")).strip()
+            ok = res.rc == 0 and not res.timed_out
+            summary, detail = ("Docker 清理完成" if ok else "Docker 清理失败"), out[:4000]
+        elif typ == "website_check":
+            import urllib.request
+            s = inv.server(sid)
+            if not s:
+                raise ValueError("服务器不存在")
+            url = str(task.get("domain") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                url = "https://" + url
+            try:
+                with urllib.request.urlopen(url, timeout=10) as r:
+                    code = r.status
+                ok, summary, detail = 200 <= code < 400, f"站点可达（HTTP {code}）", url
+            except Exception as e:
+                ok, summary, detail = False, f"站点不可达：{type(e).__name__}", f"{url}: {str(e)[:200]}"
         else:
             ok, summary, detail = False, f"不支持的任务类型：{typ}", ""
     except Exception as e:

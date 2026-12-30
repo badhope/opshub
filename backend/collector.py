@@ -1615,7 +1615,13 @@ class Collector:
             last = int(st.get("last_run_ts") or 0)
             if tid in self._task_running:
                 continue
-            if now - last >= int(task.get("interval_minutes") or 1440) * 60:
+            cron_expr = str(task.get("cron") or "").strip()
+            if cron_expr:
+                import cronutil
+                due = cronutil.is_due(cron_expr, last, now)
+            else:
+                due = now - last >= int(task.get("interval_minutes") or 1440) * 60
+            if due:
                 self._task_running.add(tid)
                 asyncio.create_task(self._run_due_task(task))
 
