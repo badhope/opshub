@@ -2,6 +2,19 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.19.0 · 2026-12-30
+
+第三批开源对标补齐（Uptime Kuma Push/更多探针、Portainer/Komodo 批量容器与栈操作、Beszel 网络/Swap/更新/重启提醒、Cockpit/1Panel 多用户与令牌）：
+
+- **多用户 RBAC**：`users` 增加 `role`（`admin` 管理员 / `operator` 运维员 / `viewer` 只读访客）与 `active`；新增 `/api/users` 与 `/api/users/{id}` 管理接口，禁止删除自己或停用/删除最后一个启用管理员，停用用户立即清空会话与 Token 失效；权限按角色分层：写接口/终端/文件下载需运维员以上，凭据库与账号管理仅管理员；只读访客隐藏终端标签、操作按钮与批量栏并显示只读模式提示。
+- **API Token**：新增 `api_tokens` 表与 `/api/tokens`（列出 / 生成 / 吊销，管理员可看全部，普通成员只看自己的）；`opshub_` 前缀令牌仅存 SHA-256 摘要，明文生成时显示一次，支持 30/90/365 天/永不过期，记录最近使用时间与来源 IP，过期或停用立即失效；支持 `Authorization: Bearer opshub_…` 调用 API（Token 会话跳过 CSRF 且不能创建新 Token）。
+- **HTTP 高级检查**：`health_url` 服务支持 `method`（GET/HEAD/POST）、`headers`、`body`、`expect_status`、`expect_contains`、`expect_json`（点路径 / 数组下标断言）。
+- **多类型主动/被动监控**：新增 `type: tcp`（`target_host` + `port` 连接探测）、`type: ping`（ICMP）、`type: dns`（A/AAAA，支持 `expect_contains`）、`type: push`（`push_token` + `grace_minutes` 被动心跳，公开 `GET/POST /api/push/{token}` 记录心跳，超时未推送判异常）；`is_monitored()` 统一各接口/状态页/采集器过滤；服务状态与节点服务页展示监控类型、目标与 Push 心跳地址一键复制。
+- **监控指标扩展**：指标脚本新增 Swap 使用率与网卡累计收发字节（不含 lo），采集器按上一轮差分计算上下行 bytes/s；`metrics` / `metrics_rollup` 幂等迁移新增列，监控页新增 Swap 曲线与独立网络吞吐图（RX/TX）；资源阈值告警支持 `swap_pct`、`net_rx_bps`、`net_tx_bps`，默认新增 `swap-high`（85% / 300 秒）。
+- **系统事实与更新/重启提醒**：新增 `server_facts` 表与每 6 小时事实采集（apt/dnf/yum 待更新软件包数量、`/var/run/reboot-required`、包管理器），节点概览展示 Swap / 网络速率 / 待更新软件包 / 重启状态；需要重启与待更新软件包出现/解除自动发事件、闭环告警历史并走通知渠道。
+- **批量容器与 Compose 栈操作**：新增 `/api/servers/{id}/stacks/{stack}/action`（`start/stop/restart` 栈内全部容器，按 `com.docker.compose.project` 标签识别）与 `/api/batch/containers/action`（跨/单机批量，必须输入 `RESTART/START/STOP` 确认词）；容器页新增栈卡片快捷按钮与批量容器弹窗，逐项执行并写审计。
+- **界面与文档**：新增「团队与令牌」页（成员管理 + API Token 管理），设置页显示当前角色与令牌入口；服务器列表与详情显示待重启/可更新提示；README / README.en 加入团队与令牌截图及新能力说明，完整更新 API / DEPLOY / REFERENCE-PLAN 与示例清单。
+
 ## v1.18.0 · 2026-12-30
 
 第二批开源对标补齐（Uptime Kuma / Beszel / Cockpit / Portainer / 1Panel / Komodo / Homepage / Nezha），“错的改、缺的全加”：

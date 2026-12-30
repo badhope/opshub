@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 from urllib.parse import urlparse
 
+import inventory
+
 BUCKET_SEC = 1800      # 30 分钟一个心跳桶
 HEARTBEAT_COUNT = 48   # 24 小时 = 48 桶
 
@@ -63,7 +65,7 @@ def build_public_status(inv, coll) -> dict:
     services: list[dict] = []
     public_pairs = []
     for srv, svc in inv.services():
-        if not svc.get("public") or not svc.get("health_url"):
+        if not svc.get("public") or not inventory.is_monitored(svc):
             continue
         key = inv.service_key(srv["id"], svc["id"])
         public_pairs.append((srv, svc, key))

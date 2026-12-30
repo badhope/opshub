@@ -6,6 +6,7 @@ import codecs
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -33,7 +34,7 @@ import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -158,16 +159,48 @@ async def security_headers(request: Request, call_next):
 def require_session(request: Request) -> dict:
     token = request.cookies.get(auth.SESSION_COOKIE)
     ses = auth.get_session(token)
+    if ses:
+        return ses
+    raw = ""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        raw = auth_header[7:].strip()
+    ses = auth.get_token_session(raw, client_ip(request))
     if not ses:
         raise HTTPException(status_code=401, detail="未登录或登录已过期")
     return ses
 
 
 def require_csrf(request: Request, ses: dict = Depends(require_session)) -> dict:
+    if ses.get("via_token"):
+        return ses
     tok = request.headers.get("x-csrf-token", "")
     if not tok or not hmac.compare_digest(tok, ses["csrf_token"]):
         raise HTTPException(status_code=403, detail="请求校验失败，请刷新页面后重试")
     return ses
+
+
+def _need_role(ses: dict, roles: tuple[str, ...], action: str = "执行此操作") -> dict:
+    role = ses.get("role") or "admin"
+    if role not in roles:
+        raise HTTPException(status_code=403, detail=f"当前账号（{auth.ROLE_LABELS.get(role, role)}）无权{action}")
+    return ses
+
+
+def require_operator(ses: dict = Depends(require_session)) -> dict:
+    return _need_role(ses, ("admin", "operator"), "执行运维操作")
+
+
+def require_csrf_operator(request: Request, ses: dict = Depends(require_csrf)) -> dict:
+    return _need_role(ses, ("admin", "operator"), "执行运维操作")
+
+
+def require_admin(ses: dict = Depends(require_session)) -> dict:
+    return _need_role(ses, ("admin",), "访问管理员功能")
+
+
+def require_csrf_admin(request: Request, ses: dict = Depends(require_csrf)) -> dict:
+    return _need_role(ses, ("admin",), "访问管理员功能")
 
 
 def require_server(sid: str) -> dict:
@@ -183,9 +216,10 @@ def server_summary(s: dict) -> dict:
     c = get_coll()
     sid = s["id"]
     m = c.latest.get(sid) or {}
-    svcs = [svc for svc in s.get("services", []) if svc.get("health_url")]
+    svcs = [svc for svc in s.get("services", []) if inventory.is_monitored(svc)]
     ok_count = sum(1 for svc in svcs if (c.health.get(f"{sid}/{svc['id']}") or {}).get("ok"))
     online = c.online.get(sid)
+    fact = c.facts.get(sid) or {}
     return {
         "id": sid,
         "name": s["name"],
@@ -221,6 +255,13 @@ def server_summary(s: dict) -> dict:
         "services_total": len(svcs),
         "services_ok": ok_count,
         "quick_commands": s.get("quick_commands", []),
+        "swap_pct": m.get("swap_pct"),
+        "net_rx_bps": m.get("net_rx_bps"),
+        "net_tx_bps": m.get("net_tx_bps"),
+        "pending_updates": fact.get("pending_updates") if fact else None,
+        "reboot_required": bool(fact.get("reboot_required")) if fact else False,
+        "pkg_manager": fact.get("pkg_manager", "") if fact else "",
+        "facts_ts": fact.get("ts") if fact else None,
     }
 
 
@@ -242,7 +283,13 @@ def service_item(s: dict, svc: dict) -> dict:
         "public": bool(svc.get("public")),
         "unit": svc.get("unit"),
         "unit_scope": svc.get("unit_scope", "system"),
+        "type": svc.get("type") or "http",
+        "target": (f"{svc.get('target_host')}:{svc.get('port')}" if svc.get("type") == "tcp"
+                   else f"{svc.get('target_host')} ({svc.get('record') or 'A'})" if svc.get("type") == "dns"
+                   else str(svc.get("target_host") or "") if svc.get("type") in ("ping",)
+                   else "Push 心跳" if svc.get("type") == "push" else (svc.get("health_url") or "")),
         "health_url": svc.get("health_url"),
+        "push_path": (f"/api/push/{svc.get('push_token')}" if (svc.get("type") == "push" and svc.get("push_token")) else None),
         "link": svc.get("link") or svc.get("health_url"),
         "ok": h.get("ok"),
         "status_code": h.get("status_code"),
@@ -308,6 +355,9 @@ async def api_login(body: schemas.LoginIn, request: Request):
     if not user or not auth.verify_password(password, user["password_hash"]):
         auth.record_login_failure(ip)
         raise HTTPException(status_code=401, detail="账号或密码不正确")
+    if not user.get("active", 1):
+        auth.record_login_failure(ip)
+        raise HTTPException(status_code=403, detail="账号已停用，请联系管理员")
     if user["totp_enabled"]:
         if not code:
             raise HTTPException(status_code=401, detail="请输入二次验证码", headers={"X-Require-Totp": "1"})
@@ -319,9 +369,10 @@ async def api_login(body: schemas.LoginIn, request: Request):
         db.ex("UPDATE users SET password_hash=? WHERE id=?", (auth.hash_password(password), user["id"]))
     token, csrf, ttl = auth.create_session(user["id"], ip, remember=remember)
     db.add_audit(user["username"], "登录控制台", "控制台", f"IP {ip}", ip)
+    role = user.get("role") or "admin"
     resp = JSONResponse({
-        "ok": True, "username": user["username"], "csrf_token": csrf, "totp_enabled": bool(user["totp_enabled"]),
-        "version": VERSION, "site": site_info(),
+        "ok": True, "username": user["username"], "role": role, "role_label": auth.ROLE_LABELS.get(role, role),
+        "csrf_token": csrf, "totp_enabled": bool(user["totp_enabled"]), "version": VERSION, "site": site_info(),
     })
     resp.set_cookie(auth.SESSION_COOKIE, token, max_age=ttl, httponly=True, secure=SECURE_COOKIES,
                     samesite="lax", path="/")
@@ -356,20 +407,116 @@ async def api_public_status():
     return status_mod.build_public_status(get_inv(), get_coll())
 
 
+@app.api_route("/api/push/{token}", methods=["GET", "POST"])
+async def api_push_heartbeat(token: str):
+    """被动心跳监控（Uptime Kuma Push 风格）：外部定时任务请求此地址即视为服务存活。"""
+    if not re.match(r"^[A-Za-z0-9_-]{8,64}$", token or ""):
+        raise HTTPException(status_code=404, detail="未知的推送令牌")
+    for s, svc in get_inv().services():
+        expected = str(svc.get("push_token") or "")
+        if svc.get("type") == "push" and expected and hmac.compare_digest(expected, token):
+            get_coll().record_push(s, svc)
+            return Response("OK", media_type="text/plain", headers={"Cache-Control": "no-store"})
+    raise HTTPException(status_code=404, detail="未知的推送令牌")
+
+
 @app.get("/api/me")
 async def api_me(ses: dict = Depends(require_session)):
+    role = ses.get("role") or "admin"
     return {
-        "username": ses["username"], "csrf_token": ses["csrf_token"],
-        "totp_enabled": bool(ses["totp_enabled"]), "version": VERSION,
-        "site": site_info(),
+        "username": ses["username"], "user_id": ses.get("user_id"), "role": role,
+        "role_label": auth.ROLE_LABELS.get(role, role), "csrf_token": ses["csrf_token"],
+        "via_token": bool(ses.get("via_token")), "totp_enabled": bool(ses["totp_enabled"]),
+        "permissions": {"admin": role == "admin", "operate": role in ("admin", "operator")},
+        "version": VERSION, "site": site_info(),
     }
+
+
+@app.get("/api/users")
+async def api_users(ses: dict = Depends(require_admin)):
+    return {"users": auth.list_users(), "roles": [{"id": r, "label": auth.ROLE_LABELS[r]} for r in auth.ROLES]}
+
+
+@app.post("/api/users")
+async def api_user_create(body: schemas.UserCreateIn, request: Request, ses: dict = Depends(require_csrf_admin)):
+    try:
+        user = auth.create_user(body.username, body.password, body.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.add_audit(ses["username"], "新增账号", f"{user['username']} / {user['role_label']}", "", client_ip(request))
+    return {"ok": True, "user": user}
+
+
+@app.put("/api/users/{uid}")
+async def api_user_update(uid: int, body: schemas.UserUpdateIn, request: Request, ses: dict = Depends(require_csrf_admin)):
+    try:
+        user = auth.update_user(uid, role=body.role, active=body.active, password=body.password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    parts = []
+    if body.role is not None:
+        parts.append(f"角色={user['role_label']}")
+    if body.active is not None:
+        parts.append("启用" if user["active"] else "停用")
+    if body.password:
+        parts.append("重置密码")
+    db.add_audit(ses["username"], "修改账号", f"{user['username']} / {' '.join(parts) or '无变化'}", "", client_ip(request))
+    return {"ok": True, "user": user}
+
+
+@app.delete("/api/users/{uid}")
+async def api_user_delete(uid: int, request: Request, ses: dict = Depends(require_csrf_admin)):
+    target = db.q1("SELECT username FROM users WHERE id=?", (uid,))
+    try:
+        auth.delete_user(uid, actor_id=ses.get("user_id"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.add_audit(ses["username"], "删除账号", (target or {}).get("username", str(uid)), "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/tokens")
+async def api_tokens(ses: dict = Depends(require_session)):
+    role = ses.get("role") or "viewer"
+    if role == "admin":
+        tokens = auth.list_api_tokens(None)
+        scope = "all"
+    else:
+        tokens = auth.list_api_tokens(ses.get("user_id"))
+        scope = "own"
+    return {"tokens": tokens, "scope": scope, "can_create": not ses.get("via_token")}
+
+
+@app.post("/api/tokens")
+async def api_token_create(body: schemas.TokenCreateIn, request: Request, ses: dict = Depends(require_csrf)):
+    if ses.get("via_token"):
+        raise HTTPException(status_code=403, detail="API Token 不能用于创建新令牌，请使用登录会话")
+    try:
+        raw, meta = auth.create_api_token(ses["user_id"], body.name, body.expires_days)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.add_audit(ses["username"], "创建 API Token", f"{meta['name']} / {meta['prefix']}", "", client_ip(request))
+    return {"ok": True, "token": raw, "token_info": meta}
+
+
+@app.delete("/api/tokens/{tid}")
+async def api_token_revoke(tid: int, request: Request, ses: dict = Depends(require_csrf)):
+    role = ses.get("role") or "viewer"
+    if role == "admin":
+        ok = auth.revoke_api_token(tid, None)
+    else:
+        ok = auth.revoke_api_token(tid, ses.get("user_id"))
+    if not ok:
+        raise HTTPException(status_code=404, detail="令牌不存在或无权吊销")
+    db.add_audit(ses["username"], "吊销 API Token", f"#{tid}", "", client_ip(request))
+    return {"ok": True}
 
 
 @app.get("/api/overview")
 async def api_overview(ses: dict = Depends(require_session)):
     c = get_coll()
     servers = [server_summary(s) for s in get_inv().servers()]
-    services = [service_item(s, svc) for s, svc in get_inv().services() if svc.get("health_url")]
+    services = [service_item(s, svc) for s, svc in get_inv().services() if inventory.is_monitored(svc)]
     now = int(time.time())
     ev_row = db.q1("SELECT COUNT(*) AS c FROM events WHERE ts>=?", (now - 86400,))
     events_24h = int(ev_row["c"]) if ev_row else 0
@@ -421,7 +568,7 @@ async def api_server_metrics(sid: str, hours: float = 1, ses: dict = Depends(req
 
 
 @app.post("/api/servers/{sid}/refresh")
-async def api_server_refresh(sid: str, request: Request, ses: dict = Depends(require_csrf)):
+async def api_server_refresh(sid: str, request: Request, ses: dict = Depends(require_csrf_operator)):
     s = require_server(sid)
     await get_coll().refresh_server(sid)
     db.add_audit(ses["username"], "刷新数据", s["name"], "", client_ip(request), sid)
@@ -444,7 +591,7 @@ async def api_file_preview(sid: str, path: str = "", ses: dict = Depends(require
 
 
 @app.get("/api/servers/{sid}/files/download")
-async def api_file_download(sid: str, request: Request, path: str = "", ses: dict = Depends(require_session)):
+async def api_file_download(sid: str, request: Request, path: str = "", ses: dict = Depends(require_operator)):
     s = require_server(sid)
     if not path:
         raise HTTPException(status_code=400, detail="缺少 path 参数")
@@ -465,7 +612,7 @@ async def api_containers(sid: str, ses: dict = Depends(require_session)):
 
 @app.post("/api/servers/{sid}/containers/{cid}/action")
 async def api_container_action(sid: str, cid: str, body: schemas.ContainerActionIn, request: Request,
-                               ses: dict = Depends(require_csrf)):
+                               ses: dict = Depends(require_csrf_operator)):
     s = require_server(sid)
     action = body.action
     res = await containers.container_action(s, cid, action)
@@ -495,7 +642,7 @@ async def api_container_inspect(sid: str, cid: str, request: Request, ses: dict 
 
 @app.post("/api/servers/{sid}/containers/{cid}/exec")
 async def api_container_exec(sid: str, cid: str, body: schemas.ContainerExecIn, request: Request,
-                             ses: dict = Depends(require_csrf)):
+                             ses: dict = Depends(require_csrf_operator)):
     s = require_server(sid)
     res = await containers.container_exec(s, cid, body.cmd)
     db.add_audit(ses["username"], "容器执行命令", f"{s['name']} / {cid}", body.cmd[:300],
@@ -519,7 +666,7 @@ async def api_notifications(ses: dict = Depends(require_session)):
 
 
 @app.post("/api/notifications/{hid}/test")
-async def api_notification_test(hid: str, request: Request, ses: dict = Depends(require_csrf)):
+async def api_notification_test(hid: str, request: Request, ses: dict = Depends(require_csrf_operator)):
     hooks = get_inv().data.get("notifications") or []
     hook = next((h for h in hooks if h.get("id") == hid), None)
     if not hook:
@@ -553,7 +700,7 @@ async def api_services(ses: dict = Depends(require_session)):
     now = int(time.time())
     out = []
     for s, svc in get_inv().services():
-        if not svc.get("health_url"):
+        if not inventory.is_monitored(svc):
             continue
         item = service_item(s, svc)
         row = db.q1(
@@ -657,7 +804,7 @@ async def api_tasks(ses: dict = Depends(require_session)):
 
 
 @app.post("/api/tasks/{tid}/run")
-async def api_task_run(tid: str, request: Request, ses: dict = Depends(require_csrf)):
+async def api_task_run(tid: str, request: Request, ses: dict = Depends(require_csrf_operator)):
     inv_obj = get_inv()
     task = inv_obj.task(tid)
     if not task:
@@ -736,7 +883,7 @@ async def _execute_unit_action(server: dict, unit: str, scope: str, action: str)
 
 @app.post("/api/servers/{sid}/units/action")
 async def api_unit_action(sid: str, body: schemas.UnitActionIn, request: Request,
-                          ses: dict = Depends(require_csrf)):
+                          ses: dict = Depends(require_csrf_operator)):
     s = require_server(sid)
     unit, scope, action = body.unit, body.scope, body.action
     if not sshutil.valid_unit(unit):
@@ -758,7 +905,7 @@ async def api_unit_action(sid: str, body: schemas.UnitActionIn, request: Request
 # ---------------- 批量操作（只读刷新 / 巡检；白名单批量重启需输入确认词） ----------------
 
 @app.post("/api/batch/refresh")
-async def api_batch_refresh(body: schemas.ServerIdsIn, request: Request, ses: dict = Depends(require_csrf)):
+async def api_batch_refresh(body: schemas.ServerIdsIn, request: Request, ses: dict = Depends(require_csrf_operator)):
     inv_obj = get_inv()
     servers = []
     for sid in body.server_ids:
@@ -777,7 +924,7 @@ async def api_batch_refresh(body: schemas.ServerIdsIn, request: Request, ses: di
 
 
 @app.post("/api/batch/diagnose")
-async def api_batch_diagnose(body: schemas.ServerIdsIn, request: Request, ses: dict = Depends(require_csrf)):
+async def api_batch_diagnose(body: schemas.ServerIdsIn, request: Request, ses: dict = Depends(require_csrf_operator)):
     inv_obj = get_inv()
     servers = []
     for sid in body.server_ids:
@@ -807,7 +954,7 @@ async def api_batch_diagnose(body: schemas.ServerIdsIn, request: Request, ses: d
 
 
 @app.post("/api/batch/units/action")
-async def api_batch_units_action(body: schemas.BatchUnitsIn, request: Request, ses: dict = Depends(require_csrf)):
+async def api_batch_units_action(body: schemas.BatchUnitsIn, request: Request, ses: dict = Depends(require_csrf_operator)):
     inv_obj = get_inv()
     actions = {it.action for it in body.items}
     if len(actions) != 1:
@@ -847,9 +994,62 @@ async def api_batch_units_action(body: schemas.BatchUnitsIn, request: Request, s
     return {"items": list(items), "total": len(items), "ok_count": ok_n, "action": action, "ts": int(time.time())}
 
 
+@app.post("/api/servers/{sid}/stacks/{stack}/action")
+async def api_stack_action(sid: str, stack: str, body: schemas.StackActionIn, request: Request,
+                           ses: dict = Depends(require_csrf_operator)):
+    s = require_server(sid)
+    res = await containers.stack_action(s, stack, body.action)
+    label = {"start": "启动 Compose 栈", "stop": "停止 Compose 栈", "restart": "重启 Compose 栈"}[body.action]
+    db.add_audit(ses["username"], label, f"{s['name']} / {stack}",
+                 f"成功 {res['ok_count']}/{res['total']}", client_ip(request), sid)
+    return res
+
+
+@app.post("/api/batch/containers/action")
+async def api_batch_containers_action(body: schemas.BatchContainersIn, request: Request,
+                                      ses: dict = Depends(require_csrf_operator)):
+    actions = {it.action for it in body.items}
+    if len(actions) != 1:
+        raise HTTPException(status_code=400, detail="一次批量操作只能使用同一种动作")
+    action = next(iter(actions))
+    expected = {"restart": "RESTART", "start": "START", "stop": "STOP"}[action]
+    if body.confirm.strip().upper() != expected:
+        raise HTTPException(status_code=400, detail=f"需要输入确认词 {expected} 才能执行批量操作")
+    inv_obj = get_inv()
+    prepared = []
+    for it in body.items:
+        s = inv_obj.server(it.server_id)
+        if not s:
+            raise HTTPException(status_code=404, detail=f"服务器不存在：{it.server_id}")
+        if not containers.valid_ref(it.cid):
+            raise HTTPException(status_code=400, detail=f"容器标识非法：{it.cid}")
+        prepared.append((s, it))
+    sem = asyncio.Semaphore(3)
+
+    async def one(s: dict, it) -> dict:
+        async with sem:
+            try:
+                res = await containers.container_action(s, it.cid, it.action)
+                item = {"server_id": s["id"], "server_name": s["name"], "cid": it.cid,
+                        "name": it.name or it.cid, "action": it.action, "ok": True, "output": res.get("output", "")[:400]}
+            except containers.ContainerError as e:
+                item = {"server_id": s["id"], "server_name": s["name"], "cid": it.cid,
+                        "name": it.name or it.cid, "action": it.action, "ok": False, "error": e.detail}
+        db.add_audit(ses["username"], ACTION_LABEL[it.action].replace("服务", "容器"),
+                     f"{s['name']} / {item['name']}", ("批量：" + (item.get("output") or item.get("error") or ""))[:400],
+                     client_ip(request), s["id"])
+        return item
+
+    items = await asyncio.gather(*(one(s, it) for s, it in prepared))
+    ok_n = sum(1 for x in items if x["ok"])
+    db.add_audit(ses["username"], f"批量{ACTION_LABEL[action].replace('服务', '容器')}",
+                 f"{len(prepared)} 个容器", f"成功 {ok_n}/{len(prepared)}", client_ip(request))
+    return {"items": list(items), "total": len(items), "ok_count": ok_n, "action": action, "ts": int(time.time())}
+
+
 @app.post("/api/servers/{sid}/run")
 async def api_quick_run(sid: str, body: schemas.QuickRunIn, request: Request,
-                        ses: dict = Depends(require_csrf)):
+                        ses: dict = Depends(require_csrf_operator)):
     s = require_server(sid)
     idx = body.index
     quick = s.get("quick_commands") or []
@@ -866,7 +1066,7 @@ async def api_quick_run(sid: str, body: schemas.QuickRunIn, request: Request,
 # ---------------- 凭据库 ----------------
 
 @app.get("/api/vault")
-async def api_vault_list(ses: dict = Depends(require_session)):
+async def api_vault_list(ses: dict = Depends(require_admin)):
     items = vault.list_items()
     cats: list[str] = []
     for it in items:
@@ -876,7 +1076,7 @@ async def api_vault_list(ses: dict = Depends(require_session)):
 
 
 @app.post("/api/vault")
-async def api_vault_create(body: schemas.VaultIn, request: Request, ses: dict = Depends(require_csrf)):
+async def api_vault_create(body: schemas.VaultIn, request: Request, ses: dict = Depends(require_csrf_admin)):
     try:
         item_id = vault.create_item(body.model_dump(exclude_unset=True))
     except ValueError as e:
@@ -889,7 +1089,7 @@ async def api_vault_create(body: schemas.VaultIn, request: Request, ses: dict = 
 
 @app.put("/api/vault/{item_id}")
 async def api_vault_update(item_id: int, body: schemas.VaultIn, request: Request,
-                           ses: dict = Depends(require_csrf)):
+                           ses: dict = Depends(require_csrf_admin)):
     try:
         ok = vault.update_item(item_id, body.model_dump(exclude_unset=True))
     except ValueError as e:
@@ -903,7 +1103,7 @@ async def api_vault_update(item_id: int, body: schemas.VaultIn, request: Request
 
 
 @app.delete("/api/vault/{item_id}")
-async def api_vault_delete(item_id: int, request: Request, ses: dict = Depends(require_csrf)):
+async def api_vault_delete(item_id: int, request: Request, ses: dict = Depends(require_csrf_admin)):
     meta = vault.get_meta(item_id)
     if not meta:
         raise HTTPException(status_code=404, detail="凭据不存在")
@@ -913,7 +1113,7 @@ async def api_vault_delete(item_id: int, request: Request, ses: dict = Depends(r
 
 
 @app.post("/api/vault/{item_id}/reveal")
-async def api_vault_reveal(item_id: int, request: Request, ses: dict = Depends(require_csrf)):
+async def api_vault_reveal(item_id: int, request: Request, ses: dict = Depends(require_csrf_admin)):
     it = vault.reveal(item_id)
     if not it:
         raise HTTPException(status_code=404, detail="凭据不存在")
@@ -979,6 +1179,9 @@ async def ws_terminal(websocket: WebSocket, sid: str):
     ses = auth.get_session(token)
     if not ses:
         await websocket.close(code=4401)
+        return
+    if (ses.get("role") or "admin") not in ("admin", "operator"):
+        await websocket.close(code=4403)
         return
     origin = websocket.headers.get("origin")
     host = websocket.headers.get("host", "")

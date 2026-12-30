@@ -8,7 +8,7 @@
 
 English · [简体中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v1.18.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.19.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
@@ -78,12 +78,12 @@ English · [简体中文](README.md)
 
 ## What it does
 
-- **Live observability**: CPU, memory, disk, load, latency and uptime sampled every 20s; 1h / 6h / 24h / 72h charts plus 20-point real sparklines.
+- **Live observability**: CPU, memory, disk, load, swap, network throughput (derived from NIC byte counters), latency and uptime sampled every 20s; 1h–180-day charts, a separate network throughput chart, 20-point real sparklines, plus every-6-hour package update counts, reboot-required status and package manager facts.
 - **3D observatory**: fleet, server node core and login beacon built with locally bundled three.js r160 + OrbitControls + Bloom, textured and driven by real status.
-- **Services & alerts**: HTTP health checks, 48-slot heartbeats, 24h / 7d availability and configurable retries; server failure debouncing; CPU / memory / disk / load threshold alerts with sustain windows and auto-recovery; incident history with 30-day MTTR; maintenance windows and level-aware quiet hours; notifications via Webhook, Feishu, WeCom, DingTalk (signed), Email SMTP, Bark, Telegram, ServerChan, PushPlus and ntfy; whitelisted services can be published on a read-only public `/status` page.
+- **Services & alerts**: HTTP advanced checks (method / headers / body / status codes / contains text / JSON path assertions), active TCP, Ping, DNS A/AAAA and passive Push heartbeats, 48-slot heartbeats, 24h / 7d availability and configurable retries; server failure debouncing; CPU / memory / disk / swap / load / network throughput threshold alerts with sustain windows and auto-recovery, plus pending package updates and reboot-required reminders; incident history with 30-day MTTR; maintenance windows and level-aware quiet hours; notifications via Webhook, Feishu, WeCom, DingTalk (signed), Email SMTP, Bark, Telegram, ServerChan, PushPlus and ntfy; whitelisted services can be published on a read-only public `/status` page.
 - **Catalog & task center**: grouped service directory with icons and tags; scheduled SQLite backups, metric/service refresh, read-only diagnostics and whitelisted quick commands with run history.
-- **Server & container controls**: whitelisted systemd units, batch refresh / diagnostics / confirmation-gated batch restarts, Docker containers with Compose stack grouping, redacted inspect, one-off exec, ANSI logs with filtering and download, read-only journald logs, file browser with syntax highlighting, diagnostics and a browser terminal.
-- **Security**: Fernet-encrypted credential vault with audit log, TOTP 2FA, rate-limited login, CSRF protection and strict security headers.
+- **Server & container controls**: whitelisted systemd units, batch refresh / diagnostics / confirmation-gated batch restarts, Docker containers with batch actions and one-click Compose stack start/stop/restart (confirmation word, audited per item), Compose stack grouping, redacted inspect, one-off exec, ANSI logs with filtering and download, read-only journald logs, file browser with syntax highlighting, diagnostics and a browser terminal.
+- **Security & access**: multi-user RBAC (admin / operator / viewer, last-admin protection, immediate session revocation on deactivation), API tokens (`opshub_` prefix, optional expiry, revocable, inherit creator role), admin-only Fernet-encrypted credential vault with audit log, TOTP 2FA, rate-limited login, CSRF protection and strict security headers.
 - **Everywhere**: `Ctrl / Cmd + K` command palette, PWA install, responsive mobile UI and a zero-dependency Android WebView shell.
 
 ## Quick start (local)
@@ -148,6 +148,18 @@ servers:
         desc: Main application
         unit: app.service
         health_url: https://app.example.com/api/health
+      - id: ssh
+        name: SSH
+        type: tcp                  # active TCP probe
+        target_host: app-1.example.com
+        port: 22
+      - id: cron
+        name: Backup heartbeat
+        type: push                 # passive heartbeat: external cron calls /api/push/<push_token>
+        push_token: change_me_to_a_long_random_token
+        grace_minutes: 5
+      # Also supports type: ping and type: dns (record: A / AAAA),
+      # and HTTP options method / headers / body / expect_status / expect_contains / expect_json
 ```
 
 ## Tech stack

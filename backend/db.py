@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     totp_secret TEXT,
     totp_enabled INTEGER NOT NULL DEFAULT 0,
+    role TEXT NOT NULL DEFAULT 'admin',
+    active INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
 );
 
@@ -57,6 +59,11 @@ CREATE TABLE IF NOT EXISTS metrics (
     os TEXT,
     kernel TEXT,
     cores INTEGER,
+    swap_pct REAL,
+    net_rx_bytes INTEGER,
+    net_tx_bytes INTEGER,
+    net_rx_bps REAL,
+    net_tx_bps REAL,
     PRIMARY KEY (server_id, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(server_id, ts);
@@ -172,6 +179,9 @@ CREATE TABLE IF NOT EXISTS metrics_rollup (
     load15 REAL,
     uptime_s REAL,
     latency_ms REAL,
+    swap_pct REAL,
+    net_rx_bps REAL,
+    net_tx_bps REAL,
     PRIMARY KEY (server_id, bucket, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_rollup_ts ON metrics_rollup(server_id, bucket, ts);
@@ -197,7 +207,35 @@ CREATE TABLE IF NOT EXISTS task_state (
     last_summary TEXT,
     last_duration_ms INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    prefix TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    last_used_at INTEGER,
+    last_ip TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+
+CREATE TABLE IF NOT EXISTS server_facts (
+    server_id TEXT PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    pending_updates INTEGER,
+    reboot_required INTEGER NOT NULL DEFAULT 0,
+    pkg_manager TEXT,
+    error TEXT
+);
 """
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 def init_db() -> None:
@@ -206,6 +244,17 @@ def init_db() -> None:
         # WAL 是数据库级持久设置，只在初始化时切换一次，避免每个请求连接都抢写锁
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        # 兼容旧库：增量列迁移（幂等）
+        _ensure_column(conn, "users", "role", "TEXT NOT NULL DEFAULT 'admin'")
+        _ensure_column(conn, "users", "active", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "metrics", "swap_pct", "REAL")
+        _ensure_column(conn, "metrics", "net_rx_bytes", "INTEGER")
+        _ensure_column(conn, "metrics", "net_tx_bytes", "INTEGER")
+        _ensure_column(conn, "metrics", "net_rx_bps", "REAL")
+        _ensure_column(conn, "metrics", "net_tx_bps", "REAL")
+        _ensure_column(conn, "metrics_rollup", "swap_pct", "REAL")
+        _ensure_column(conn, "metrics_rollup", "net_rx_bps", "REAL")
+        _ensure_column(conn, "metrics_rollup", "net_tx_bps", "REAL")
         conn.commit()
     finally:
         conn.close()
@@ -284,15 +333,17 @@ def rollup_metrics(now: int | None = None) -> dict:
     raw_rows = q(
         "SELECT server_id, (ts/3600)*3600 AS bts, COUNT(*) AS n, AVG(cpu) AS cpu, AVG(mem_pct) AS mem_pct, "
         "AVG(disk_pct) AS disk_pct, AVG(load1) AS load1, AVG(load5) AS load5, AVG(load15) AS load15, "
-        "AVG(uptime_s) AS uptime_s, AVG(latency_ms) AS latency_ms FROM metrics GROUP BY server_id, (ts/3600)*3600"
+        "AVG(uptime_s) AS uptime_s, AVG(latency_ms) AS latency_ms, AVG(swap_pct) AS swap_pct, "
+        "AVG(net_rx_bps) AS net_rx_bps, AVG(net_tx_bps) AS net_tx_bps FROM metrics GROUP BY server_id, (ts/3600)*3600"
     )
     for r in raw_rows:
         ex(
-            "INSERT INTO metrics_rollup(server_id, bucket, ts, samples, cpu, mem_pct, disk_pct, load1, load5, load15, uptime_s, latency_ms) "
-            "VALUES(?, 'hour', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, bucket, ts) DO UPDATE SET samples=excluded.samples, "
+            "INSERT INTO metrics_rollup(server_id, bucket, ts, samples, cpu, mem_pct, disk_pct, load1, load5, load15, uptime_s, latency_ms, swap_pct, net_rx_bps, net_tx_bps) "
+            "VALUES(?, 'hour', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, bucket, ts) DO UPDATE SET samples=excluded.samples, "
             "cpu=excluded.cpu, mem_pct=excluded.mem_pct, disk_pct=excluded.disk_pct, load1=excluded.load1, load5=excluded.load5, "
-            "load15=excluded.load15, uptime_s=excluded.uptime_s, latency_ms=excluded.latency_ms",
-            (r["server_id"], r["bts"], r["n"], r["cpu"], r["mem_pct"], r["disk_pct"], r["load1"], r["load5"], r["load15"], r["uptime_s"], r["latency_ms"]),
+            "load15=excluded.load15, uptime_s=excluded.uptime_s, latency_ms=excluded.latency_ms, swap_pct=excluded.swap_pct, "
+            "net_rx_bps=excluded.net_rx_bps, net_tx_bps=excluded.net_tx_bps",
+            (r["server_id"], r["bts"], r["n"], r["cpu"], r["mem_pct"], r["disk_pct"], r["load1"], r["load5"], r["load15"], r["uptime_s"], r["latency_ms"], r["swap_pct"], r["net_rx_bps"], r["net_tx_bps"]),
         )
     day_rows = q(
         "SELECT server_id, (ts/86400)*86400 AS dts, SUM(samples) AS n, "
@@ -303,16 +354,20 @@ def rollup_metrics(now: int | None = None) -> dict:
         "SUM(load5*samples)/NULLIF(SUM(CASE WHEN load5 IS NOT NULL THEN samples ELSE 0 END),0) AS load5, "
         "SUM(load15*samples)/NULLIF(SUM(CASE WHEN load15 IS NOT NULL THEN samples ELSE 0 END),0) AS load15, "
         "SUM(uptime_s*samples)/NULLIF(SUM(CASE WHEN uptime_s IS NOT NULL THEN samples ELSE 0 END),0) AS uptime_s, "
-        "SUM(latency_ms*samples)/NULLIF(SUM(CASE WHEN latency_ms IS NOT NULL THEN samples ELSE 0 END),0) AS latency_ms "
+        "SUM(latency_ms*samples)/NULLIF(SUM(CASE WHEN latency_ms IS NOT NULL THEN samples ELSE 0 END),0) AS latency_ms, "
+        "SUM(swap_pct*samples)/NULLIF(SUM(CASE WHEN swap_pct IS NOT NULL THEN samples ELSE 0 END),0) AS swap_pct, "
+        "SUM(net_rx_bps*samples)/NULLIF(SUM(CASE WHEN net_rx_bps IS NOT NULL THEN samples ELSE 0 END),0) AS net_rx_bps, "
+        "SUM(net_tx_bps*samples)/NULLIF(SUM(CASE WHEN net_tx_bps IS NOT NULL THEN samples ELSE 0 END),0) AS net_tx_bps "
         "FROM metrics_rollup WHERE bucket='hour' GROUP BY server_id, (ts/86400)*86400"
     )
     for r in day_rows:
         ex(
-            "INSERT INTO metrics_rollup(server_id, bucket, ts, samples, cpu, mem_pct, disk_pct, load1, load5, load15, uptime_s, latency_ms) "
-            "VALUES(?, 'day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, bucket, ts) DO UPDATE SET samples=excluded.samples, "
+            "INSERT INTO metrics_rollup(server_id, bucket, ts, samples, cpu, mem_pct, disk_pct, load1, load5, load15, uptime_s, latency_ms, swap_pct, net_rx_bps, net_tx_bps) "
+            "VALUES(?, 'day', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(server_id, bucket, ts) DO UPDATE SET samples=excluded.samples, "
             "cpu=excluded.cpu, mem_pct=excluded.mem_pct, disk_pct=excluded.disk_pct, load1=excluded.load1, load5=excluded.load5, "
-            "load15=excluded.load15, uptime_s=excluded.uptime_s, latency_ms=excluded.latency_ms",
-            (r["server_id"], r["dts"], r["n"], r["cpu"], r["mem_pct"], r["disk_pct"], r["load1"], r["load5"], r["load15"], r["uptime_s"], r["latency_ms"]),
+            "load15=excluded.load15, uptime_s=excluded.uptime_s, latency_ms=excluded.latency_ms, swap_pct=excluded.swap_pct, "
+            "net_rx_bps=excluded.net_rx_bps, net_tx_bps=excluded.net_tx_bps",
+            (r["server_id"], r["dts"], r["n"], r["cpu"], r["mem_pct"], r["disk_pct"], r["load1"], r["load5"], r["load15"], r["uptime_s"], r["latency_ms"], r["swap_pct"], r["net_rx_bps"], r["net_tx_bps"]),
         )
     return {"hourly": len(raw_rows), "daily": len(day_rows), "ts": now}
 
@@ -332,14 +387,16 @@ def metrics_points(server_id: str, hours: float, now: int | None = None) -> dict
             bucket = 600
         rows = q(
             "SELECT (ts/?)*? AS ts, AVG(cpu) AS cpu, AVG(mem_pct) AS mem_pct, AVG(disk_pct) AS disk_pct, "
-            "AVG(load1) AS load1 FROM metrics WHERE server_id=? AND ts>=? GROUP BY (ts/?)*? ORDER BY ts ASC",
+            "AVG(load1) AS load1, AVG(swap_pct) AS swap_pct, AVG(net_rx_bps) AS net_rx_bps, AVG(net_tx_bps) AS net_tx_bps "
+            "FROM metrics WHERE server_id=? AND ts>=? GROUP BY (ts/?)*? ORDER BY ts ASC",
             (bucket, bucket, server_id, since, bucket, bucket),
         )
         return {"points": rows, "bucket": bucket, "source": "raw"}
     source = "hour" if hours <= 2160 else "day"
     bucket = 3600 if source == "hour" else 86400
     rows = q(
-        "SELECT ts, cpu, mem_pct, disk_pct, load1, samples FROM metrics_rollup WHERE server_id=? AND bucket=? AND ts>=? ORDER BY ts ASC",
+        "SELECT ts, cpu, mem_pct, disk_pct, load1, samples, swap_pct, net_rx_bps, net_tx_bps FROM metrics_rollup "
+        "WHERE server_id=? AND bucket=? AND ts>=? ORDER BY ts ASC",
         (server_id, source, since),
     )
     return {"points": rows, "bucket": bucket, "source": source}
@@ -475,3 +532,22 @@ def backup_db(keep: int = 7, force: bool = False) -> str | None:
         except OSError:
             pass
     return str(dst_path)
+
+
+# ---------------- 服务器事实（系统更新 / 重启提醒） ----------------
+
+def facts_set(server_id: str, ts: int, pending_updates: int | None, reboot_required: bool, pkg_manager: str = "", error: str = "") -> None:
+    ex(
+        "INSERT INTO server_facts(server_id, ts, pending_updates, reboot_required, pkg_manager, error) VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(server_id) DO UPDATE SET ts=excluded.ts, pending_updates=excluded.pending_updates, "
+        "reboot_required=excluded.reboot_required, pkg_manager=excluded.pkg_manager, error=excluded.error",
+        (server_id, int(ts), pending_updates, 1 if reboot_required else 0, pkg_manager[:40], error[:300]),
+    )
+
+
+def facts_get(server_id: str) -> dict | None:
+    return q1("SELECT * FROM server_facts WHERE server_id=?", (server_id,))
+
+
+def facts_all() -> dict[str, dict]:
+    return {r["server_id"]: r for r in q("SELECT * FROM server_facts")}

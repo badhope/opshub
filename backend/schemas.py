@@ -68,3 +68,36 @@ class BatchUnitsIn(BaseModel):
 
 class ContainerExecIn(BaseModel):
     cmd: str = Field(min_length=1, max_length=500)
+
+
+class UserCreateIn(BaseModel):
+    username: str = ""
+    password: str = ""
+    role: Literal["admin", "operator", "viewer"] = "viewer"
+
+
+class UserUpdateIn(BaseModel):
+    role: Literal["admin", "operator", "viewer"] | None = None
+    active: StrictBool | None = None
+    password: str | None = None
+
+
+class TokenCreateIn(BaseModel):
+    name: str = ""
+    expires_days: StrictInt | None = None
+
+
+class StackActionIn(BaseModel):
+    action: Literal["restart", "start", "stop"]
+
+
+class BatchContainerItem(BaseModel):
+    server_id: str
+    cid: str
+    name: str = ""
+    action: Literal["restart", "start", "stop"]
+
+
+class BatchContainersIn(BaseModel):
+    items: list[BatchContainerItem] = Field(min_length=1, max_length=100)
+    confirm: str = ""

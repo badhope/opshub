@@ -141,6 +141,34 @@ servers:
         icon: dashboard              # 服务目录图标（支持内置图标名或首字母）
         order: 1                     # 组内排序，越小越靠前
         tags: [入口, 网关]            # 服务目录标签
+      # 以下为多类型监控示例（按需取消注释并替换目标）
+      # - id: ssh-port
+      #   name: SSH 端口
+      #   type: tcp                  # 主动 TCP 连接探测
+      #   target_host: 203.0.113.20
+      #   port: 22
+      # - id: gateway-ping
+      #   name: 网关 ICMP
+      #   type: ping
+      #   target_host: 203.0.113.20
+      # - id: domain-dns
+      #   name: 域名解析
+      #   type: dns
+      #   target_host: gateway.example.com
+      #   record: A                  # A 或 AAAA；可选 expect_contains: 203.0.113.20
+      # - id: backup-heartbeat
+      #   name: 备份任务心跳
+      #   type: push                 # 被动心跳：外部 cron 请求 /api/push/<push_token>
+      #   push_token: change_me_to_a_long_random_token   # 8-64 位字母/数字/_/-
+      #   grace_minutes: 5           # 超过多少分钟未推送判异常（1-1440）
+      # - id: api-json
+      #   name: API JSON 检查
+      #   health_url: https://gateway.example.com/api/health
+      #   method: POST
+      #   headers: {Authorization: "Bearer <only-in-private-inventory>"}
+      #   body: '{"probe":true}'
+      #   expect_status: [200]
+      #   expect_json: {ok: true, "data.healthy": true}
     quick_commands:
       - label: 磁盘占用
         cmd: df -h / | tail -1

@@ -321,3 +321,30 @@ async def container_exec(server: dict, container_id: str, cmd: str) -> dict:
         raise ContainerError(504, "容器命令执行超时（20s）")
     output = ((res.out or "") + ("\n" + res.err if (res.err or "").strip() else "")).strip()
     return {"ok": res.rc == 0, "rc": res.rc, "output": output[:8000], "timed_out": False}
+
+
+STACK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
+
+
+async def stack_action(server: dict, stack: str, action: str) -> dict:
+    """对 Compose 栈内全部容器执行同一种启停/重启动作（按 project 标签识别，不依赖 compose 文件）。"""
+    stack = str(stack or "").strip()
+    if not STACK_RE.match(stack):
+        raise ContainerError(400, "Compose 栈名非法")
+    if action not in ACTIONS:
+        raise ContainerError(400, "不支持的容器操作")
+    data = await list_containers(server)
+    if not data.get("available"):
+        raise ContainerError(502, data.get("reason") or "Docker 不可用")
+    targets = [c for c in data.get("containers") or [] if c.get("compose_project") == stack]
+    if not targets:
+        raise ContainerError(404, "Compose 栈不存在或没有容器")
+    items = []
+    for c in targets:
+        try:
+            res = await container_action(server, c["id"], action)
+            items.append({"id": c["id"], "name": c["name"], "ok": True, "output": res.get("output", "")[:400]})
+        except ContainerError as e:
+            items.append({"id": c["id"], "name": c["name"], "ok": False, "error": e.detail})
+    return {"stack": stack, "action": action, "items": items, "total": len(items),
+            "ok_count": sum(1 for x in items if x["ok"])}

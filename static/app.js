@@ -42,6 +42,9 @@ const ICON_PATHS = {
   tasks: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9z"/><path d="M9 12l2 2 4-4"/><path d="M9 17h6"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
   layers: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 16l9 5 9-5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
 };
 
 function icon(name, size = 18, extra = '') {
@@ -65,9 +68,16 @@ const S = {
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
   srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
+  teamUsers: null, tokens: null, _newToken: '',
   site: { name: 'OpsHub' },
 };
 function siteName() { return (S.site && S.site.name) || 'OpsHub'; }
+function isAdmin() { return !!(S.me && S.me.permissions && S.me.permissions.admin); }
+function canOperate() { return !!(S.me && S.me.permissions && S.me.permissions.operate); }
+function guardOperate() { if (canOperate()) return true; toast('当前账号为只读访客，无法执行此操作', 'err'); return false; }
+function guardAdmin() { if (isAdmin()) return true; toast('仅管理员可执行此操作', 'err'); return false; }
+function roleTone(role) { return role === 'admin' ? 'warn' : role === 'operator' ? 'ok' : 'neutral'; }
+function fmtBps(v) { if (v == null) return '—'; if (v < 1024) return Math.round(v) + ' B/s'; if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB/s'; return (v / 1024 / 1024).toFixed(1) + ' MB/s'; }
 function applySiteMeta() {
   document.title = `${siteName()} · 服务器管理中心`;
 }
@@ -409,8 +419,14 @@ const NAV_ITEMS = [
   { key: 'tasks', label: '任务中心', icon: 'tasks', href: '#/tasks', n: '07' },
   { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '08' },
   { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '09' },
-  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '10' },
+  { key: 'team', label: '团队与令牌', icon: 'users', href: '#/team', n: '10' },
+  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '11' },
 ];
+
+function visibleNavItems() {
+  return NAV_ITEMS.filter(n => n.key !== 'vault' || isAdmin()).map(n => n.key === 'team'
+    ? Object.assign({}, n, { label: isAdmin() ? '团队与令牌' : 'API 令牌' }) : n);
+}
 
 function renderShell() {
   const initial = (S.me.username || 'A').slice(0, 1).toUpperCase();
@@ -419,10 +435,10 @@ function renderShell() {
       <div class="side-brand">${LOGO_MARK}<div class="brand-text"><b>${esc(siteName())}</b><span>NIGHT OBSERVATORY</span></div></div>
       <div class="side-label">CONSOLE · 控制台</div>
       <nav class="side-nav">
-        ${NAV_ITEMS.map(n => `<a class="side-link" data-nav="${n.key}" href="${n.href}">${icon(n.icon, 17)}<span>${n.label}</span><span class="n">${n.n}</span></a>`).join('')}
+        ${visibleNavItems().map(n => `<a class="side-link" data-nav="${n.key}" href="${n.href}">${icon(n.icon, 17)}<span>${n.label}</span><span class="n">${n.n}</span></a>`).join('')}
       </nav>
       <div class="side-bottom">
-        <div class="side-user"><span class="avatar">${esc(initial)}</span><div><b>${esc(S.me.username)}</b><span>ADMINISTRATOR</span></div></div>
+        <div class="side-user"><span class="avatar">${esc(initial)}</span><div><b>${esc(S.me.username)}</b><span>${esc((S.me.role_label || '管理员') + ' · ' + (S.me.role || 'admin').toUpperCase())}</span></div></div>
         <button class="side-logout" data-action="logout">${icon('logout', 15)} 退出登录</button>
       </div>
     </aside>
@@ -469,7 +485,7 @@ function updateNav(r) {
   $$('.side-link').forEach(a => a.classList.toggle('active', a.dataset.nav === activeKey));
   const crumb = $('#top-crumb');
   if (!crumb) return;
-  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', catalog: '服务目录', events: '事件告警', incidents: '告警历史', tasks: '任务中心', audit: '操作审计', vault: '凭据库', settings: '设置' };
+  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', catalog: '服务目录', events: '事件告警', incidents: '告警历史', tasks: '任务中心', audit: '操作审计', vault: '凭据库', team: isAdmin() ? '团队与令牌' : 'API 令牌', settings: '设置' };
   if (r.name === 'server') crumb.innerHTML = `<a href="#/servers" style="color:var(--muted)">云服务器</a>${icon('chevron', 12)}<b>${esc(S.detail ? S.detail.name : r.id)}</b>`;
   else crumb.innerHTML = `<b>${titles[r.name] || esc(siteName())}</b>`;
 }
@@ -516,9 +532,14 @@ function disposeMonitorChart() {
     try { S._monitorChart.dispose(); } catch (e) {}
     S._monitorChart = null;
   }
+  if (S._netChart) {
+    try { S._netChart.dispose(); } catch (e) {}
+    S._netChart = null;
+  }
 }
 
 async function enterApp() {
+  try { S.me = Object.assign({}, S.me, await api('/api/me')); } catch (e) { if (e.status === 401) return; }
   renderShell();
   await onRoute();
   if (!S.pollTimer) S.pollTimer = setInterval(pollTick, 10000);
@@ -600,12 +621,23 @@ async function onRoute() {
       initAuditPage();
       updateNav(r);
     } else if (r.name === 'vault') {
+      if (!isAdmin()) { page.innerHTML = `<div class="card"><div class="empty"><b>仅管理员可访问凭据库</b>当前账号为 ${esc(S.me.role_label || S.me.role || '只读访客')}，如需查看凭据请联系管理员。</div></div>`; updateNav(r); return; }
       page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
       const va = await api('/api/vault');
       if (!alive()) return;
       S.vault = va;
       page.innerHTML = vaultPageHtml();
       initVaultPage();
+      updateNav(r);
+    } else if (r.name === 'team') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      try {
+        const [us, tk] = await Promise.all([isAdmin() ? api('/api/users') : Promise.resolve(null), api('/api/tokens')]);
+        if (!alive()) return;
+        S.teamUsers = us; S.tokens = tk;
+        page.innerHTML = teamPageHtml();
+        bindTokenForm();
+      } catch (e) { if (e.status !== 401 && alive()) page.innerHTML = `<div class="card card-pad"><div class="empty"><b>加载失败</b>${esc(e.message)}</div></div>`; }
       updateNav(r);
     } else if (r.name === 'settings') {
       try {
@@ -684,7 +716,8 @@ function serverCard(s) {
       <div><div class="sm-k"><span>内存</span><b>${pct(s.mem_pct)}</b></div><div class="sm-b">${bar(s.mem_pct)}</div></div>
       <div><div class="sm-k"><span>磁盘</span><b>${pct(s.disk_pct)}</b></div><div class="sm-b">${bar(s.disk_pct)}</div></div>
     </div>
-    <div class="srv-foot"><span>运行 ${fmtUptime(s.uptime_s)}</span><span class="lat mono">${s.services_total ? `服务 ${s.services_ok}/${s.services_total}` : ''}${s.latency_ms != null ? ` · ${s.latency_ms} ms` : ''}</span></div>`
+    <div class="srv-foot"><span>运行 ${fmtUptime(s.uptime_s)}</span><span class="lat mono">${s.services_total ? `服务 ${s.services_ok}/${s.services_total}` : ''}${s.latency_ms != null ? ` · ${s.latency_ms} ms` : ''}${s.reboot_required ? ' · 待重启' : ''}</span></div>
+    ${(s.reboot_required || (s.pending_updates || 0) > 0) ? `<div class="srv-fact-chips">${s.reboot_required ? '<span class="chip chip-warn">待重启</span>' : ''}${(s.pending_updates || 0) > 0 ? `<span class="chip">${s.pending_updates} 个软件包可更新</span>` : ''}</div>` : ''}`
     : `<div class="srv-err">${esc(truncate(s.error || '无法连接服务器', 64))}</div>
        <div class="srv-foot"><span>最后数据 ${s.ts ? timeAgo(s.ts) : '无'}</span><span class="lat">离线</span></div>`;
   return `<a class="srv-card ${online ? '' : 'offline'}" href="${serverHref(s.id)}">
@@ -841,6 +874,7 @@ function serversTableView(list) {
 }
 
 function batchBarHtml() {
+  if (!canOperate()) return `<div class="batch-bar" id="batch-bar"><div class="batch-info">当前账号为只读访客（${esc(S.me.role_label || '只读访客')}），仅可查看数据、日志与详情。</div></div>`;
   const ids = Array.from(S.srvSelected);
   const n = ids.length;
   return `<div class="batch-bar ${n ? 'active' : ''}" id="batch-bar">
@@ -1036,7 +1070,7 @@ function initServer3D(d) {
 
 function serverDetailHtml(d, tab, auditItems) {
   const online = d.online;
-  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']];
+  const tabs = [['overview', '概览'], ['monitor', '监控'], ['services', '服务'], ['containers', '容器'], ['files', '文件'], ['diagnostics', '巡检'], ['logs', '日志'], ['terminal', '终端'], ['audit', '操作记录']].filter(t => t[0] !== 'terminal' || canOperate());
   const tabHtml = {
     overview: overviewTabHtml(d), monitor: monitorTabHtml(d), services: servicesTabHtml(d), containers: containersTabHtml(d),
     files: filesTabHtml(d), diagnostics: diagnosticsTabHtml(d), logs: journalTabHtml(d), terminal: terminalTabHtml(d), audit: auditTabHtml(d, auditItems),
@@ -1057,8 +1091,8 @@ function serverDetailHtml(d, tab, auditItems) {
       </div>
     </div>
     <div class="hero-actions">
-      <button class="btn" data-action="refresh-server">${icon('refresh', 15)} 刷新</button>
-      <a class="btn primary" href="${serverHref(d.id, 'terminal')}">${icon('terminal', 15)} 打开终端</a>
+      ${canOperate() ? `<button class="btn" data-action="refresh-server">${icon('refresh', 15)} 刷新</button>
+      <a class="btn primary" href="${serverHref(d.id, 'terminal')}">${icon('terminal', 15)} 打开终端</a>` : '<span class="pill neutral">只读模式</span>'}
     </div>
   </div>
   <div class="tabs">${tabs.map(t => `<a class="tab-link ${t[0] === tab ? 'active' : ''}" href="${serverHref(d.id, t[0])}">${t[1]}</a>`).join('')}</div>
@@ -1097,16 +1131,23 @@ function overviewTabHtml(d) {
   ];
   const svcRows = (d.services || []).map(s => `<div class="svc-row">
       <span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>
-      <div class="s-info"><div class="s-name">${esc(s.name)} ${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ↗</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}</div></div>
+      <div class="s-info"><div class="s-name">${esc(s.name)} ${(s.type || 'http') !== 'http' || s.health_url ? `<span class="chip mono">${esc((s.type || 'http').toUpperCase())}</span>` : ''} ${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ↗</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}${s.type && s.type !== 'http' && s.target ? ` · <span class="mono">${esc(s.target)}</span>` : ''}</div></div>
       <div>${healthPill(s)}</div>
     </div>`).join('');
-  const quick = (d.quick_commands || []).map((q, i) => `<button class="btn sm" data-action="quick-run" data-index="${i}">${esc(q.label)}</button>`).join('');
+  const quick = canOperate() ? (d.quick_commands || []).map((q, i) => `<button class="btn sm" data-action="quick-run" data-index="${i}">${esc(q.label)}</button>`).join('') : '';
+  const factStrip = `<div class="facts-strip">
+    <div class="fact-item"><span>${icon('layers', 12)} Swap</span><b>${pct(d.swap_pct)}</b></div>
+    <div class="fact-item"><span>${icon('globe', 12)} 网络 ↓ / ↑</span><b>${fmtBps(d.net_rx_bps)} / ${fmtBps(d.net_tx_bps)}</b></div>
+    <div class="fact-item"><span>${icon('tasks', 12)} 待更新软件包</span><b>${d.facts_ts ? (d.pending_updates == null ? '不支持' : d.pending_updates + ' 个') : '采集中…'}</b>${d.pkg_manager ? `<em>${esc(d.pkg_manager)}</em>` : ''}</div>
+    <div class="fact-item ${d.reboot_required ? 'warn' : ''}"><span>${icon('restart', 12)} 系统重启</span><b>${d.facts_ts ? (d.reboot_required ? '建议尽快重启' : '无需重启') : '采集中…'}</b>${d.reboot_required ? '<em class="pill bad">需要重启</em>' : ''}</div>
+  </div>`;
   const events = (d.events || []).map(e => `<div class="ev-item"><span class="dot ${eventDot(e.level)}"></span><div class="ev-msg">${esc(e.message)}</div><div class="ev-time">${timeAgo(e.ts)}</div></div>`).join('');
   return `<div class="metric-tiles">
       <div class="metric-tile"><div class="mt-top">${icon('cpu', 14)}<span>CPU 使用率</span></div><div class="mt-val">${pct(d.cpu)}</div><div class="mt-sub">${d.cores ? d.cores + ' 核心 · ' : ''}负载 ${d.load1 ?? '—'}</div>${sparkSvg(d.spark, 'cpu', '#d2921f')}${bar(d.cpu)}</div>
       <div class="metric-tile"><div class="mt-top">${icon('memory', 14)}<span>内存</span></div><div class="mt-val">${pct(d.mem_pct)}</div><div class="mt-sub">${memSub}</div>${sparkSvg(d.spark, 'mem_pct', '#0f9d82')}${bar(d.mem_pct)}</div>
       <div class="metric-tile"><div class="mt-top">${icon('disk', 14)}<span>磁盘</span></div><div class="mt-val">${pct(d.disk_pct)}</div><div class="mt-sub">${diskSub}</div>${sparkSvg(d.spark, 'disk_pct', '#8ea2ad')}${bar(d.disk_pct)}</div>
     </div>
+    ${factStrip}
     <div class="detail-grid">
       <div class="detail-main">
         <div class="card info-card">
@@ -1139,11 +1180,13 @@ function monitorTabHtml(d) {
   return `<div class="card chart-card">
     <div class="chart-head">
       <div><div style="font-size:14px;font-weight:650">资源使用率</div><div style="font-size:11.5px;color:var(--muted);margin-top:2px">原始数据 7 天 · 小时降采样 180 天 · 天降采样 730 天</div></div>
-      <div class="chart-legend"><span><i style="background:#d2921f"></i>CPU</span><span><i style="background:#0f9d82"></i>内存</span><span><i style="background:#8ea2ad"></i>磁盘</span></div>
+      <div class="chart-legend"><span><i style="background:#d2921f"></i>CPU</span><span><i style="background:#0f9d82"></i>内存</span><span><i style="background:#8ea2ad"></i>磁盘</span><span><i style="background:#a879c7"></i>Swap</span></div>
       <div class="filter-chips">${ranges.map(r => `<button class="filter-chip ${String(S.metricHours) === r[0] ? 'active' : ''}" data-action="metric-range" data-range="${r[0]}">${r[1]}</button>`).join('')}</div>
     </div>
     <div class="chart-box" id="chart-box"><div class="loading-wrap"><div class="spinner"></div></div></div>
     <div class="chart-stats" id="chart-stats"></div>
+    <div class="net-head"><div><b>${icon('globe', 14)} 网络吞吐</b><span>网卡累计字节差分 · 不含 lo 回环 · 单位 bytes/s</span></div><span class="chart-legend"><span><i style="background:#3b82c4"></i>下行 RX</span><span><i style="background:#d2713f"></i>上行 TX</span></span></div>
+    <div class="chart-box chart-box-net" id="net-chart-box"><div class="loading-wrap"><div class="spinner"></div></div></div>
   </div>`;
 }
 
@@ -1167,7 +1210,7 @@ async function loadMonitorChart(d, hours) {
   const max = a => a.length ? Math.max(...a) : null;
   const stat = (label, a) => `<span>${label} 当前<b>${pct(a.length ? a[a.length - 1] : null)}</b> 平均<b>${pct(avg(a))}</b> 峰值<b>${pct(max(a))}</b></span>`;
   const srcLabel = data.source === 'hour' ? '小时降采样' : data.source === 'day' ? '天降采样' : '原始数据';
-  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + `<span style="margin-left:auto">${srcLabel} · 样本 ${pts.length} 个</span>`;
+  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + stat('Swap', vals('swap_pct')) + `<span style="margin-left:auto">${srcLabel} · 样本 ${pts.length} 个</span>`;
 
   const axisLabel = ts => {
     const dt = new Date(ts * 1000);
@@ -1175,7 +1218,7 @@ async function loadMonitorChart(d, hours) {
     if (hours >= 168) return `${dt.getMonth() + 1}/${dt.getDate()}`;
     return `${dt.getMonth() + 1}/${dt.getDate()} ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
   };
-  const palette = { CPU: '#d2921f', '内存': '#0f9d82', '磁盘': '#8ea2ad' };
+  const palette = { CPU: '#d2921f', '内存': '#0f9d82', '磁盘': '#8ea2ad', 'Swap': '#a879c7' };
   const mkSeries = (name, key, opt = {}) => ({
     name, type: 'line', smooth: false, showSymbol: pts.length <= 2, symbol: 'circle', symbolSize: 7,
     connectNulls: true,
@@ -1220,15 +1263,37 @@ async function loadMonitorChart(d, hours) {
       mkSeries('CPU', 'cpu', { area: true }),
       mkSeries('内存', 'mem_pct'),
       mkSeries('磁盘', 'disk_pct'),
+      mkSeries('Swap', 'swap_pct'),
     ],
   });
-  const onResize = () => { if (S._monitorChart) { try { S._monitorChart.resize(); } catch (e) {} } };
+  const netBox = $('#net-chart-box');
+  if (netBox) {
+    const netPts = pts.filter(p => p.net_rx_bps != null || p.net_tx_bps != null);
+    if (!netPts.length) {
+      netBox.innerHTML = '<div class="empty" style="height:160px;font-size:12px">暂无网络速率样本（需要至少两个采集点计算差分）</div>';
+    } else {
+      netBox.innerHTML = `<div id="net-chart" style="width:100%;height:100%" role="img" aria-label="网络吞吐图表"></div>`;
+      const nchart = echarts.init($('#net-chart'));
+      S._netChart = nchart;
+      const netSeries = (name, key, color) => ({ name, type: 'line', smooth: false, showSymbol: netPts.length <= 2, symbol: 'circle', symbolSize: 6, connectNulls: true, lineStyle: { width: 2, color }, itemStyle: { color, borderColor: '#fff', borderWidth: 2 }, data: netPts.map(p => p[key]) });
+      nchart.setOption({
+        animationDuration: 320, textStyle: { fontFamily: 'inherit' },
+        grid: { left: 66, right: 16, top: 12, bottom: 24 },
+        tooltip: { trigger: 'axis', backgroundColor: 'rgba(12,29,40,.94)', borderWidth: 0, padding: [9, 11], textStyle: { color: '#fff', fontSize: 11.5 }, axisPointer: { type: 'line', lineStyle: { color: '#9cafb8', type: 'dashed', width: 1 } },
+          formatter: params => { if (!params || !params.length) return ''; const idx = params[0].dataIndex; return `<div style="font-weight:600;margin-bottom:3px;color:#e6d7b8">${fmtTime(netPts[idx].ts)}</div>` + params.map(x => `<div>${x.marker}${x.seriesName} <b>${fmtBps(x.value)}</b></div>`).join(''); } },
+        xAxis: { type: 'category', boundaryGap: false, data: netPts.map(p => p.ts), axisLine: { lineStyle: { color: '#cfdcdf' } }, axisTick: { show: false }, axisLabel: { color: '#7d919b', fontSize: 10, hideOverlap: true, formatter: v => axisLabel(Number(v)) } },
+        yAxis: { type: 'value', min: 0, axisLabel: { color: '#7d919b', fontSize: 10, formatter: v => fmtBps(v) }, splitLine: { lineStyle: { color: 'rgba(12,29,40,.075)' } } },
+        series: [netSeries('下行 RX', 'net_rx_bps', '#3b82c4'), netSeries('上行 TX', 'net_tx_bps', '#d2713f')],
+      });
+    }
+  }
+  const onResize = () => { if (S._monitorChart) { try { S._monitorChart.resize(); } catch (e) {} } if (S._netChart) { try { S._netChart.resize(); } catch (e) {} } };
   window.addEventListener('resize', onResize);
   S._chartHandler = onResize;
 }
 
 function unitButtons(d, u, size = 'sm') {
-  if (!u.control) return '';
+  if (!u.control || !canOperate()) return '';
   const base = `data-action="unit-action" data-server="${esc(d.id)}" data-unit="${esc(u.name)}" data-scope="${esc(u.scope)}" data-label="${esc(u.label || u.name)}"`;
   let html = '';
   if (u.state === 'active' || u.state === 'activating' || u.state === 'reloading') {
@@ -1244,8 +1309,11 @@ function unitButtons(d, u, size = 'sm') {
 function servicesTabHtml(d) {
   const svcRows = (d.services || []).map(s => {
     const unit = (d.units || []).find(u => u.name === s.unit && u.scope === (s.unit_scope || 'system'));
+    const rawKind = s.type || 'http';
+    const kind = rawKind === 'http' && !s.health_url ? 'info' : rawKind;
+    const pushUrl = s.push_path ? `${location.origin}${s.push_path}` : '';
     return `<div class="svc-row">
-      <div class="s-info"><div class="s-name">${esc(s.name)} ${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener" style="font-weight:500;font-size:11.5px">${icon('external', 11)} 打开</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}${s.unit ? ` · <span class="mono">${esc(s.unit)}</span>` : ''}</div></div>
+      <div class="s-info"><div class="s-name">${esc(s.name)} <span class="chip mono">${esc(kind === 'info' ? '仅登记' : kind.toUpperCase())}</span>${rawKind !== 'http' && s.target ? ` <span class="mono s-target">${esc(s.target)}</span>` : ''} ${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener" style="font-weight:500;font-size:11.5px">${icon('external', 11)} 打开</a>` : ''}</div><div class="s-desc">${esc(s.desc || '')}${s.unit ? ` · <span class="mono">${esc(s.unit)}</span>` : ''}</div>${pushUrl ? `<div class="push-url-line">心跳地址 <code>${esc(pushUrl)}</code><button type="button" class="btn sm" data-action="copy-text" data-text="${esc(pushUrl)}">${icon('copy', 11)} 复制</button></div>` : ''}</div>
       <div>${healthPill(s)}</div>
       ${unit ? `<div>${statePill(unit.state)}</div><div class="s-actions">${unitButtons(d, unit)}</div>` : ''}
     </div>`;
@@ -1441,10 +1509,10 @@ function containerCard(c) {
     <div class="ctr-meta"><span>${esc(c.status || '—')}</span>${c.ports ? `<span class="mono ctr-ports" title="${esc(c.ports)}">${esc(truncate(c.ports, 36))}</span>` : ''}</div>
     ${stats}
     <div class="ctr-actions">
-      ${running ? actBtn('restart', '重启', 'restart') + actBtn('stop', '停止', 'stop', 'danger') : actBtn('start', '启动', 'play')}
+      ${canOperate() ? (running ? actBtn('restart', '重启', 'restart') + actBtn('stop', '停止', 'stop', 'danger') : actBtn('start', '启动', 'play')) : ''}
       <button class="btn sm ctr-log-btn" data-action="ctr-logs" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('terminal', 12)} 日志</button>
       <button class="btn sm" data-action="ctr-inspect" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('file', 12)} 详情</button>
-      <button class="btn sm" data-action="ctr-exec" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('command', 12)} 执行</button>
+      ${canOperate() ? `<button class="btn sm" data-action="ctr-exec" data-cid="${esc(c.id)}" data-name="${esc(c.name)}">${icon('command', 12)} 执行</button>` : ''}
     </div>
   </div>`;
 }
@@ -1454,6 +1522,7 @@ function containersTabHtml(d) {
     <div class="ctr-bar">
       <div><div class="ctr-title">${icon('container', 16)} Docker 容器</div><div class="ctr-sub">实时读取 ${esc(d.name)} 上的容器状态 · 启停与重启会记入操作审计</div></div>
       <div class="ctr-summary" id="ctr-summary"><span class="chip">加载中…</span></div>
+      ${canOperate() ? `<button type="button" class="btn sm" data-action="batch-containers">${icon('container', 13)} 批量操作容器</button>` : ''}
       <button type="button" class="btn sm" data-action="ctr-refresh">${icon('refresh', 13)} 刷新</button>
     </div>
     <div id="ctr-list"><div class="loading-wrap"><div class="spinner"></div></div></div>
@@ -1487,9 +1556,10 @@ function renderContainers(data) {
   const stacks = data.stacks || [];
   if (S.stackFilter && !stacks.some(st => st.name === S.stackFilter)) S.stackFilter = '';
   const shown = S.stackFilter ? all.filter(c => (c.compose_project || '') === S.stackFilter) : all;
+  const stackOps = st => canOperate() ? `<span class="stack-ops"><button type="button" class="btn sm" data-action="stack-action" data-stack="${esc(st.name)}" data-act="restart" title="重启整个栈">重启</button>${st.running < st.total ? `<button type="button" class="btn sm" data-action="stack-action" data-stack="${esc(st.name)}" data-act="start" title="启动整个栈">启动</button>` : `<button type="button" class="btn sm danger" data-action="stack-action" data-stack="${esc(st.name)}" data-act="stop" title="停止整个栈">停止</button>`}</span>` : '';
   const stacksHtml = stacks.length ? `<div class="stack-strip">
-    <button type="button" class="stack-card ${!S.stackFilter ? 'active' : ''}" data-action="stack-filter" data-stack=""><span class="stack-ico">${icon('container', 15)}</span><span><b>全部容器</b><em>${data.counts.running} / ${data.counts.total} 运行中</em></span></button>
-    ${stacks.map(st => `<button type="button" class="stack-card ${S.stackFilter === st.name ? 'active' : ''} ${st.state}" data-action="stack-filter" data-stack="${esc(st.name)}"><span class="stack-ico">${icon('layers', 15)}</span><span><b>${esc(st.name)}</b><em>${st.running} / ${st.total} 运行中 · ${st.services.length} 服务</em></span></button>`).join('')}
+    <div class="stack-card ${!S.stackFilter ? 'active' : ''}" role="button" tabindex="0" data-action="stack-filter" data-stack=""><span class="stack-ico">${icon('container', 15)}</span><span><b>全部容器</b><em>${data.counts.running} / ${data.counts.total} 运行中</em></span></div>
+    ${stacks.map(st => `<div class="stack-card ${S.stackFilter === st.name ? 'active' : ''} ${st.state}" role="button" tabindex="0" data-action="stack-filter" data-stack="${esc(st.name)}"><span class="stack-ico">${icon('layers', 15)}</span><span><b>${esc(st.name)}</b><em>${st.running} / ${st.total} 运行中 · ${st.services.length} 服务</em></span>${stackOps(st)}</div>`).join('')}
   </div>` : '';
   listEl.innerHTML = `${stacksHtml}<div class="ctr-subline">${S.stackFilter ? `栈 <b>${esc(S.stackFilter)}</b> · ${shown.length} 个容器` : `全部 ${all.length} 个容器`}${stacks.length ? ' · 点击栈卡片筛选' : ''}</div>${shown.length ? `<div class="ctr-grid">${shown.map(containerCard).join('')}</div>` : '<div class="empty"><b>该栈下没有容器</b></div>'}`;
 }
@@ -1512,6 +1582,46 @@ async function loadContainers(d, silent) {
   if (seq !== S.containerSeq || !document.body.contains(listEl)) return;
   S.containers = data;
   renderContainers(data);
+}
+
+function openBatchContainersModal() {
+  if (!S.detail) return;
+  const all = ((S.containers && S.containers.containers) || []);
+  if (!all.length) { toast('当前服务器没有可操作的容器', 'err'); return; }
+  const items = all.map((c, i) => `<label class="bu-item"><input type="checkbox" data-bc-idx="${i}"><span class="dot ${c.state === 'running' ? 'ok' : c.state === 'paused' ? 'warn' : 'bad'}"></span><span class="bu-sname">${esc(c.name)}</span><span class="mono">${esc(c.short_id || c.id)}</span><span class="bu-label">${esc(c.image || '')}</span><span class="bu-state">${esc(c.state || '')}</span></label>`).join('');
+  openModal({
+    title: `批量操作容器 · ${S.detail.name}`, wide: true,
+    html: `<div class="batch-units-intro">在当前服务器选择要操作的容器（共 <b>${all.length}</b> 个），同一批只能执行一种动作，输入确认词后执行并逐台记入审计。</div>
+      <div class="bu-toolbar"><label>动作 <select id="bc-action"><option value="restart">重启容器</option><option value="start">启动容器</option><option value="stop">停止容器</option></select></label><button type="button" class="btn sm" id="bc-check-all">全选</button><button type="button" class="btn sm" id="bc-check-none">清空</button></div>
+      <form id="batch-containers-form" class="batch-units-form">
+        <div class="bu-list" id="bc-list">${items}</div>
+        <div class="field bu-confirm-field"><label for="bc-confirm">输入确认词 <span class="mono" id="bc-confirm-word">RESTART</span> 后执行</label><input id="bc-confirm" autocomplete="off" spellcheck="false" placeholder="RESTART"></div>
+      </form>`,
+    foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn danger" type="submit" form="batch-containers-form" id="bc-submit">执行批量容器操作</button>`,
+  });
+  const actionEl = $('#bc-action'), wordEl = $('#bc-confirm-word'), confirmEl = $('#bc-confirm');
+  const syncWord = () => { const w = (actionEl.value || 'restart').toUpperCase(); if (wordEl) wordEl.textContent = w; if (confirmEl) { confirmEl.placeholder = w; confirmEl.value = ''; } };
+  if (actionEl) actionEl.addEventListener('change', syncWord);
+  const ca = $('#bc-check-all'), cn = $('#bc-check-none');
+  if (ca) ca.addEventListener('click', () => $$('#bc-list input[type="checkbox"]').forEach(x => { x.checked = true; }));
+  if (cn) cn.addEventListener('click', () => $$('#bc-list input[type="checkbox"]').forEach(x => { x.checked = false; }));
+  const form = $('#batch-containers-form');
+  if (form) form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const action = actionEl.value || 'restart', word = action.toUpperCase();
+    if ((confirmEl.value || '').trim().toUpperCase() !== word) { toast(`请输入确认词 ${word}`, 'err'); confirmEl.focus(); return; }
+    const picked = $$('#bc-list input[type="checkbox"]:checked').map(x => all[Number(x.dataset.bcIdx)]).filter(Boolean);
+    if (!picked.length) { toast('请至少勾选一个容器', 'err'); return; }
+    const btn = $('#bc-submit'); if (btn) { btn.disabled = true; btn.textContent = '正在执行…'; }
+    try {
+      const res = await api('/api/batch/containers/action', { method: 'POST', body: { confirm: word, items: picked.map(c => ({ server_id: S.detail.id, cid: c.id, name: c.name, action })) } });
+      const label = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
+      const text = (res.items || []).map(x => `${x.ok ? '✓' : '✗'} ${x.name}${x.ok ? ' → 已执行' : ' → 失败：' + (x.error || '')}\n${truncate(x.output || '', 160)}`).join('\n\n');
+      closeModal();
+      outputModal(`批量${label}容器结果（成功 ${res.ok_count}/${res.total}）`, text || '（无输出）', res.ok_count === res.total);
+      await loadContainers(S.detail, true);
+    } catch (e) { toast(e.message, 'err'); if (btn) { btn.disabled = false; btn.textContent = '执行批量容器操作'; } }
+  });
 }
 
 function diagnosticsTabHtml(d) {
@@ -1742,7 +1852,7 @@ async function openFilePreview(d, path) {
         : `<pre class="output-block file-preview">${esc(res.content || '（空文件）')}</pre>`;
     openModal({ title: res.name, wide: true,
       html: `<div class="file-preview-meta"><span class="chip mono">${esc(res.path)}</span><span class="chip">${fmtBytes(res.size)}</span>${res.syntax ? `<span class="chip">${esc(res.syntax)}</span>` : ''}${res.truncated ? '<span class="chip">仅预览前 192 KB</span>' : ''}${res.binary ? '<span class="chip">二进制</span>' : ''}</div>${body}`,
-      foot: `<button class="btn" data-action="close-modal">关闭</button><a class="btn primary" href="${dl}" download>${icon('arrow', 14)} 下载文件</a>`,
+      foot: `<button class="btn" data-action="close-modal">关闭</button>${canOperate() ? `<a class="btn primary" href="${dl}" download>${icon('arrow', 14)} 下载文件</a>` : ''}`,
     });
   } catch (e) {
     if (seq !== S.filePreviewSeq) return;
@@ -1761,6 +1871,7 @@ function auditTabHtml(d, items) {
 
 function initTerminalPage(d) {
   const el = $('#terminal');
+  if (!canOperate()) { if (el) el.innerHTML = `<div class="term-fallback">只读访客账号不能使用 Web 终端</div>`; return; }
   if (!el || typeof Terminal === 'undefined') {
     if (el) el.innerHTML = `<div class="term-fallback">终端组件加载失败，请刷新页面重试</div>`;
     return;
@@ -1863,7 +1974,7 @@ function servicesPageHtml() {
   const ups = svcs.map(s => s.uptime_24h).filter(v => v != null);
   const minUp = ups.length ? Math.min(...ups) : null;
   const cards = svcs.map(s => `<div class="svc-card ${s.ok === false ? 'bad' : ''}">
-      <div class="sc-top"><div><div class="sc-name"><span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>${esc(s.name)}</div><div class="sc-server">${esc(s.server_name)}${s.group ? ' · ' + esc(s.group) : ''}</div></div><span class="pill ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : 'neutral'}">${s.ok === true ? '正常' : s.ok === false ? '异常' : '待检查'}</span></div>
+      <div class="sc-top"><div><div class="sc-name"><span class="dot ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : ''}"></span>${esc(s.name)}<span class="chip mono sc-type">${esc((s.type || 'http').toUpperCase())}</span></div><div class="sc-server">${esc(s.server_name)}${s.target && (s.type || 'http') !== 'http' ? ' · ' + esc(s.target) : ''}${s.group ? ' · ' + esc(s.group) : ''}</div></div><span class="pill ${s.ok === true ? 'ok' : s.ok === false ? 'bad' : 'neutral'}">${s.ok === true ? '正常' : s.ok === false ? '异常' : '待检查'}</span></div>
       <div class="sc-desc">${esc(s.desc || '')}</div>
       ${serviceHeartbeatHtml(s.heartbeats)}
       <div class="sc-metrics">
@@ -1883,7 +1994,7 @@ function servicesPageHtml() {
       <div class="stat-box"><div><div class="lab">最低 24H 可用率</div><div class="val gold">${minUp == null ? '—' : minUp}<small>%</small></div></div>${icon('shield', 21)}</div>
       <div class="stat-box"><div><div class="lab">检查频率</div><div class="val">40<small>s</small></div></div>${icon('refresh', 21)}</div>
     </div>
-    ${cards ? `<div class="svc-grid">${cards}</div>` : '<div class="card"><div class="empty"><b>还没有可检查的服务</b>在 inventory.yml 里为服务配置 health_url</div></div>'}`;
+    ${cards ? `<div class="svc-grid">${cards}</div>` : '<div class="card"><div class="empty"><b>还没有可检查的服务</b>在 inventory.yml 里为服务配置 health_url，或使用 type: tcp / ping / dns / push 监控</div></div>'}`;
 }
 
 // ==========================================================================
@@ -2086,7 +2197,7 @@ function tasksPageHtml() {
       <div class="task-top"><div class="task-name"><span class="task-ico">${icon(TASK_TYPE_ICONS[t.type] || 'tasks', 18)}</span><div><b>${esc(t.name || t.id)}</b><span class="mono">${esc(t.id)} · ${esc(TASK_TYPE_LABELS[t.type] || t.type)}</span></div></div>${stPill}</div>
       <div class="task-meta"><span class="chip">${esc(taskTargetText(t))}</span><span class="chip">每 ${esc(taskIntervalText(t.interval_minutes))}</span>${t.type === 'quick' ? `<span class="chip">index ${esc(t.index)}</span>` : ''}${t.enabled ? '' : '<span class="chip">已停用</span>'}</div>
       <div class="task-last">${(!t.latest_run && t.last_summary === '等待首个周期') ? '尚未执行，等待首个周期' : (t.last_run_ts ? `上次 ${fmtTime(t.last_run_ts)}（${timeAgo(t.last_run_ts)}）· ${esc(t.last_summary || '无摘要')}` : '尚未执行，启动后等待首个周期')}</div>
-      <div class="task-foot"><span class="task-next">${t.enabled && t.next_run_ts ? '下次约 ' + fmtTime(t.next_run_ts) : (t.enabled ? '下次时间待定' : '任务已停用')}</span><button class="btn sm primary" data-action="task-run" data-id="${esc(t.id)}" ${running || !t.enabled ? 'disabled' : ''}>${icon('play', 12)} 立即执行</button></div>
+      <div class="task-foot"><span class="task-next">${t.enabled && t.next_run_ts ? '下次约 ' + fmtTime(t.next_run_ts) : (t.enabled ? '下次时间待定' : '任务已停用')}</span>${canOperate() ? `<button class="btn sm primary" data-action="task-run" data-id="${esc(t.id)}" ${running || !t.enabled ? 'disabled' : ''}>${icon('play', 12)} 立即执行</button>` : '<span class="chip">只读账号不可触发</span>'}</div>
     </article>`;
   }).join('');
   const runRows = runs.slice(0, 60).map(r => `<tr>
@@ -2361,6 +2472,88 @@ function maintenanceCardHtml() {
   </div>`;
 }
 
+function teamPageHtml() {
+  const admin = isAdmin();
+  const users = (S.teamUsers && S.teamUsers.users) || [];
+  const roles = (S.teamUsers && S.teamUsers.roles) || [{ id: 'admin', label: '管理员' }, { id: 'operator', label: '运维员' }, { id: 'viewer', label: '只读访客' }];
+  const tk = S.tokens || { tokens: [], scope: 'own', can_create: true };
+  const tokenRows = (tk.tokens || []).map(t => `<tr>
+      <td><b>${esc(t.name)}</b><div class="mono" style="font-size:10.5px;color:var(--faint)">${esc(t.prefix)}</div></td>
+      ${admin ? `<td>${esc(t.username)} <span class="pill ${roleTone(t.role)}">${esc({ admin: '管理员', operator: '运维员', viewer: '只读访客' }[t.role] || t.role)}</span></td>` : ''}
+      <td class="nowrap">${fmtTime(t.created_at)}</td>
+      <td class="nowrap">${t.expires_at ? fmtTime(t.expires_at) : '永不过期'}</td>
+      <td class="nowrap">${t.last_used_at ? timeAgo(t.last_used_at) : '从未使用'}</td>
+      <td>${t.expired ? '<span class="pill bad">已过期</span>' : '<span class="pill ok">有效</span>'}</td>
+      <td><button class="btn sm danger" data-action="token-revoke" data-id="${t.id}" data-name="${esc(t.name)}">吊销</button></td>
+    </tr>`).join('');
+  const tokenCard = `<div class="card set-card">
+    <h3>${icon('key', 17)} ${admin ? 'API Token' : '我的 API Token'}</h3>
+    <p class="set-sub">用于脚本、CI 或外部监控调用 OpsHub API：请求头加 <span class="mono">Authorization: Bearer opshub_…</span>。令牌跟随创建者的角色权限，可设置过期天数；生成后仅显示一次，请妥善保存。</p>
+    ${tk.can_create ? `<form id="token-form" class="token-form">
+      <div class="field"><label for="token-name">令牌名称</label><input id="token-name" maxlength="64" placeholder="例如：监控探针 / CI 部署" required autocomplete="off"></div>
+      <div class="field"><label for="token-exp">有效期</label><select id="token-exp"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="365">365 天</option><option value="">永不过期</option></select></div>
+      <button class="btn primary" type="submit">${icon('plus', 13)} 生成令牌</button>
+    </form>` : `<div class="text-note" style="margin-bottom:12px">当前使用 API Token 登录；为安全起见，Token 会话不能创建新令牌，请使用账号密码登录后操作。</div>`}
+    <div class="table-wrap" style="margin-top:12px">${(tk.tokens || []).length ? `<table class="data-table token-table"><thead><tr><th>名称</th>${admin ? '<th>所属账号</th>' : ''}<th>创建时间</th><th>到期</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead><tbody>${tokenRows}</tbody></table>` : '<div class="mini-empty">还没有 API Token</div>'}</div>
+  </div>`;
+  let usersCard = '';
+  if (admin) {
+    const rows = users.map(u => `<tr>
+      <td><b>${esc(u.username)}</b>${S.me && S.me.user_id === u.id ? ' <span class="chip">当前账号</span>' : ''}</td>
+      <td><span class="pill ${roleTone(u.role)}">${esc(u.role_label || u.role)}</span></td>
+      <td>${u.active ? '<span class="pill ok"><span class="dot ok"></span>启用</span>' : '<span class="pill neutral">已停用</span>'}</td>
+      <td>${u.totp_enabled ? '已开启' : '未开启'}</td>
+      <td class="nowrap">${fmtTime(u.created_at)}</td>
+      <td><div class="ops-cell">
+        <button class="btn sm" data-action="team-reset-pw" data-id="${u.id}" data-name="${esc(u.username)}">重置密码</button>
+        <button class="btn sm" data-action="team-toggle" data-id="${u.id}" data-active="${u.active ? '1' : '0'}" data-name="${esc(u.username)}">${u.active ? '停用' : '启用'}</button>
+        ${S.me && S.me.user_id === u.id ? '' : `<button class="btn sm danger" data-action="team-delete" data-id="${u.id}" data-name="${esc(u.username)}">删除</button>`}
+      </div></td>
+    </tr>`).join('');
+    usersCard = `<div class="card set-card">
+      <div class="set-card-head"><h3>${icon('users', 17)} 成员账号</h3><button class="btn primary sm" data-action="team-add">${icon('plus', 13)} 新增成员</button></div>
+      <p class="set-sub">三种角色：管理员（全部功能，含凭据库与账号管理）、运维员（查看全部 + 刷新/启停/容器/任务/通知测试，不能访问凭据库与账号管理）、只读访客（仅可查看与读取日志/详情）。</p>
+      <div class="table-wrap"><table class="data-table team-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>二次验证</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>
+    </div>`;
+  }
+  return `<div class="page-head"><div><div class="eyebrow">ACCESS · 成员与令牌</div><h1>${admin ? '团队与令牌' : 'API 令牌'}</h1><p class="sub">${admin ? '管理成员角色与 API Token，按最小权限原则分配访问范围。' : '管理你自己的 API Token，用于自动化和外部集成。'}</p></div></div>
+  <div class="team-grid">${usersCard}${tokenCard}</div>`;
+}
+
+async function reloadTeamPage() {
+  try {
+    const [us, tk] = await Promise.all([isAdmin() ? api('/api/users') : Promise.resolve(null), api('/api/tokens')]);
+    S.teamUsers = us; S.tokens = tk;
+    const page = $('#page');
+    if (page && S.route && S.route.name === 'team') { page.innerHTML = teamPageHtml(); bindTokenForm(); updateNav(S.route); }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function bindTokenForm() {
+  const f = $('#token-form');
+  if (!f) return;
+  f.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const name = ($('#token-name').value || '').trim();
+    const rawExp = $('#token-exp').value;
+    const body = { name, expires_days: rawExp ? Number(rawExp) : null };
+    const btn = f.querySelector('button[type="submit"]'); if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/tokens', { method: 'POST', body });
+      S._newToken = res.token;
+      await reloadTeamPage();
+      openModal({
+        title: 'API Token 已生成',
+        html: `<div class="text-note" style="margin-bottom:10px">这是唯一一次显示完整令牌，请立即复制保存：</div>
+          <div class="token-reveal"><code id="new-token-val">${esc(res.token)}</code></div>
+          <div class="token-meta-line">名称 <b>${esc(res.token_info.name)}</b> · 前缀 <span class="mono">${esc(res.token_info.prefix)}</span> · ${res.token_info.expires_at ? '到期 ' + fmtTime(res.token_info.expires_at) : '永不过期'}</div>`,
+        foot: `<button class="btn" data-action="token-copy">${icon('copy', 13)} 复制令牌</button><button class="btn primary" data-action="close-modal">我已保存</button>`,
+      });
+    } catch (e) { toast(e.message, 'err'); }
+    if (btn) btn.disabled = false;
+  });
+}
+
 function settingsPageHtml() {
   const tf = S.twofaPending;
   let tfaHtml;
@@ -2414,7 +2607,8 @@ function settingsPageHtml() {
         <p class="set-sub">一台服务器上的小型控制台，用来照看其余所有服务器。</p>
         <div class="kv-list">
           <div class="kv"><span>版本</span><b>v${esc(S.me.version || '—')}</b></div>
-          <div class="kv"><span>当前账号</span><b>${esc(S.me.username)}</b></div>
+          <div class="kv"><span>当前账号</span><b>${esc(S.me.username)} · ${esc(S.me.role_label || S.me.role || '管理员')}</b></div>
+          <div class="kv"><span>团队与令牌</span><b><a href="#/team">${isAdmin() ? '管理成员与 API Token' : '管理我的 API Token'} →</a></b></div>
           ${repoUrl ? `<div class="kv"><span>公开仓库</span><b><a href="${esc(repoUrl)}" target="_blank" rel="noopener">${esc(repoUrl.replace(/^https?:\/\//, ''))}</a></b></div>` : ''}
           <div class="kv"><span>公开状态页</span><b><a href="/status" target="_blank" rel="noopener">/status</a></b></div>
           <div class="kv"><span>健康检查</span><b class="mono">/api/health</b></div>
@@ -2430,7 +2624,7 @@ function settingsPageHtml() {
           <div class="hook-main"><div class="hook-id"><span class="dot ${h.enabled ? 'ok' : ''}"></span><b>${esc(h.id)}</b><span class="pill neutral">${esc(h.type_label || '通用 Webhook')}</span><span class="pill ${h.enabled ? 'ok' : 'neutral'}">${h.enabled ? '启用' : '停用'}</span></div>
             <div class="hook-target mono" title="${esc(h.target)}">${esc(h.target)}</div>
             <div class="hook-events">${(h.events && h.events.length ? h.events : ['全部事件']).map(e => `<span class="chip">${esc(e)}</span>`).join('')}${h.has_headers ? '<span class="chip">已配置鉴权头</span>' : ''}${h.has_secret ? '<span class="chip">已配置密钥</span>' : ''}</div></div>
-          <button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>
+          ${canOperate() ? `<button class="btn sm" data-action="notify-test" data-id="${esc(h.id)}">${icon('bell', 12)} 测试</button>` : ''}
         </div>`).join('') : '<div class="mini-empty">尚未在 inventory.yml 的 notifications 中配置 Webhook；配置后可在这里查看并发送测试。</div>'}</div>
       </div>
       <div class="card set-card">
@@ -2494,7 +2688,7 @@ function initSettingsPage() {
 // ==========================================================================
 function paletteItems(q) {
   const items = [];
-  NAV_ITEMS.forEach(n => items.push({ label: n.label, sub: '页面 · 前往' + n.label, href: n.href, icon: n.icon, tag: 'PAGE' }));
+  visibleNavItems().forEach(n => items.push({ label: n.label, sub: '页面 · 前往' + n.label, href: n.href, icon: n.icon, tag: 'PAGE' }));
   ((S.overview && S.overview.servers) || []).forEach(s => {
     items.push({ label: s.name, sub: `${s.host} · ${s.online ? '在线 · CPU ' + pct(s.cpu) + ' · 内存 ' + pct(s.mem_pct) : '离线'}`, href: serverHref(s.id), icon: 'server', tag: s.online ? 'ONLINE' : 'OFFLINE' });
   });
@@ -2604,6 +2798,7 @@ document.addEventListener('click', async ev => {
   if (act === 'srv-filter') { S.srvFilter = t.dataset.filter; $('#page').innerHTML = serversPageHtml(); initServersPage(); return; }
   if (act === 'batch-clear') { S.srvSelected = new Set(); updateBatchBar(); return; }
   if (act === 'batch-refresh') {
+    if (!guardOperate()) return;
     const ids = Array.from(S.srvSelected); if (!ids.length) return;
     t.disabled = true; const oldText = t.innerHTML; t.textContent = '刷新中…';
     try {
@@ -2615,6 +2810,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'batch-diagnose') {
+    if (!guardOperate()) return;
     const ids = Array.from(S.srvSelected); if (!ids.length) return;
     t.disabled = true; const oldText = t.innerHTML; t.textContent = '巡检中…';
     try {
@@ -2627,11 +2823,12 @@ document.addEventListener('click', async ev => {
     if (t) { t.disabled = false; t.innerHTML = oldText; }
     return;
   }
-  if (act === 'batch-units') { openBatchUnitsModal(); return; }
+  if (act === 'batch-units') { if (!guardOperate()) return; openBatchUnitsModal(); return; }
   if (act === 'incident-status') { S.incidentStatus = t.dataset.status || 'all'; const p = $('#page'); if (p) { p.innerHTML = incidentsPageHtml(); } return; }
   if (act === 'incident-kind') { S.incidentKind = t.dataset.kind || ''; const p = $('#page'); if (p) { p.innerHTML = incidentsPageHtml(); } return; }
   if (act === 'catalog-group') { S.catalogGroup = t.dataset.group || ''; refreshCatalogList(); return; }
   if (act === 'task-run') {
+    if (!guardOperate()) return;
     const tid = t.dataset.id || '';
     t.disabled = true; const old = t.innerHTML; t.textContent = '执行中…';
     try {
@@ -2657,6 +2854,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'refresh-server') {
+    if (!guardOperate()) return;
     const btn = t; btn.classList.add('spin');
     try {
       const d = await api(`/api/servers/${encodeURIComponent(S.route.id)}/refresh`, { method: 'POST', body: {} });
@@ -2672,6 +2870,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'unit-action') {
+    if (!guardOperate()) return;
     const sid = t.dataset.server, unit = t.dataset.unit, scope = t.dataset.scope, action = t.dataset.act;
     const actName = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
     const d = S.detail;
@@ -2690,7 +2889,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'quick-run') {
-    if (!S.detail) return;
+    if (!guardOperate() || !S.detail) return;
     const idx = Number(t.dataset.index);
     const qc = (S.detail.quick_commands || [])[idx];
     if (!qc) return;
@@ -2726,6 +2925,7 @@ document.addEventListener('click', async ev => {
   if (act === 'file-refresh') { if (S.detail) loadFiles(S.detail, S.filePath); return; }
   if (act === 'diag-refresh') { if (S.detail) loadDiagnostics(S.detail, false); return; }
   if (act === 'notify-test') {
+    if (!guardOperate()) return;
     const id = t.dataset.id || '';
     t.disabled = true;
     try {
@@ -2737,7 +2937,7 @@ document.addEventListener('click', async ev => {
   }
   if (act === 'ctr-refresh') { if (S.detail) loadContainers(S.detail, false); return; }
   if (act === 'ctr-action') {
-    if (!S.detail) return;
+    if (!guardOperate() || !S.detail) return;
     const sid = S.detail.id, cid = t.dataset.cid || '', cname = t.dataset.name || cid, action = t.dataset.act;
     const actName = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
     const ok = await confirmDialog({
@@ -2761,7 +2961,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'ctr-inspect') { openContainerInspectModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || ''); return; }
-  if (act === 'ctr-exec') { openContainerExecModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || ''); return; }
+  if (act === 'ctr-exec') { if (!guardOperate()) return; openContainerExecModal(t.dataset.cid || '', t.dataset.name || t.dataset.cid || ''); return; }
   if (act === 'ce-preset') {
     const el = $('#ce-cmd'); if (el) { el.value = t.dataset.cmd || ''; el.focus(); }
     return;
@@ -2771,13 +2971,112 @@ document.addEventListener('click', async ev => {
     if (S.containers) renderContainers(S.containers);
     return;
   }
-  if (act === 'vault-new') { openVaultForm(null); return; }
+  if (act === 'stack-action') {
+    if (!guardOperate() || !S.detail) return;
+    const sid = S.detail.id, stack = t.dataset.stack || '', action = t.dataset.act || 'restart';
+    const actName = { restart: '重启', start: '启动', stop: '停止' }[action] || action;
+    const ok = await confirmDialog({
+      title: `确认${actName}整个 Compose 栈？`,
+      message: `将对 <b>${esc(S.detail.name)}</b> 上 Compose 栈 <span class="mono">${esc(stack)}</span> 的全部容器执行 <span class="mono">${esc(action)}</span>，并逐台记入审计日志。`,
+      okText: `确认${actName}`, danger: action === 'stop',
+    });
+    if (!ok) return;
+    t.disabled = true;
+    try {
+      const res = await api(`/api/servers/${encodeURIComponent(sid)}/stacks/${encodeURIComponent(stack)}/action`, { method: 'POST', body: { action } });
+      const lines = (res.items || []).map(x => `${x.ok ? '✓' : '✗'} ${x.name}${x.ok ? ' → 已执行' : ' → 失败：' + (x.error || '')}`).join('\n');
+      outputModal(`栈 ${stack} · ${actName}结果（成功 ${res.ok_count}/${res.total}）`, lines || '（无结果）', res.ok_count === res.total);
+      await loadContainers(S.detail, true);
+    } catch (e) { toast(e.message, 'err'); }
+    t.disabled = false;
+    return;
+  }
+  if (act === 'batch-containers') {
+    if (!guardOperate()) return;
+    openBatchContainersModal();
+    return;
+  }
+  if (act === 'copy-text') {
+    const ok = await copyText(t.dataset.text || '');
+    toast(ok ? '已复制到剪贴板' : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+    return;
+  }
+  if (act === 'token-copy') {
+    if (!S._newToken) { toast('没有可复制的令牌', 'err'); return; }
+    const ok = await copyText(S._newToken);
+    toast(ok ? '令牌已复制到剪贴板' : '复制失败，请手动选中复制', ok ? 'ok' : 'err');
+    return;
+  }
+  if (act === 'token-revoke') {
+    if (!guardOperate()) return;
+    const tid = Number(t.dataset.id), name = t.dataset.name || ('#' + tid);
+    const ok = await confirmDialog({ title: '吊销 API Token？', message: `令牌 <b>${esc(name)}</b> 将立即失效，使用它的脚本和集成会收到 401。`, okText: '确认吊销', danger: true });
+    if (!ok) return;
+    try { await api(`/api/tokens/${tid}`, { method: 'DELETE' }); toast('令牌已吊销', 'ok'); await reloadTeamPage(); } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'team-add') {
+    if (!guardAdmin()) return;
+    openModal({
+      title: '新增成员账号',
+      html: `<form id="team-add-form" class="set-form">
+        <div class="field"><label for="ta-username">用户名（2-32 位字母 / 数字 / 下划线 / 点 / 连字符）</label><input id="ta-username" autocomplete="off" required minlength="2" maxlength="32"></div>
+        <div class="field"><label for="ta-password">初始密码（至少 8 位）</label><input id="ta-password" type="password" autocomplete="new-password" required minlength="8"></div>
+        <div class="field"><label for="ta-role">角色</label><select id="ta-role"><option value="viewer">只读访客 — 仅查看</option><option value="operator" selected>运维员 — 可执行运维操作</option><option value="admin">管理员 — 全部权限</option></select></div>
+      </form>`,
+      foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit" form="team-add-form" id="ta-submit">创建成员</button>`,
+    });
+    const f = $('#team-add-form');
+    if (f) f.addEventListener('submit', async ev => {
+      ev.preventDefault(); const btn = $('#ta-submit'); if (btn) btn.disabled = true;
+      try {
+        await api('/api/users', { method: 'POST', body: { username: $('#ta-username').value.trim(), password: $('#ta-password').value, role: $('#ta-role').value } });
+        closeModal(); toast('成员已创建', 'ok'); await reloadTeamPage();
+      } catch (e) { toast(e.message, 'err'); if (btn) btn.disabled = false; }
+    });
+    return;
+  }
+  if (act === 'team-reset-pw') {
+    if (!guardAdmin()) return;
+    const uid = Number(t.dataset.id), name = t.dataset.name || ('#' + uid);
+    openModal({
+      title: `重置密码 · ${name}`,
+      html: `<form id="team-pw-form" class="set-form"><div class="field"><label for="tp-password">新密码（至少 8 位）</label><input id="tp-password" type="password" autocomplete="new-password" required minlength="8"></div><div class="text-note">重置后该成员所有已登录会话会立即失效，现有 API Token 不受影响。</div></form>`,
+      foot: `<button class="btn" data-action="close-modal">取消</button><button class="btn primary" type="submit" form="team-pw-form" id="tp-submit">重置密码</button>`,
+    });
+    const f = $('#team-pw-form');
+    if (f) f.addEventListener('submit', async ev => {
+      ev.preventDefault(); const btn = $('#tp-submit'); if (btn) btn.disabled = true;
+      try { await api(`/api/users/${uid}`, { method: 'PUT', body: { password: $('#tp-password').value } }); closeModal(); toast('密码已重置', 'ok'); }
+      catch (e) { toast(e.message, 'err'); if (btn) btn.disabled = false; }
+    });
+    return;
+  }
+  if (act === 'team-toggle') {
+    if (!guardAdmin()) return;
+    const uid = Number(t.dataset.id), name = t.dataset.name || ('#' + uid), active = t.dataset.active === '1';
+    const ok = await confirmDialog({ title: active ? '停用成员？' : '启用成员？', message: active ? `停用 <b>${esc(name)}</b> 后其会话立即失效且无法登录，已有 API Token 也会失效。` : `重新启用 <b>${esc(name)}</b> 后该成员可恢复登录。`, okText: active ? '确认停用' : '确认启用', danger: active });
+    if (!ok) return;
+    try { await api(`/api/users/${uid}`, { method: 'PUT', body: { active: !active } }); toast(active ? '成员已停用' : '成员已启用', 'ok'); await reloadTeamPage(); } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'team-delete') {
+    if (!guardAdmin()) return;
+    const uid = Number(t.dataset.id), name = t.dataset.name || ('#' + uid);
+    const ok = await confirmDialog({ title: '删除成员账号？', message: `将永久删除 <b>${esc(name)}</b> 及其全部会话与 API Token，操作会记入审计日志。`, okText: '确认删除', danger: true });
+    if (!ok) return;
+    try { await api(`/api/users/${uid}`, { method: 'DELETE' }); toast('成员已删除', 'ok'); await reloadTeamPage(); } catch (e) { toast(e.message, 'err'); }
+    return;
+  }
+  if (act === 'vault-new') { if (!guardAdmin()) return; openVaultForm(null); return; }
   if (act === 'vault-edit') {
+    if (!guardAdmin()) return;
     const it = ((S.vault && S.vault.items) || []).find(x => x.id === Number(t.dataset.id));
     if (it) openVaultForm(it);
     return;
   }
   if (act === 'vault-delete') {
+    if (!guardAdmin()) return;
     const id = Number(t.dataset.id);
     const it = ((S.vault && S.vault.items) || []).find(x => x.id === id);
     if (!it) return;
@@ -2801,6 +3100,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'vault-reveal') {
+    if (!guardAdmin()) return;
     const id = Number(t.dataset.id);
     if (S.vaultSecrets[id]) { delete S.vaultSecrets[id]; refreshVaultList(); return; }
     t.disabled = true;
@@ -2813,6 +3113,7 @@ document.addEventListener('click', async ev => {
     return;
   }
   if (act === 'vault-copy') {
+    if (!guardAdmin()) return;
     const id = Number(t.dataset.id);
     const field = t.dataset.field === 'username' ? 'username' : 'password';
     try {

@@ -20,6 +20,14 @@ ID_PAT = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 UNIT_PAT = r"^[A-Za-z0-9@_.:\-]+$"
 
 
+def is_monitored(svc: dict) -> bool:
+    """服务是否配置了可执行的监控/探针（http 需要 health_url；tcp/ping/dns/push 默认启用）。"""
+    kind = svc.get("type") or "http"
+    if kind == "http":
+        return bool(svc.get("health_url"))
+    return kind in ("tcp", "ping", "dns", "push")
+
+
 def _clean_error(e: ValidationError, prefix: str = "") -> ValueError:
     parts = []
     for err in e.errors():
@@ -163,6 +171,17 @@ class ServiceModel(Loose):
     icon: str = ""
     order: int = 0
     tags: list[str] = Field(default_factory=list)
+    # 监控类型与高级参数（http 兼容旧配置；tcp/ping/dns/push 主动/被动探针）
+    type: Literal["http", "tcp", "ping", "dns", "push"] = "http"
+    method: Literal["GET", "HEAD", "POST"] = "GET"
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str = ""
+    expect_json: dict[str, Any] = Field(default_factory=dict)
+    target_host: str = ""
+    port: int | None = None
+    record: Literal["A", "AAAA"] = "A"
+    push_token: str = ""
+    grace_minutes: int = Field(5, ge=1, le=1440)
 
     @model_validator(mode="before")
     @classmethod
@@ -188,6 +207,35 @@ class ServiceModel(Loose):
             d["order"] = int(d.get("order", 0) or 0)
         except (TypeError, ValueError):
             raise ValueError("order 必须是整数")
+        kind = str(d.get("type") or "http").strip().lower()
+        if kind == "icmp":
+            kind = "ping"
+        d["type"] = kind
+        d["method"] = str(d.get("method") or "GET").strip().upper()
+        hdrs = d.get("headers") or {}
+        if not isinstance(hdrs, dict):
+            raise ValueError("headers 必须是映射")
+        d["headers"] = {str(k): str(v) for k, v in hdrs.items()}
+        d["body"] = str(d.get("body") or "")
+        ej = d.get("expect_json") or {}
+        if not isinstance(ej, dict):
+            raise ValueError("expect_json 必须是 路径→期望值 映射")
+        d["expect_json"] = ej
+        d["target_host"] = str(d.get("target_host") or "").strip()
+        pv = d.get("port")
+        if pv in ("", None):
+            d["port"] = None
+        else:
+            try:
+                d["port"] = int(pv)
+            except (TypeError, ValueError):
+                raise ValueError("port 必须是 1-65535 的整数")
+        d["record"] = str(d.get("record") or "A").strip().upper()
+        d["push_token"] = str(d.get("push_token") or "").strip()
+        try:
+            d["grace_minutes"] = int(d.get("grace_minutes", 5) or 5)
+        except (TypeError, ValueError):
+            raise ValueError("grace_minutes 必须是 1-1440 的整数")
         pub = d.get("public", False)
         d["public"] = pub if isinstance(pub, bool) else str(pub).strip().lower() in ("1", "true", "yes", "on")
         try:
@@ -211,6 +259,20 @@ class ServiceModel(Loose):
         if v and not v.startswith(("http://", "https://")):
             raise ValueError("health_url 必须是 http(s) 地址")
         return v
+
+    @model_validator(mode="after")
+    def _check_type(self) -> "ServiceModel":
+        if self.type == "http":
+            pass  # 允许只登记展示的服务（无 health_url 时不参与主动探测，由显式 HTTP 监控按需配置）
+        elif self.type in ("tcp", "ping", "dns"):
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9.:_-]{0,252}$", self.target_host or ""):
+                raise ValueError(f"type={self.type} 需要合法的 target_host（域名或 IP）")
+            if self.type == "tcp" and (self.port is None or not (1 <= self.port <= 65535)):
+                raise ValueError("type=tcp 需要 port（1-65535）")
+        elif self.type == "push":
+            if not re.match(r"^[A-Za-z0-9_-]{8,64}$", self.push_token or ""):
+                raise ValueError("type=push 需要 8-64 位 push_token（字母/数字/下划线/连字符）")
+        return self
 
 
 class QuickCommandModel(BaseModel):
@@ -314,7 +376,7 @@ class ServerModel(Loose):
 
 class AlertModel(BaseModel):
     id: str = Field(pattern=ID_PAT)
-    metric: Literal["cpu", "mem_pct", "disk_pct", "load1", "load5", "load15"]
+    metric: Literal["cpu", "mem_pct", "disk_pct", "swap_pct", "load1", "load5", "load15", "net_rx_bps", "net_tx_bps"]
     threshold: float = Field(..., gt=0)
     sustain: int = Field(120, ge=0, le=86400)
     level: Literal["warning", "critical"] = "warning"
@@ -363,6 +425,7 @@ DEFAULT_ALERTS: list[dict] = [
     {"id": "mem-high", "metric": "mem_pct", "threshold": 90, "sustain": 180, "level": "warning", "label": "内存使用率过高", "servers": ["*"], "enabled": True},
     {"id": "disk-high", "metric": "disk_pct", "threshold": 85, "sustain": 300, "level": "warning", "label": "磁盘使用率过高", "servers": ["*"], "enabled": True},
     {"id": "load1-high", "metric": "load1", "threshold": 8, "sustain": 300, "level": "warning", "label": "1 分钟平均负载过高", "servers": ["*"], "enabled": True},
+    {"id": "swap-high", "metric": "swap_pct", "threshold": 85, "sustain": 300, "level": "warning", "label": "Swap 使用率过高", "servers": ["*"], "enabled": True},
 ]
 
 

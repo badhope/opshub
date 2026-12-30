@@ -11,6 +11,7 @@ import time
 import httpx
 
 import db
+import facts
 import inventory
 import metrics
 import notify
@@ -20,12 +21,24 @@ METRICS_INTERVAL = 20
 HEALTH_INTERVAL = 40
 CERT_INTERVAL = 6 * 3600
 CLEANUP_INTERVAL = 6 * 3600
+FACTS_INTERVAL = 6 * 3600
 TASK_INTERVAL = 30
 SERVER_FAIL_THRESHOLD = 2   # 连续采集失败达到该次数才判定离线，过滤瞬时抖动
 SERVER_OK_THRESHOLD = 2     # 离线后连续成功达到该次数才恢复在线
 logger = logging.getLogger("opshub.collector")
 METRIC_LABELS = {"cpu": "CPU 使用率", "mem_pct": "内存使用率", "disk_pct": "磁盘使用率",
-                 "load1": "1 分钟平均负载", "load5": "5 分钟平均负载", "load15": "15 分钟平均负载"}
+                 "swap_pct": "Swap 使用率", "load1": "1 分钟平均负载", "load5": "5 分钟平均负载",
+                 "load15": "15 分钟平均负载", "net_rx_bps": "网络下行速率", "net_tx_bps": "网络上行速率"}
+
+
+def fmt_metric_value(metric: str, val: float, unit: str = "") -> str:
+    if metric in ("net_rx_bps", "net_tx_bps"):
+        if val >= 1024 * 1024:
+            return f"{val / 1024 / 1024:.1f} MB/s"
+        if val >= 1024:
+            return f"{val / 1024:.1f} KB/s"
+        return f"{val:.0f} B/s"
+    return f"{val:.1f}{unit}"
 
 
 class Collector:
@@ -36,6 +49,7 @@ class Collector:
         self.latest: dict[str, dict] = {}
         self.health: dict[str, dict] = {}
         self.certs: dict[str, dict] = {}
+        self.facts: dict[str, dict] = {}
         self.alert_states: dict[tuple[str, str], dict] = {}
         self._fail_streak: dict[str, int] = {}
         self._ok_streak: dict[str, int] = {}
@@ -71,6 +85,7 @@ class Collector:
                 pass
         for row in db.q("SELECT * FROM alert_state"):
             self.alert_states[(row["rule_id"], row["server_id"])] = dict(row)
+        self.facts = db.facts_all()
 
     # ---------- 事件（带短窗口去重，避免重启/抖动刷屏） ----------
     def _record_incident(self, level: str, kind: str, message: str, ts: int,
@@ -159,13 +174,18 @@ class Collector:
         data["ts"] = now
         data["latency_ms"] = res.ms
         data["server_id"] = sid
+        rx_bps, tx_bps = metrics.compute_rates(self.latest.get(sid), data, now)
+        data["net_rx_bps"] = rx_bps
+        data["net_tx_bps"] = tx_bps
         db.ex(
             "INSERT OR REPLACE INTO metrics(server_id, ts, cpu, mem_pct, mem_total_kb, mem_used_kb, disk_pct, "
-            "disk_total_kb, disk_used_kb, load1, load5, load15, uptime_s, latency_ms, hostname, os, kernel, cores) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "disk_total_kb, disk_used_kb, load1, load5, load15, uptime_s, latency_ms, hostname, os, kernel, cores, "
+            "swap_pct, net_rx_bytes, net_tx_bytes, net_rx_bps, net_tx_bps) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (sid, now, data["cpu"], data["mem_pct"], data["mem_total_kb"], data["mem_used_kb"], data["disk_pct"],
              data["disk_total_kb"], data["disk_used_kb"], data["load1"], data["load5"], data["load15"],
-             data["uptime_s"], data["latency_ms"], data["hostname"], data["os"], data["kernel"], data["cores"]),
+             data["uptime_s"], data["latency_ms"], data["hostname"], data["os"], data["kernel"], data["cores"],
+             data.get("swap_pct"), data.get("net_rx_bytes"), data.get("net_tx_bytes"), rx_bps, tx_bps),
         )
         for u in data["units"]:
             db.ex(
@@ -226,7 +246,9 @@ class Collector:
             threshold = float(rule["threshold"])
             sustain = int(rule.get("sustain", 120))
             label = rule.get("label") or METRIC_LABELS.get(metric, metric)
-            unit = "%" if metric in ("cpu", "mem_pct", "disk_pct") else ""
+            unit = "%" if metric in ("cpu", "mem_pct", "disk_pct", "swap_pct") else ""
+            val_txt = fmt_metric_value(metric, float(val), unit)
+            thr_txt = fmt_metric_value(metric, threshold, unit)
             key = (rule["id"], sid)
             st = dict(self.alert_states.get(key) or {"rule_id": rule["id"], "server_id": sid, "active": 0,
                                                      "above_since": None, "active_since": None, "last_value": None, "last_ts": None})
@@ -239,7 +261,7 @@ class Collector:
                         st["active"] = 1
                         st["active_since"] = now
                         self.emit(str(rule.get("level") or "warning"), "resource_alert",
-                                  f"资源告警：{server['name']} {label} {val:.1f}{unit}（阈值 {threshold:g}{unit}，持续 {max(0, held)} 秒）",
+                                  f"资源告警：{server['name']} {label} {val_txt}（阈值 {thr_txt}，持续 {max(0, held)} 秒）",
                                   server_id=sid, dedupe=300, rule_id=rule["id"], threshold=threshold, unit=unit,
                                   value=round(float(val), 2), incident_title=f"{server['name']} · {label}")
             else:
@@ -248,7 +270,7 @@ class Collector:
                     st["above_since"] = None
                     st["active_since"] = None
                     self.emit("info", "resource_recovered",
-                              f"资源恢复：{server['name']} {label} 回落至 {val:.1f}{unit}（阈值 {threshold:g}{unit}）",
+                              f"资源恢复：{server['name']} {label} 回落至 {val_txt}（阈值 {thr_txt}）",
                               server_id=sid, dedupe=300, rule_id=rule["id"], threshold=threshold, unit=unit,
                               value=round(float(val), 2))
                 else:
@@ -284,18 +306,23 @@ class Collector:
         if server:
             await self.collect_server(server)
             for srv, svc in self.inv.services():
-                if srv["id"] == sid and svc.get("health_url"):
+                if srv["id"] == sid and inventory.is_monitored(svc):
                     await self.check_service(server, svc)
 
-    # ---------- 服务健康检查 ----------
-    async def _probe_service(self, svc: dict, url: str) -> tuple[bool, int | None, int, str]:
+    # ---------- 服务健康检查（HTTP 高级 / TCP / Ping / DNS / Push 心跳） ----------
+    async def _probe_http(self, svc: dict) -> tuple[bool, int | None, int, str]:
         assert self._client is not None
         t0 = time.monotonic()
         code = None
         detail = ""
         ok = False
+        url = svc.get("health_url") or ""
+        method = str(svc.get("method") or "GET").upper()
+        headers = svc.get("headers") or {}
+        body = svc.get("body") or ""
         try:
-            r = await self._client.get(url)
+            r = await self._client.request(method, url, headers=headers or None,
+                                           content=body.encode("utf-8") if body else None, timeout=8.0)
             ms = int((time.monotonic() - t0) * 1000)
             code = r.status_code
             codes = svc.get("expect_status") or list(range(200, 400))
@@ -305,6 +332,28 @@ class Collector:
             if ok and needle and needle not in r.text[:65536]:
                 ok = False
                 detail = f"HTTP {code}，返回内容不匹配"
+            ej = svc.get("expect_json") or {}
+            if ok and ej:
+                try:
+                    obj = r.json()
+                except Exception:
+                    ok = False
+                    detail = f"HTTP {code}，响应不是 JSON"
+                else:
+                    for path, expected in ej.items():
+                        val: object = obj
+                        for part in str(path).split("."):
+                            if isinstance(val, dict):
+                                val = val.get(part)
+                            elif isinstance(val, list) and part.isdigit() and int(part) < len(val):
+                                val = val[int(part)]
+                            else:
+                                val = None
+                                break
+                        if str(val) != str(expected):
+                            ok = False
+                            detail = f"HTTP {code}，JSON {path} 不匹配（{val!r}）"
+                            break
         except httpx.TimeoutException:
             ms = int((time.monotonic() - t0) * 1000)
             detail = "请求超时"
@@ -313,18 +362,98 @@ class Collector:
             detail = f"{type(e).__name__}: {str(e)[:100]}"
         return ok, code, ms, detail
 
-    async def check_service(self, server: dict, svc: dict) -> None:
+    async def _probe_tcp(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        host, port = str(svc.get("target_host") or ""), int(svc.get("port") or 0)
+        t0 = time.monotonic()
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=5.0)
+            ms = int((time.monotonic() - t0) * 1000)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return True, None, ms, f"TCP {host}:{port} 连接成功"
+        except asyncio.TimeoutError:
+            return False, None, int((time.monotonic() - t0) * 1000), "TCP 连接超时"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"TCP 连接失败：{type(e).__name__}"
+
+    async def _probe_ping(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        host = str(svc.get("target_host") or "")
+        t0 = time.monotonic()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ping", "-c", "1", "-W", "2", host,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=4.0)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return False, None, int((time.monotonic() - t0) * 1000), "ICMP 超时"
+            ms = int((time.monotonic() - t0) * 1000)
+            ok = proc.returncode == 0
+            return ok, None, ms, "ICMP 可达" if ok else "ICMP 不可达"
+        except FileNotFoundError:
+            return False, None, int((time.monotonic() - t0) * 1000), "系统未安装 ping 命令"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"ICMP 失败：{type(e).__name__}"
+
+    async def _probe_dns(self, svc: dict) -> tuple[bool, int | None, int, str]:
+        host = str(svc.get("target_host") or "")
+        record = str(svc.get("record") or "A").upper()
+        family = socket.AF_INET6 if record == "AAAA" else socket.AF_INET
+        t0 = time.monotonic()
+        try:
+            loop = asyncio.get_running_loop()
+            infos = await asyncio.wait_for(loop.getaddrinfo(host, None, family=family, type=socket.SOCK_STREAM), timeout=5.0)
+            ms = int((time.monotonic() - t0) * 1000)
+            addrs = sorted({str(info[4][0]) for info in infos})
+            needle = str(svc.get("expect_contains") or "").strip()
+            ok = bool(addrs) and (not needle or any(needle in a for a in addrs))
+            detail = f"{record} 解析：" + ", ".join(addrs[:3]) if addrs else "DNS 无记录"
+            if addrs and needle and not ok:
+                detail += f"（未包含 {needle}）"
+            return ok, None, ms, detail
+        except asyncio.TimeoutError:
+            return False, None, int((time.monotonic() - t0) * 1000), "DNS 解析超时"
+        except Exception as e:
+            return False, None, int((time.monotonic() - t0) * 1000), f"DNS 解析失败：{type(e).__name__}"
+
+    async def _probe_service(self, server: dict, svc: dict) -> tuple[bool, int | None, int, str]:
+        kind = str(svc.get("type") or "http")
+        if kind == "http":
+            return await self._probe_http(svc)
+        if kind == "tcp":
+            return await self._probe_tcp(svc)
+        if kind == "ping":
+            return await self._probe_ping(svc)
+        if kind == "dns":
+            return await self._probe_dns(svc)
+        return False, None, 0, f"不支持的监控类型：{kind}"
+
+    def record_push(self, server: dict, svc: dict) -> dict:
+        """接收外部 Push 心跳：立即记录成功并恢复事件，后续超过 grace_minutes 无心跳由检查器判离线。"""
         key = self.inv.service_key(server["id"], svc["id"])
-        url = svc.get("health_url")
-        if not url:
-            return
-        retries = max(0, min(5, int(svc.get("retries", 1))))
-        ok, code, ms, detail = False, None, 0, ""
-        for attempt in range(retries + 1):
-            ok, code, ms, detail = await self._probe_service(svc, url)
-            if ok or attempt >= retries:
-                break
-            await asyncio.sleep(0.6)
+        now = int(time.time())
+        prev = self.health.get(key)
+        db.kv_set(f"push_ts:{key}", str(now))
+        h = {"ok": True, "status_code": None, "latency_ms": 0, "detail": "收到心跳推送", "ts": now}
+        self.health[key] = h
+        db.ex(
+            "INSERT OR REPLACE INTO service_checks(service_key, ts, ok, status_code, latency_ms, detail) VALUES(?,?,?,?,?,?)",
+            (key, now, 1, None, 0, "收到心跳推送"),
+        )
+        if prev is not None and not prev.get("ok"):
+            self.emit("info", "service_up", f"服务恢复：{svc['name']}", server_id=server["id"], service_key=key)
+        return h
+
+    def _record_service_result(self, server: dict, svc: dict, key: str, ok: bool, code: int | None,
+                               ms: int, detail: str) -> None:
         now = int(time.time())
         prev = self.health.get(key)
         self.health[key] = {"ok": ok, "status_code": code, "latency_ms": ms, "detail": detail, "ts": now}
@@ -341,10 +470,33 @@ class Collector:
             self.emit("critical", "service_down", f"服务异常：{svc['name']}（{detail}）", server_id=server["id"],
                       service_key=key)
 
+    async def check_service(self, server: dict, svc: dict) -> None:
+        key = self.inv.service_key(server["id"], svc["id"])
+        if str(svc.get("type") or "http") == "push":
+            now = int(time.time())
+            last = int(db.kv_get(f"push_ts:{key}", "0") or 0)
+            grace_min = max(1, min(1440, int(svc.get("grace_minutes") or 5)))
+            if not last:
+                ok, detail = False, "尚未收到心跳推送"
+            elif now - last > grace_min * 60:
+                ok, detail = False, f"超过 {grace_min} 分钟未收到心跳"
+            else:
+                ok, detail = True, "收到心跳"
+            self._record_service_result(server, svc, key, ok, None, 0, detail)
+            return
+        retries = max(0, min(5, int(svc.get("retries", 1))))
+        ok, code, ms, detail = False, None, 0, ""
+        for attempt in range(retries + 1):
+            ok, code, ms, detail = await self._probe_service(server, svc)
+            if ok or attempt >= retries:
+                break
+            await asyncio.sleep(0.6)
+        self._record_service_result(server, svc, key, ok, code, ms, detail)
+
     async def check_health(self) -> None:
         if self._client is None:
             return
-        pairs = [(s, svc) for s, svc in self.inv.services() if svc.get("health_url")]
+        pairs = [(s, svc) for s, svc in self.inv.services() if inventory.is_monitored(svc)]
         await asyncio.gather(*(self.check_service(s, svc) for s, svc in pairs), return_exceptions=True)
 
     # ---------- 证书 ----------
@@ -418,6 +570,62 @@ class Collector:
                 logger.warning("cleanup loop: %s", e)
             await asyncio.sleep(CLEANUP_INTERVAL)
 
+    # ---------- 服务器事实（待更新软件包 / 重启提醒） ----------
+    def _emit_fact_alerts(self, server: dict, old: dict, new: dict) -> None:
+        """软件包更新与重启提醒：进入状态时发一次事件，解除后自动闭环。"""
+        sid, name = server["id"], server["name"]
+        was_reboot = bool(old.get("reboot_required")) if old else False
+        now_reboot = bool(new.get("reboot_required"))
+        if now_reboot and not was_reboot:
+            self.emit("warning", "resource_alert", f"服务器提醒：{name} 需要重启以完成系统更新",
+                      server_id=sid, dedupe=43200, rule_id="fact-reboot", dedupe_key=f"fact:reboot:{sid}",
+                      value=1, incident_title=f"{name} · 需要重启")
+        elif was_reboot and not now_reboot:
+            self.emit("info", "resource_recovered", f"重启提醒解除：{name} 已不再需要重启",
+                      server_id=sid, dedupe=300, rule_id="fact-reboot", dedupe_key=f"fact:reboot:{sid}", value=0)
+        old_n = old.get("pending_updates") if old else None
+        new_n = new.get("pending_updates")
+        if new_n is None:
+            return
+        if old_n == 0 and new_n > 0:
+            self.emit("warning", "resource_alert", f"更新提醒：{name} 有 {new_n} 个可更新软件包（{new.get('pkg_manager') or '未知包管理器'}）",
+                      server_id=sid, dedupe=43200, rule_id="fact-updates", dedupe_key=f"fact:updates:{sid}",
+                      value=float(new_n), unit="个", incident_title=f"{name} · 可更新软件包")
+        elif old_n is not None and old_n > 0 and new_n == 0:
+            self.emit("info", "resource_recovered", f"更新提醒解除：{name} 的待更新软件包已清零",
+                      server_id=sid, dedupe=300, rule_id="fact-updates", dedupe_key=f"fact:updates:{sid}", value=0)
+        elif old_n is not None and old_n > 0 and new_n > old_n:
+            # 待更新数量增加时刷新当前告警的数值，不重复发通知
+            self._record_incident("warning", "resource_alert", f"更新提醒：{name} 有 {new_n} 个可更新软件包（{new.get('pkg_manager') or '未知包管理器'}）",
+                                  int(time.time()), sid, None, f"fact:updates:{sid}", rule_id="fact-updates",
+                                  unit="个", value=float(new_n), title=f"{name} · 可更新软件包")
+
+    async def check_facts(self) -> None:
+        servers = self.inv.servers()
+        async def one(s: dict) -> None:
+            old = dict(self.facts.get(s["id"]) or {})
+            try:
+                data = await facts.inspect(s)
+                db.facts_set(s["id"], data["ts"], data.get("pending_updates"), bool(data.get("reboot_required")),
+                             data.get("pkg_manager", ""), data.get("error", ""))
+                self.facts[s["id"]] = dict(data, server_id=s["id"])
+                self._emit_fact_alerts(s, old, data)
+            except Exception as e:
+                now = int(time.time())
+                old = self.facts.get(s["id"]) or {}
+                db.facts_set(s["id"], now, old.get("pending_updates"), bool(old.get("reboot_required")),
+                             old.get("pkg_manager", ""), str(getattr(e, "detail", e))[:200])
+                self.facts[s["id"]] = dict(old, ts=now, error=str(getattr(e, "detail", e))[:200])
+        await asyncio.gather(*(one(s) for s in servers), return_exceptions=True)
+
+    async def _facts_loop(self) -> None:
+        while True:
+            try:
+                await self.check_facts()
+            except Exception as e:
+                logger.warning("facts loop: %s", e)
+            await asyncio.sleep(FACTS_INTERVAL)
+
     # ---------- 定时巡检 / 备份任务中心 ----------
     async def _task_loop(self) -> None:
         while True:
@@ -479,6 +687,7 @@ class Collector:
             asyncio.create_task(self._health_loop()),
             asyncio.create_task(self._cert_loop()),
             asyncio.create_task(self._cleanup_loop()),
+            asyncio.create_task(self._facts_loop()),
             asyncio.create_task(self._task_loop()),
         ]
 

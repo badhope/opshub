@@ -21,6 +21,8 @@ s2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6; exit}' /proc/stat 2>/dev
 awk -v a="$s1" -v b="$s2" 'BEGIN{split(a,x," ");split(b,y," ");dt=y[1]-x[1];di=y[2]-x[2]; if(dt<=0) printf "cpu_pct=0\n"; else printf "cpu_pct=%.1f\n", (dt-di)*100/dt}'
 awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{if(a=="") a=f+b+c; if(t>0) printf "mem_pct=%.1f\nmem_total_kb=%d\nmem_used_kb=%d\n", (t-a)*100/t, t, t-a}' /proc/meminfo
 df -Pk / 2>/dev/null | awk 'NR==2{gsub("%","",$5); printf "disk_pct=%s\ndisk_total_kb=%s\ndisk_used_kb=%s\n", $5, $2, $3}'
+awk '/^SwapTotal:/{t=$2} /^SwapFree:/{f=$2} END{if(t>0) printf "swap_pct=%.1f\n", (t-f)*100/t; else printf "swap_pct=0\n"}' /proc/meminfo
+awk 'NR>2{name=$1; sub(":", "", name); if(name!="lo"){rx+=$2; tx+=$10}} END{printf "net_rx_bytes=%.0f\nnet_tx_bytes=%.0f\n", rx, tx}' /proc/net/dev
 for u in __UNITS_SYSTEM__; do
   st=$(systemctl is-active "$u" 2>/dev/null)
   printf 'unit:system:%s=%s\n' "$u" "${st:-unknown}"
@@ -91,5 +93,22 @@ def parse_metrics(stdout: str) -> dict:
         "disk_pct": _to_float(kv.get("disk_pct")),
         "disk_total_kb": _to_int(kv.get("disk_total_kb")),
         "disk_used_kb": _to_int(kv.get("disk_used_kb")),
+        "swap_pct": _to_float(kv.get("swap_pct")),
+        "net_rx_bytes": _to_int(kv.get("net_rx_bytes")),
+        "net_tx_bytes": _to_int(kv.get("net_tx_bytes")),
         "units": units,
     }
+
+def compute_rates(prev: dict | None, data: dict, now: int) -> tuple[float | None, float | None]:
+    """根据上一轮累计网卡字节数计算上下行速率（bytes/s）；计数器回落视为重启返回 None。"""
+    if not prev or not prev.get("ts") or int(prev["ts"]) >= now:
+        return None, None
+    dt = now - int(prev["ts"])
+    out = []
+    for key in ("net_rx_bytes", "net_tx_bytes"):
+        cur, old = data.get(key), prev.get(key)
+        if cur is None or old is None or int(cur) < int(old):
+            out.append(None)
+        else:
+            out.append(round((int(cur) - int(old)) / dt, 1))
+    return out[0], out[1]

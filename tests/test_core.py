@@ -527,7 +527,7 @@ def test_inventory_alert_rules_and_service_extras(tmp_path):
     inv = inventory.Inventory(p)
     svc = inv.server("a")["services"][0]
     assert svc["public"] is True and svc["retries"] == 2
-    assert [r["id"] for r in inv.alert_rules()] == ["disk-critical", "cpu-high", "mem-high", "disk-high", "load1-high"]
+    assert [r["id"] for r in inv.alert_rules()] == ["disk-critical", "cpu-high", "mem-high", "disk-high", "load1-high", "swap-high"]
     p.write_text("alerts: []\nservers:\n  - id: a\n    host: 203.0.113.5\n", encoding="utf-8")
     assert inventory.Inventory(p).alert_rules() == []
     p.write_text(
@@ -761,8 +761,9 @@ def test_notify_email_smtp_and_more_payloads(monkeypatch):
 
 def test_db_rollup_incidents_and_metrics_points(fresh_db):
     import time
-    hour = (int(time.time()) // 3600) * 3600
-    now = hour + 60
+    day0 = (1800000000 // 86400) * 86400
+    hour = day0 + 3600
+    now = day0 + 7200
     for i, cpu in enumerate((10.0, 30.0)):
         db.ex("INSERT INTO metrics(server_id, ts, cpu, mem_pct, disk_pct, load1, uptime_s, latency_ms) VALUES(?,?,?,?,?,?,?,?)",
               ("s1", hour + 10 + i * 20, cpu, 40.0, 50.0, 1.0, 100, 20))
@@ -772,7 +773,7 @@ def test_db_rollup_incidents_and_metrics_points(fresh_db):
     assert res["hourly"] >= 2 and res["daily"] >= 1
     hr = {r["ts"]: r for r in db.q("SELECT * FROM metrics_rollup WHERE server_id='s1' AND bucket='hour'")}
     assert hr[hour]["samples"] == 2 and hr[hour]["cpu"] == 20.0
-    day = db.q1("SELECT * FROM metrics_rollup WHERE server_id='s1' AND bucket='day' AND ts=?", ((hour // 86400) * 86400,))
+    day = db.q1("SELECT * FROM metrics_rollup WHERE server_id='s1' AND bucket='day' AND ts=?", (day0,))
     assert day["samples"] == 3 and abs(day["cpu"] - (99 + 20 * 2) / 3) < 0.01
     raw_pts = db.metrics_points("s1", 1, now=now)
     assert raw_pts["source"] == "raw" and len(raw_pts["points"]) == 2
@@ -781,7 +782,7 @@ def test_db_rollup_incidents_and_metrics_points(fresh_db):
     dp = db.metrics_points("s1", 5000, now=now)
     assert dp["source"] == "day"
     # 旧原始数据：先降采样再清理，小时/天聚合保留
-    old = now - 20 * 86400
+    old = int(time.time()) - 20 * 86400
     db.ex("INSERT INTO metrics(server_id, ts, cpu, mem_pct, disk_pct, load1) VALUES(?,?,?,?,?,?)", ("s2", old, 12.0, 20.0, 30.0, 0.5))
     db.cleanup_old()
     assert db.q1("SELECT COUNT(*) AS c FROM metrics WHERE server_id='s2'")["c"] == 0
@@ -923,3 +924,222 @@ def test_collector_notification_suppression(tmp_path, fresh_db, monkeypatch):
     assert calls == []  # 静默时段按级别抑制 warning
     col._dispatch_notifications({"ts": now, "level": "critical", "kind": "server_down", "message": "x", "server_id": "s1", "service_key": None})
     assert calls == ["server_down"]  # critical 不受 warning 级静默影响
+
+
+def test_v119_service_types_and_facts_metrics(fresh_db):
+    import time as _t
+    p = Path(__file__).resolve().parent / "_inv119.yml"
+    p.write_text(
+        "servers:\n"
+        "  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+        "    services:\n"
+        "      - id: h1\n        name: H1\n        health_url: https://example.com/health\n        method: POST\n"
+        "        headers: {X-Test: '1'}\n        body: 'a=1'\n        expect_status: [200]\n"
+        "        expect_json: {ok: 'true'}\n"
+        "      - id: t1\n        name: TCP\n        type: tcp\n        target_host: 192.0.2.10\n        port: 443\n"
+        "      - id: p1\n        name: Ping\n        type: ping\n        target_host: 192.0.2.10\n"
+        "      - id: d1\n        name: DNS\n        type: dns\n        target_host: example.com\n"
+        "      - id: u1\n        name: Push\n        type: push\n        push_token: push_token_12345\n"
+        "      - id: plain\n        name: 仅登记\n",
+        encoding="utf-8",
+    )
+    try:
+        inv = inventory.Inventory(p)
+        svcs = {svc["id"]: svc for _, svc in inv.services()}
+        assert svcs["h1"]["method"] == "POST" and svcs["h1"]["expect_json"] == {"ok": "true"}
+        assert svcs["t1"]["type"] == "tcp" and svcs["t1"]["port"] == 443
+        assert all(inventory.is_monitored(svcs[k]) for k in ("h1", "t1", "p1", "d1", "u1"))
+        assert not inventory.is_monitored(svcs["plain"])
+    finally:
+        p.unlink(missing_ok=True)
+    with pytest.raises(ValueError):
+        _inv_bad = inventory.ServiceModel(id="x", name="x", type="tcp", target_host="example.com")
+        _ = _inv_bad
+    with pytest.raises(ValueError):
+        _inv_bad = inventory.ServiceModel(id="x", name="x", type="push", push_token="short")
+        _ = _inv_bad
+    assert metrics.compute_rates({"ts": 100, "net_rx_bytes": 500, "net_tx_bytes": 100},
+                                 {"net_rx_bytes": 900, "net_tx_bytes": 400}, 110) == (40.0, 30.0)
+    assert metrics.compute_rates({"ts": 100, "net_rx_bytes": 900, "net_tx_bytes": 100},
+                                 {"net_rx_bytes": 100, "net_tx_bytes": 400}, 110) == (None, 30.0)
+    data = metrics.parse_metrics("swap_pct=12.5\nnet_rx_bytes=1000\nnet_tx_bytes=2000\n")
+    assert data["swap_pct"] == 12.5 and data["net_rx_bytes"] == 1000 and data["net_tx_bytes"] == 2000
+    ts = int(_t.time())
+    db.facts_set("s1", ts, 5, True, "apt", "")
+    f = db.facts_get("s1")
+    assert f["pending_updates"] == 5 and f["reboot_required"] == 1 and "s1" in db.facts_all()
+
+
+def test_v119_collector_probes_and_stack_action(tmp_path, fresh_db, monkeypatch):
+    import time as _t
+    p = tmp_path / "inv.yml"
+    p.write_text("servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+                 "    services:\n      - id: u1\n        name: Push\n        type: push\n        push_token: push_token_12345\n",
+                 encoding="utf-8")
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    s = inv.server("s1")
+    svc = s["services"][0]
+
+    class FakeResp:
+        status_code = 200
+        text = '{"ok": true, "data": {"n": 3}}'
+        def json(self):
+            return {"ok": True, "data": {"n": 3}}
+
+    seen = {}
+    class FakeClient:
+        async def request(self, method, url, headers=None, content=None, timeout=8.0):
+            seen.update(method=method, url=url, headers=headers, content=content)
+            return FakeResp()
+
+    col._client = FakeClient()
+    http_svc = {"type": "http", "health_url": "https://example.com/health", "method": "post",
+                "headers": {"X-Test": "1"}, "body": "a=1", "expect_status": [200],
+                "expect_contains": '"ok"', "expect_json": {"data.n": "3"}}
+    ok, code, ms, detail = asyncio.run(col._probe_http(http_svc))
+    assert ok and code == 200 and seen["method"] == "POST" and seen["content"] == b"a=1"
+    assert seen["headers"] == {"X-Test": "1"}
+    http_svc["expect_json"] = {"data.n": "9"}
+    ok, code, ms, detail = asyncio.run(col._probe_http(http_svc))
+    assert not ok and "不匹配" in detail
+    ok, code, ms, detail = asyncio.run(col._probe_dns({"type": "dns", "target_host": "localhost", "record": "A"}))
+    assert ok and "127.0.0.1" in detail
+
+    # Push 心跳：未推送 → 失败；推送后 → 成功；超时 → 失败
+    asyncio.run(col.check_service(s, svc))
+    assert col.health["s1/u1"]["ok"] is False and "尚未收到" in col.health["s1/u1"]["detail"]
+    h = col.record_push(s, svc)
+    assert h["ok"] is True and db.kv_get("push_ts:s1/u1")
+    asyncio.run(col.check_service(s, svc))
+    assert col.health["s1/u1"]["ok"] is True
+    db.kv_set("push_ts:s1/u1", str(int(_t.time()) - 3600))
+    asyncio.run(col.check_service(s, svc))
+    assert col.health["s1/u1"]["ok"] is False and "未收到心跳" in col.health["s1/u1"]["detail"]
+
+    # Compose 栈动作：只操作对应 project 容器
+    async def fake_list(server):
+        return {"available": True, "containers": [
+            {"id": "a1", "name": "web", "compose_project": "app"},
+            {"id": "b2", "name": "db", "compose_project": "app"},
+            {"id": "c3", "name": "other", "compose_project": "other"},
+        ]}
+    calls = []
+    async def fake_action(server, cid, action):
+        calls.append((cid, action))
+        if cid == "b2":
+            raise containers.ContainerError(502, "boom")
+        return {"ok": True, "output": "done"}
+    monkeypatch.setattr(containers, "list_containers", fake_list)
+    monkeypatch.setattr(containers, "container_action", fake_action)
+    res = asyncio.run(containers.stack_action(s, "app", "restart"))
+    assert res["total"] == 2 and res["ok_count"] == 1 and calls == [("a1", "restart"), ("b2", "restart")]
+    assert res["items"][1]["ok"] is False
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.stack_action(s, "bad stack", "restart"))
+    with pytest.raises(containers.ContainerError):
+        asyncio.run(containers.stack_action(s, "missing", "restart"))
+
+
+def test_v119_rbac_users_tokens_and_push_route(tmp_path, fresh_db, monkeypatch):
+    import time as _t
+    from fastapi.testclient import TestClient
+    import app as app_mod
+    p = tmp_path / "inv.yml"
+    p.write_text("servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+                 "    services:\n      - id: u1\n        name: Push\n        type: push\n        push_token: push_token_12345\n",
+                 encoding="utf-8")
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    monkeypatch.setattr(app_mod, "inv", inv)
+    monkeypatch.setattr(app_mod, "coll", col)
+    monkeypatch.setattr(app_mod, "SECURE_COOKIES", False)
+    db.ex("INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,?,?)",
+          ("admin", auth.hash_password("admin-pass-123"), "admin", 1, int(_t.time())))
+    c = TestClient(app_mod.app)
+    r = c.post("/api/login", json={"username": "admin", "password": "admin-pass-123"})
+    assert r.status_code == 200 and r.json()["role"] == "admin"
+    me = c.get("/api/me").json()
+    assert me["role"] == "admin" and me["permissions"] == {"admin": True, "operate": True}
+    c.headers.update({"X-CSRF-Token": me["csrf_token"]})
+    r = c.post("/api/users", json={"username": "op1", "password": "operator-pass-1", "role": "operator"})
+    assert r.status_code == 200 and r.json()["user"]["role"] == "operator"
+    uid_op = r.json()["user"]["id"]
+    r = c.post("/api/users", json={"username": "vw1", "password": "viewer-pass-1", "role": "viewer"})
+    assert r.status_code == 200
+    uid_vw = r.json()["user"]["id"]
+    assert c.post("/api/users", json={"username": "vw1", "password": "viewer-pass-1", "role": "viewer"}).status_code == 400
+    # 最后管理员保护 / 不能删除自己
+    admin_id = me["user_id"]
+    assert c.put(f"/api/users/{admin_id}", json={"role": "viewer"}).status_code == 400
+    assert c.delete(f"/api/users/{admin_id}").status_code == 400
+
+    v = TestClient(app_mod.app)
+    r = v.post("/api/login", json={"username": "vw1", "password": "viewer-pass-1"})
+    assert r.status_code == 200 and r.json()["role"] == "viewer"
+    v.headers.update({"X-CSRF-Token": v.get("/api/me").json()["csrf_token"]})
+    assert v.get("/api/servers").status_code == 200
+    assert v.get("/api/users").status_code == 403
+    assert v.get("/api/vault").status_code == 403
+    assert v.post("/api/servers/s1/refresh").status_code == 403
+    assert v.post("/api/batch/containers/action", json={"items": [{"server_id": "s1", "cid": "a1", "action": "restart"}], "confirm": "RESTART"}).status_code == 403
+
+    o = TestClient(app_mod.app)
+    assert o.post("/api/login", json={"username": "op1", "password": "operator-pass-1"}).json()["role"] == "operator"
+    o.headers.update({"X-CSRF-Token": o.get("/api/me").json()["csrf_token"]})
+    assert o.get("/api/vault").status_code == 403
+    assert o.post("/api/servers/nope/refresh").status_code == 404
+    assert o.post("/api/batch/containers/action", json={"items": [{"server_id": "s1", "cid": "a1", "action": "restart"}], "confirm": "bad"}).status_code == 400
+    # 运维员可创建自己的 Token
+    r = o.post("/api/tokens", json={"name": "ci", "expires_days": 30})
+    assert r.status_code == 200 and r.json()["token"].startswith("opshub_")
+    raw_op = r.json()["token"]
+    tb = TestClient(app_mod.app)
+    tok_me = tb.get("/api/me", headers={"Authorization": f"Bearer {raw_op}"}).json()
+    assert tok_me["via_token"] is True and tok_me["role"] == "operator"
+    # Token 不能创建 Token；吊销后失效（无 Cookie 的独立客户端验证）
+    assert tb.post("/api/tokens", json={"name": "x"}, headers={"Authorization": f"Bearer {raw_op}"}).status_code == 403
+    tid = r.json()["token_info"]["id"]
+    assert o.delete(f"/api/tokens/{tid}").status_code == 200
+    assert tb.get("/api/me", headers={"Authorization": f"Bearer {raw_op}"}).status_code == 401
+    # 停用账号后无法登录、旧会话失效
+    assert c.put(f"/api/users/{uid_vw}", json={"active": False}).status_code == 200
+    assert v.get("/api/me").status_code == 401
+    assert TestClient(app_mod.app).post("/api/login", json={"username": "vw1", "password": "viewer-pass-1"}).status_code == 403
+    # Push 心跳公开端点
+    assert c.get("/api/push/unknown_token_123").status_code == 404
+    r = c.post("/api/push/push_token_12345")
+    assert r.status_code == 200 and r.text == "OK"
+    assert col.health["s1/u1"]["ok"] is True and db.kv_get("push_ts:s1/u1")
+    del uid_op
+
+
+def test_v119_fact_reminders_and_new_metric_alerts(tmp_path, fresh_db, monkeypatch):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "alerts:\n"
+        "  - {id: swap-test, metric: swap_pct, threshold: 80, sustain: 0, level: warning}\n"
+        "  - {id: net-test, metric: net_rx_bps, threshold: 1024, sustain: 0, level: warning}\n"
+        "servers:\n  - id: s1\n    name: 节点一\n    host: 192.0.2.10\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    calls = []
+    def fake_emit(*args, **kwargs):
+        calls.append((args, kwargs))
+    monkeypatch.setattr(col, "emit", fake_emit)
+    col.evaluate_alerts(inv.server("s1"), {"swap_pct": 91.5, "net_rx_bps": 2048.0})
+    msgs = [c[0][2] for c in calls if c[0][1] == "resource_alert"]
+    assert any("Swap 使用率" in m and "91.5%" in m for m in msgs)
+    assert any("网络下行速率" in m and "2.0 KB/s" in m for m in msgs)
+    calls.clear()
+    col._emit_fact_alerts(inv.server("s1"), {"pending_updates": 0, "reboot_required": False},
+                          {"pending_updates": 4, "reboot_required": True, "pkg_manager": "apt"})
+    kinds = [(c[0][1], c[1].get("rule_id")) for c in calls]
+    assert ("resource_alert", "fact-reboot") in kinds and ("resource_alert", "fact-updates") in kinds
+    calls.clear()
+    col._emit_fact_alerts(inv.server("s1"), {"pending_updates": 4, "reboot_required": True},
+                          {"pending_updates": 0, "reboot_required": False, "pkg_manager": "apt"})
+    kinds = [(c[0][1], c[1].get("rule_id")) for c in calls]
+    assert ("resource_recovered", "fact-reboot") in kinds and ("resource_recovered", "fact-updates") in kinds

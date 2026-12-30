@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
 
@@ -13,6 +14,10 @@ import db
 SESSION_COOKIE = "opshub_sid"
 SESSION_TTL = 12 * 3600
 SESSION_TTL_REMEMBER = 7 * 86400
+ROLES = ("admin", "operator", "viewer")
+ROLE_LABELS = {"admin": "管理员", "operator": "运维员", "viewer": "只读访客"}
+USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,31}$")
+API_TOKEN_PREFIX = "opshub_"
 
 _login_failures: dict[str, list[float]] = {}
 _hasher = argon2.PasswordHasher()
@@ -116,12 +121,14 @@ def get_session(token: str | None) -> dict | None:
     if not token:
         return None
     row = db.q1(
-        "SELECT s.token_hash, s.csrf_token, s.expires_at, u.id AS user_id, u.username, u.totp_enabled "
-        "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=?",
+        "SELECT s.token_hash, s.csrf_token, s.expires_at, u.id AS user_id, u.username, u.totp_enabled, "
+        "u.role, u.active FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=?",
         (_hash_token(token),),
     )
-    if not row or row["expires_at"] < time.time():
+    if not row or row["expires_at"] < time.time() or not row.get("active"):
         return None
+    row["role"] = row.get("role") or "admin"
+    row["via_token"] = False
     return row
 
 
@@ -141,3 +148,170 @@ def change_password(username: str, old: str, new: str) -> tuple[bool, str]:
     db.ex("UPDATE users SET password_hash=? WHERE id=?", (hash_password(new), row["id"]))
     db.ex("DELETE FROM sessions WHERE user_id=?", (row["id"],))  # 改密后全部会话失效
     return True, "密码已更新"
+
+# ---------- 多用户与角色 ----------
+
+def normalize_role(role: str) -> str:
+    r = str(role or "viewer").strip().lower()
+    if r not in ROLES:
+        raise ValueError("角色只能是 admin / operator / viewer")
+    return r
+
+
+def public_user(row: dict) -> dict:
+    return {
+        "id": row["id"], "username": row["username"], "role": row.get("role") or "admin",
+        "role_label": ROLE_LABELS.get(row.get("role") or "admin", row.get("role") or "admin"),
+        "active": bool(row.get("active", 1)), "totp_enabled": bool(row.get("totp_enabled")),
+        "created_at": row.get("created_at"),
+    }
+
+
+def _active_admin_count(exclude_id: int | None = None) -> int:
+    if exclude_id is None:
+        row = db.q1("SELECT COUNT(*) AS c FROM users WHERE role='admin' AND active=1")
+    else:
+        row = db.q1("SELECT COUNT(*) AS c FROM users WHERE role='admin' AND active=1 AND id<>?", (exclude_id,))
+    return int(row["c"]) if row else 0
+
+
+def list_users() -> list[dict]:
+    rows = db.q("SELECT id, username, role, active, totp_enabled, created_at FROM users ORDER BY id ASC")
+    return [public_user(dict(r)) for r in rows]
+
+
+def create_user(username: str, password: str, role: str = "viewer") -> dict:
+    name = str(username or "").strip()
+    if not USERNAME_RE.match(name):
+        raise ValueError("用户名需为 2-32 位字母 / 数字 / 下划线 / 点 / 连字符")
+    if len(str(password or "")) < 8:
+        raise ValueError("密码至少 8 位")
+    r = normalize_role(role)
+    if db.q1("SELECT id FROM users WHERE username=?", (name,)):
+        raise ValueError("用户名已存在")
+    uid = db.ex(
+        "INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,1,?)",
+        (name, hash_password(password), r, int(time.time())),
+    )
+    return public_user(db.q1("SELECT id, username, role, active, totp_enabled, created_at FROM users WHERE id=?", (uid,)))
+
+
+def update_user(user_id: int, *, role: str | None = None, active: bool | None = None,
+                password: str | None = None) -> dict:
+    row = db.q1("SELECT * FROM users WHERE id=?", (user_id,))
+    if not row:
+        raise ValueError("用户不存在")
+    cur_role = row.get("role") or "admin"
+    cur_active = bool(row.get("active", 1))
+    new_role = normalize_role(role) if role is not None else cur_role
+    new_active = cur_active if active is None else bool(active)
+    if cur_role == "admin" and cur_active and (new_role != "admin" or not new_active):
+        if _active_admin_count(exclude_id=user_id) < 1:
+            raise ValueError("至少保留一个启用的管理员")
+    if password is not None and str(password) != "":
+        if len(str(password)) < 8:
+            raise ValueError("密码至少 8 位")
+        db.ex("UPDATE users SET password_hash=?, role=?, active=? WHERE id=?",
+              (hash_password(password), new_role, 1 if new_active else 0, user_id))
+        db.ex("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    else:
+        db.ex("UPDATE users SET role=?, active=? WHERE id=?", (new_role, 1 if new_active else 0, user_id))
+    if not new_active:
+        db.ex("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    out = db.q1("SELECT id, username, role, active, totp_enabled, created_at FROM users WHERE id=?", (user_id,))
+    return public_user(dict(out))
+
+
+def delete_user(user_id: int, actor_id: int | None = None) -> None:
+    row = db.q1("SELECT * FROM users WHERE id=?", (user_id,))
+    if not row:
+        raise ValueError("用户不存在")
+    if actor_id is not None and int(actor_id) == int(user_id):
+        raise ValueError("不能删除当前登录账号")
+    if (row.get("role") or "admin") == "admin" and bool(row.get("active", 1)) and _active_admin_count(exclude_id=user_id) < 1:
+        raise ValueError("至少保留一个启用的管理员")
+    db.ex("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    db.ex("DELETE FROM api_tokens WHERE user_id=?", (user_id,))
+    db.ex("DELETE FROM users WHERE id=?", (user_id,))
+
+
+# ---------- API Token ----------
+
+def create_api_token(user_id: int, name: str, expires_days: int | None = None) -> tuple[str, dict]:
+    title = str(name or "").strip()
+    if not title or len(title) > 64:
+        raise ValueError("令牌名称需为 1-64 个字符")
+    user = db.q1("SELECT id, username, role, active FROM users WHERE id=?", (user_id,))
+    if not user or not user.get("active"):
+        raise ValueError("用户不存在或已停用")
+    raw = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    now = int(time.time())
+    expires_at = now + int(expires_days) * 86400 if expires_days else None
+    prefix = raw[:14] + "…" + raw[-4:]
+    tid = db.ex(
+        "INSERT INTO api_tokens(user_id, name, token_hash, prefix, created_at, expires_at) VALUES(?,?,?,?,?,?)",
+        (user_id, title, _hash_token(raw), prefix, now, expires_at),
+    )
+    meta = db.q1(
+        "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip "
+        "FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=?", (tid,)
+    )
+    meta["expired"] = False
+    return raw, dict(meta)
+
+
+def list_api_tokens(user_id: int | None = None) -> list[dict]:
+    now = int(time.time())
+    if user_id is None:
+        rows = db.q(
+            "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip "
+            "FROM api_tokens t JOIN users u ON u.id=t.user_id ORDER BY t.id DESC"
+        )
+    else:
+        rows = db.q(
+            "SELECT t.id, t.user_id, u.username, u.role, t.name, t.prefix, t.created_at, t.expires_at, t.last_used_at, t.last_ip "
+            "FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.user_id=? ORDER BY t.id DESC", (user_id,)
+        )
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["expired"] = bool(d.get("expires_at") and int(d["expires_at"]) < now)
+        out.append(d)
+    return out
+
+
+def get_token_session(raw_token: str | None, ip: str = "") -> dict | None:
+    raw = str(raw_token or "").strip()
+    if not raw or not raw.startswith(API_TOKEN_PREFIX):
+        return None
+    row = db.q1(
+        "SELECT t.id AS token_id, t.name AS token_name, t.expires_at, t.last_used_at, "
+        "u.id AS user_id, u.username, u.role, u.totp_enabled, u.active "
+        "FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash=?",
+        (_hash_token(raw),),
+    )
+    if not row or not row.get("active"):
+        return None
+    now = int(time.time())
+    if row.get("expires_at") and int(row["expires_at"]) < now:
+        return None
+    if not row.get("last_used_at") or now - int(row["last_used_at"]) > 60:
+        db.ex("UPDATE api_tokens SET last_used_at=?, last_ip=? WHERE id=?", (now, ip[:80], row["token_id"]))
+    return {
+        "token_hash": "", "csrf_token": "", "expires_at": row.get("expires_at") or now + 3600,
+        "user_id": row["user_id"], "username": row["username"], "totp_enabled": row["totp_enabled"],
+        "role": row.get("role") or "viewer", "via_token": True, "token_id": row["token_id"],
+    }
+
+
+def revoke_api_token(token_id: int, user_id: int | None = None) -> bool:
+    conn = db.connect()
+    try:
+        if user_id is None:
+            cur = conn.execute("DELETE FROM api_tokens WHERE id=?", (token_id,))
+        else:
+            cur = conn.execute("DELETE FROM api_tokens WHERE id=? AND user_id=?", (token_id, user_id))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()

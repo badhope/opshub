@@ -9,13 +9,19 @@ OpsHub 是一套可复用的服务器统一管理框架：代码不需要改后�
 3. **环境变量**：按 `deploy/opshub.env.example` 生成 `/etc/opshub.env`（`0600`），至少设置 `OPSHUB_DATA`、`OPSHUB_INVENTORY`、强随机 `OPSHUB_ADMIN_PASSWORD`；凭据库密钥可放 `OPSHUB_VAULT_KEY` 或让程序生成 `$OPSHUB_DATA/vault.key`（**务必备份**）。
 4. **反向代理与 HTTPS**：把 `deploy/nginx-opshub.conf.example` 里的 `ops.example.com` 换成自己的域名，复制到 `/etc/nginx/sites-available/ops`；用 certbot 签发证书；uvicorn 只监听 `127.0.0.1:17800`。模板使用 `http2 on`，需要 **Nginx 1.25.1+**（Debian 13 / Ubuntu 25.04+ 自带版本满足；更早系统请自行升级 Nginx）。
 5. **可选项**：在仓库 `Settings → Secrets and variables → Actions → Variables` 设置 `OPSHUB_URL`，启用 `.github/workflows/uptime.yml` 的外部拨测；设置 `inventory.yml` 里的 `site.repo_url` 让「设置 → 关于」显示你的仓库链接。
-6. **公开状态页与告警（v1.17.0+）**：想公开某个服务，在该服务条目加 `public: true`（只对带 `health_url` 的服务生效），访问 `https://你的域名/status` 即可匿名查看只读状态页；不需要公开任何服务时保持默认即可。`alerts` 不写时使用 5 条内置资源阈值规则，写 `alerts: []` 关闭；通知渠道 `notifications[].type` 支持 `webhook` / `feishu` / `wecom` / `dingtalk` / `email` / `bark` / `telegram` / `serverchan` / `pushplus` / `ntfy`。完整字段见 `config/inventory.example.yml`。
+6. **公开状态页与告警（v1.17.0+）**：想公开某个服务，在该服务条目加 `public: true`（对已配置监控的服务生效：带 `health_url` 的 HTTP 服务或 tcp / ping / dns / push 探针），访问 `https://你的域名/status` 即可匿名查看只读状态页；不需要公开任何服务时保持默认即可。`alerts` 不写时使用 5 条内置资源阈值规则，写 `alerts: []` 关闭；通知渠道 `notifications[].type` 支持 `webhook` / `feishu` / `wecom` / `dingtalk` / `email` / `bark` / `telegram` / `serverchan` / `pushplus` / `ntfy`。完整字段见 `config/inventory.example.yml`。
 7. **维护、静默、任务与降采样（v1.18.0+）**：
    - `maintenance` 配置维护窗口（单次 `start/end` 或每日 `daily_start/daily_end`，可按 `servers` / `services` / `kinds` 限定范围）；窗口内事件照常入库但通知静默，`public: true` 的窗口会在 `/status` 展示横幅；
    - `quiet_hours` 配置静默时段（`levels` 默认只静默 `warning/info`，`critical` 仍通知，写 `["*"]` 可全部静默）；
    - `tasks` 配置定时任务（`backup` / `refresh` / `diagnose` / `quick`，`interval_minutes` 调度）；首次启动只登记基线、等一个周期或在「任务中心」手动执行；
    - 指标自动降采样：原始 20 秒数据保留 7 天，小时聚合保留 180 天，天聚合保留 730 天；无需额外配置；
    - 服务目录在服务条目里配置 `group` / `icon` / `order` / `tags`。
+8. **多用户、API Token 与新监控（v1.19.0+）**：
+   - 首次启动仍使用 `OPSHUB_ADMIN_USER` / `OPSHUB_ADMIN_PASSWORD` 创建管理员；登录后在「团队与令牌」新增成员并分配角色：管理员（全部权限，含凭据库与账号管理）、运维员（查看全部 + 刷新/启停/容器/任务/通知测试/文件下载，不能访问凭据库与账号管理）、只读访客（只读数据、日志与详情）；系统始终要求至少保留一个启用的管理员。
+   - 同一页可为账号生成 API Token（`opshub_` 前缀，可选 30/90/365 天或永不过期，可独立吊销）；脚本调用时带请求头 `Authorization: Bearer opshub_…`，权限跟随创建者角色；Token 会话不能创建新 Token。
+   - 服务监控在原有 HTTP 基础上新增高级检查字段 `method` / `headers` / `body` / `expect_status` / `expect_contains` / `expect_json`（点路径或数组下标，如 `{"data.healthy": true}`）；新增 `type: tcp`（`target_host` + `port`）、`type: ping`（`target_host`）、`type: dns`（`target_host` + `record: A|AAAA`，可选 `expect_contains`）、`type: push`（`push_token` 8–64 位字母数字 `_`/`-` + `grace_minutes` 1–1440）；Push 服务页面会显示心跳地址 `/api/push/<push_token>`，外部 cron 定时 GET/POST 即可，超过宽限期未收到心跳判定异常。
+   - 监控指标自动增加 Swap 与网络吞吐（按网卡累计字节差分，不含 lo），监控页展示 Swap 曲线与网络吞吐图；每 6 小时采集待更新软件包数量与是否需要重启，节点详情展示并在进入/解除状态时写入事件与告警历史（`rule_id: fact-reboot / fact-updates`，走 `resource_alert` / `resource_recovered` 通知）；`alerts` 规则支持 `swap_pct`、`net_rx_bps`、`net_tx_bps`，默认新增 `swap-high`（85%，持续 300 秒）。
+   - 容器页支持批量容器操作与 Compose 栈一键启动 / 停止 / 重启（按 `com.docker.compose.project` 标签识别），必须输入动作确认词并逐项写审计。
 
 ## 部署到一台 Linux 入口机（systemd + Nginx）
 
@@ -137,11 +143,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.18.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.19.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11800` / `versionName 1.18.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 11900` / `versionName 1.19.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名 / 应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
