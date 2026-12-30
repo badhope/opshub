@@ -258,6 +258,23 @@ CREATE TABLE IF NOT EXISTS notification_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_notify_logs_ts ON notification_logs(ts);
 
+CREATE TABLE IF NOT EXISTS agent_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    prefix TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS agent_reports (
+    server_id TEXT PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    version TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    data_json TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS compose_deployments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts INTEGER NOT NULL,
@@ -376,8 +393,11 @@ def add_audit(username: str | None, action: str, target: str = "", detail: str =
 
 
 def cleanup_old(days_metrics: int = 7, days_checks: int = 30, days_events: int = 90, days_audit: int = 90,
-                days_hourly: int = 180, days_daily: int = 730, days_incidents: int = 365, days_tasks: int = 90) -> None:
+                days_hourly: int = 180, days_daily: int = 730, days_incidents: int = 365, days_tasks: int = 90,
+                days_task_runs: int | None = None, days_notifications: int = 30) -> None:
     now = int(time.time())
+    if days_task_runs is not None:
+        days_tasks = days_task_runs
     rollup_metrics(now)
     ex("DELETE FROM metrics WHERE ts < ?", (now - days_metrics * 86400,))
     ex("DELETE FROM metrics_rollup WHERE bucket='hour' AND ts < ?", (now - days_hourly * 86400,))
@@ -388,7 +408,7 @@ def cleanup_old(days_metrics: int = 7, days_checks: int = 30, days_events: int =
     ex("DELETE FROM incidents WHERE resolved_ts IS NOT NULL AND resolved_ts < ?", (now - days_incidents * 86400,))
     ex("DELETE FROM task_runs WHERE ts < ?", (now - days_tasks * 86400,))
     ex("DELETE FROM probe_results WHERE ts < ?", (now - days_checks * 86400,))
-    ex("DELETE FROM notification_logs WHERE ts < ?", (now - days_checks * 86400,))
+    ex("DELETE FROM notification_logs WHERE ts < ?", (now - days_notifications * 86400,))
     ex("DELETE FROM silences WHERE until_ts < ?", (now - 86400,))
     ex("DELETE FROM sessions WHERE expires_at < ?", (now,))
 
@@ -779,3 +799,71 @@ def compose_deployments(server_id: str = "", stack: str = "", limit: int = 50) -
         args.append(stack)
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     return q(f"SELECT * FROM compose_deployments{clause} ORDER BY id DESC LIMIT ?", tuple(args) + (limit,))
+
+
+# ---------------- Agent（v1.25.0） ----------------
+
+def agent_token_add(token_hash: str, prefix: str, server_id: str, name: str, created_at: int) -> int:
+    return ex("INSERT INTO agent_tokens(token_hash, prefix, server_id, name, created_at) VALUES(?,?,?,?,?)",
+              (token_hash, prefix, server_id, name, int(created_at)))
+
+
+def agent_tokens() -> list[dict]:
+    return q("SELECT * FROM agent_tokens ORDER BY id DESC")
+
+
+def agent_token_by_hash(token_hash: str) -> dict | None:
+    return q1("SELECT * FROM agent_tokens WHERE token_hash=?", (token_hash,))
+
+
+def agent_token_revoke(tid: int) -> bool:
+    conn = connect()
+    try:
+        cur = conn.execute("UPDATE agent_tokens SET revoked=1 WHERE id=?", (int(tid),))
+        conn.commit()
+        return (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def agent_report_upsert(server_id: str, ts: int, version: str, ip: str, data_json: str) -> None:
+    ex("INSERT INTO agent_reports(server_id, ts, version, ip, data_json) VALUES(?,?,?,?,?) "
+       "ON CONFLICT(server_id) DO UPDATE SET ts=excluded.ts, version=excluded.version, ip=excluded.ip, data_json=excluded.data_json",
+       (server_id, int(ts), version, ip, data_json))
+
+
+def agent_reports() -> list[dict]:
+    return q("SELECT * FROM agent_reports")
+
+
+# ---------------- 会话管理（v1.28.0） ----------------
+
+def session_list() -> list[dict]:
+    return q("SELECT s.token_hash, s.user_id, s.created_at, s.expires_at, s.ip, u.username, u.role "
+             "FROM sessions s LEFT JOIN users u ON u.id=s.user_id WHERE s.expires_at>? ORDER BY s.created_at DESC",
+             (int(time.time()),))
+
+
+def session_revoke_by_id(sid: str) -> bool:
+    # sid 为 token_hash 的 SHA-256 前 16 位，避免在 UI/日志暴露真实会话令牌
+    import hashlib
+    for r in q("SELECT token_hash FROM sessions"):
+        if hashlib.sha256(str(r["token_hash"]).encode()).hexdigest()[:16] == sid:
+            conn = connect()
+            try:
+                cur = conn.execute("DELETE FROM sessions WHERE token_hash=?", (r["token_hash"],))
+                conn.commit()
+                return (cur.rowcount or 0) > 0
+            finally:
+                conn.close()
+    return False
+
+
+def session_revoke_others(keep_hash: str) -> int:
+    conn = connect()
+    try:
+        cur = conn.execute("DELETE FROM sessions WHERE token_hash<>?", (keep_hash or "",))
+        conn.commit()
+        return cur.rowcount or 0
+    finally:
+        conn.close()

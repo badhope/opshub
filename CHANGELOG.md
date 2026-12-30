@@ -2,6 +2,16 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.25.0–v1.28.0 · 2026-12-30
+
+阶段收尾（部分完成，未完成项见 REFERENCE-PLAN 的 `[!]`）：
+
+- **v1.25.0 Agent/SLA/DDNS 预览**：新增 `edge.py`、`agent_tokens`/`agent_reports` 表；管理员生成注册令牌与单文件 Python 标准库 Agent 脚本；`POST /api/agent/report` 以 `X-Agent-Token` 绑定 server_id、白名单字段写 metrics 并更新采集器状态；`/api/agents` 查看在线/最后上报/版本/IP、吊销令牌；`/api/sla` 服务可用率统计；`/api/ddns/preview` 生成 Cloudflare/DNSPod/Aliyun 更新命令预览。
+- **v1.26.0 Widget SDK**：声明式 HTTP Widget（20 个产品模板、jsonpath 字段映射、TTL 缓存、并发上限、错误降级、SSRF 防护默认禁内网、`allow_private` 显式放行）； `/api/widgets`、`/api/widgets/templates`、`/api/widgets/test`；首页快捷看板卡片。
+- **v1.27.0 长尾策略**：通用 webhook 与 Widget SDK 作为长尾兜底；Uptime Kuma 全量 provider 与 Homepage 全量 widget 逐项映射保留为 `[!]` 待办，未冒充完成。
+- **v1.28.0 平台工程化**：`/metrics` Prometheus 导出（可选 `OPSHUB_METRICS_TOKEN`）；`/api/sessions` 活跃会话与踢出；`retention` 保留策略配置接入清理循环；`/api/export/inventory` 脱敏清单导出；新增 v1.25–v1.28 单测，共 56 passed。
+- **未完成（计划书已标 `[!]`）**：Komodo 部署变量/Procedure/跨服务器批量/资源 ACL、DDNS 实际写入与历史、服务器分组/地图、书签/布局/全局搜索、长尾通知 provider 与 widget 逐项映射、前端模块化拆分/Playwright CI/OpenAPI 测试/Token scopes/分页/i18n/Passkey。
+
 ## v1.24.0 · 2026-12-30
 
 第八批开源对标（1Panel 文件/网站/SSL/数据库/备份）：

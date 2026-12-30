@@ -13,6 +13,7 @@ import auth
 import collector
 import containers
 import db
+import edge
 import diag
 import files
 import hostmgr
@@ -27,6 +28,7 @@ import sshutil
 import status
 import tasks
 import vault
+import widgets
 
 
 def test_password_hash_argon2_only():
@@ -1796,3 +1798,109 @@ def test_v124_panel_file_ops_sites_ssl_db_and_guard(tmp_path, fresh_db, monkeypa
     p.write_text("servers: []\nbackup_targets:\n  - {id: t1, type: ftp}\n", encoding="utf-8")
     with pytest.raises(ValueError):
         inventory.Inventory(p)
+
+
+def test_v125_v126_agent_ddns_sla_and_widgets(fresh_db, monkeypatch):
+    for t in ("agent_tokens", "agent_reports", "metrics", "service_checks"):
+        db.ex(f"DELETE FROM {t}")
+    import time as _t
+    raw = edge.TOKEN_PREFIX + "testtoken1234567890"
+    db.agent_token_add(edge.token_hash(raw), raw[:22], "s1", "测试机", int(_t.time()))
+    r = edge.report(raw, "192.0.2.5", {"server_id": "spoof", "data": {"cpu": 12.5, "mem_pct": 40, "disk_pct": 55, "load1": 0.4, "hostname": "box", "os": "Linux"}})
+    assert r["ok"] and r["server_id"] == "s1"
+    row = db.q1("SELECT * FROM metrics WHERE server_id='s1'")
+    assert row and row["cpu"] == 12.5 and row["mem_pct"] == 40
+    assert edge.report("bad-token", "192.0.2.5", {"data": {}})["ok"] is False
+    assert len(edge.list_agents()["agents"]) == 1 and edge.list_agents()["agents"][0]["online"] is True
+    db.ex("DELETE FROM agent_tokens"); db.ex("DELETE FROM agent_reports")  # noqa: E702
+    # DDNS 预览参数校验
+    with pytest.raises(ValueError):
+        edge.ddns_update("bad", "example.com", "home.example.com", "A", "", "192.0.2.1")
+    with pytest.raises(ValueError):
+        edge.ddns_update("cloudflare", "example.com", "home.example.com", "MX", "", "192.0.2.1")
+    d = edge.ddns_update("cloudflare", "zoneid", "recid", "A", "", "192.0.2.10", dry_run=True)
+    assert d["ok"] and "api.cloudflare.com" in d["command"] and d["ip"] == "192.0.2.10"
+    # SLA 统计
+    _now = int(_t.time())
+    db.ex("INSERT INTO service_checks(service_key, ts, ok, latency_ms) VALUES('s1/web', ?, 1, 5), ('s1/web', ?, 0, 9)", (_now - 10, _now))
+    sla = edge.sla_summary(30)
+    assert sla["services"][0]["checks"] == 2 and sla["services"][0]["uptime_pct"] == 50.0
+    # Widget SDK：20 模板、JSONPath、SSRF、缓存
+    assert len(widgets.WIDGET_TEMPLATES) == 20
+    assert widgets.extract_json({"data": {"result": [1, 2, 3], "x": 7}}, "data.result.length") == 3
+    assert widgets.extract_json({"items": [{"name": "a"}, {"name": "b"}]}, "items[1].name") == "b"
+    assert widgets.extract_json({"a": 1}, "missing.x") is None
+    for bad in ("http://127.0.0.1:9000/api", "http://localhost/x", "http://10.0.0.2/x", "file:///etc/passwd", "http://192.168.1.1/x"):
+        with pytest.raises(ValueError):
+            widgets.validate_widget_url(bad)
+    assert widgets.validate_widget_url("http://127.0.0.1:9000/api", allow_private=True).startswith("http://127.0.0.1")
+    assert widgets.validate_widget_url("https://example.com/api")
+    ws = widgets.normalize_widgets([{"id": "w1", "name": "Demo", "url": "http://127.0.0.1:1/x", "allow_private": True,
+                                     "fields": [{"key": "n", "label": "数量", "jsonpath": "data.count"}], "cache_ttl": 60}])
+    calls = []
+    class FakeResp:
+        status_code = 200
+        def json(self): return {"data": {"count": 42}}
+    class FakeClient:
+        async def request(self, method, url, headers=None):
+            calls.append((method, url))
+            return FakeResp()
+    async def run():
+        a = await widgets.fetch_widget(ws[0], FakeClient(), now=1000)
+        b = await widgets.fetch_widget(ws[0], FakeClient(), now=1010)
+        c = await widgets.fetch_widget(ws[0], FakeClient(), now=2000)
+        return a, b, c
+    a, b, c = asyncio.run(run())
+    assert a["fields"]["n"]["value"] == 42 and b["cached"] is True and c["cached"] is False and len(calls) == 2
+
+
+def test_v128_platform_metrics_sessions_export_and_widgets(tmp_path, fresh_db, monkeypatch):
+    import time as _t
+    from fastapi.testclient import TestClient
+    import app as app_mod
+    for t in ("agent_tokens", "agent_reports", "sessions", "service_checks"):
+        db.ex(f"DELETE FROM {t}")
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "site:\n  name: 测试站\n  public_url: https://ops.example.com\n"
+        "servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n"
+        "    services:\n      - {id: web, name: Web, health_url: 'http://127.0.0.1:1'}\n"
+        "notifications:\n  - {id: n1, type: webhook, url: 'https://example.com/hook', headers: {Authorization: 'Bearer secret-token'}}\n"
+        "retention:\n  audit: 30\n  events: 60\n"
+        "widgets:\n  - id: w1\n    name: 内网看板\n    url: 'http://127.0.0.1:9000/api'\n    allow_private: true\n    fields: [{key: n, label: 数量, jsonpath: 'data.count'}]\n", encoding="utf-8")
+    inv = inventory.Inventory(p); col = collector.Collector(inv)  # noqa: E702
+    col.online["s1"] = True; col.latest["s1"] = {"ts": int(_t.time()), "cpu": 12.0, "mem_pct": 30.0, "disk_pct": 50.0}  # noqa: E702
+    col.health["s1/web"] = {"ok": True, "latency_ms": 8}
+    monkeypatch.setattr(app_mod, "inv", inv); monkeypatch.setattr(app_mod, "coll", col); monkeypatch.setattr(app_mod, "SECURE_COOKIES", False)  # noqa: E702
+    assert inv.retention()["audit"] == 30 and inv.retention()["metrics"] == 7
+    # 公开 metrics
+    c0 = TestClient(app_mod.app)
+    r = c0.get("/metrics")
+    assert r.status_code == 200 and "opshub_server_online{server=\"s1\"} 1" in r.text and "opshub_service_up" in r.text
+    assert "webhook" not in r.text and "secret-token" not in r.text
+    # 管理员登录
+    db.ex("INSERT INTO users(username, password_hash, role, active, created_at) VALUES(?,?,?,?,?)",
+          ("admin128", auth.hash_password("admin-pass-123"), "admin", 1, int(_t.time())))
+    c = TestClient(app_mod.app)
+    assert c.post("/api/login", json={"username": "admin128", "password": "admin-pass-123"}).status_code == 200
+    me = c.get("/api/me").json(); c.headers.update({"X-CSRF-Token": me["csrf_token"]})  # noqa: E702
+    # 会话列表 / 保留策略
+    ss = c.get("/api/sessions").json()["sessions"]; assert len(ss) >= 1 and len(ss[0]["id"]) == 16  # noqa: E702
+    assert c.get("/api/settings/retention").json()["retention"]["events"] == 60
+    # 脱敏导出清单
+    r = c.get("/api/export/inventory"); assert r.status_code == 200 and "***REDACTED***" in r.text and "secret-token" not in r.text  # noqa: E702
+    # Agent 安装脚本与列表
+    r = c.post("/api/agents/s1/script", json={}); assert r.status_code == 200 and r.json()["token"].startswith("opshub_agent_") and "/api/agent/report" in r.json()["script"]  # noqa: E702
+    assert len(c.get("/api/agents").json()["agents"]) >= 1
+    assert len(c.get("/api/widgets/templates").json()["templates"]) == 20
+    # DDNS 预览
+    r = c.post("/api/ddns/preview", json={"provider": "cloudflare", "zone": "z", "record": "r", "record_type": "A", "ip": "192.0.2.88"})
+    assert r.status_code == 200 and r.json()["ip"] == "192.0.2.88"
+    assert c.post("/api/ddns/preview", json={"provider": "bad", "zone": "z", "record": "r"}).status_code == 400
+    r = c.get("/api/sla?days=30"); assert r.status_code == 200 and "services" in r.json()  # noqa: E702
+    # 踢出会话（先重建一个客户端）
+    victim = TestClient(app_mod.app)
+    assert victim.post("/api/login", json={"username": "admin128", "password": "admin-pass-123"}).status_code == 200
+    rows = c.get("/api/sessions").json()["sessions"]
+    target = rows[0] if len(rows) == 1 else rows[1]
+    rr = c.delete(f"/api/sessions/{target['id']}"); assert rr.status_code == 200  # noqa: E702

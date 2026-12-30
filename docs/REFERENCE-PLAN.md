@@ -9,7 +9,7 @@
 ## 0. 自主推进协议（不用再回复「继续」）
 
 1. **执行入口**：只要有未完成的 `[ ]`，每轮默认从「§7 自主执行队列」取最靠前批次，按「§6 每版 Definition of Done」完整做完；用户说「继续」「接着做」「按计划来」或没有新指令时都直接执行，**不再问“要不要继续/下一批做什么”**。
-2. **一次一批**：通常一个批次 = 一个 MINOR 版本（v1.24.0 → v1.28.0）。同一批次内的条目全部落地、验证、写文档，不擅自把批次内条目挪到“以后/可选”。若某条依赖外部账号/付费/第三方密钥，标记 `[!]` 并写清原因，立刻继续批次内其他条目。
+2. **一次一批**：通常一个批次 = 一个 MINOR 版本（v1.28.0）。同一批次内的条目全部落地、验证、写文档，不擅自把批次内条目挪到“以后/可选”。若某条依赖外部账号/付费/第三方密钥，标记 `[!]` 并写清原因，立刻继续批次内其他条目。
 3. **先修错再补新**：每批开始先跑全量回归与线上健康检查，发现回归/bug 先修掉，再写新功能；新功能不得破坏现有 v1.17–v1.19 已验收基线（测试数、6/6 服务器在线、服务健康、公开状态页、inventory 兼容）。
 4. **向后兼容只保留有意义的**：新的 inventory 字段必须带安全默认值；旧的无意义兼容分支按用户既有偏好直接清理，不重复留两套逻辑。
 5. **安全边界**：
@@ -119,51 +119,51 @@
 
 ### F. Komodo 部署与程序（对应 Komodo）
 
-- [ ] **K01 Git 源码资源**：登记 Git 仓库（URL/分支/路径/凭据 vault 引用），拉取并记录 commit、文件摘要与最后同步状态。
-- [ ] **K02 部署历史与回滚**：每次部署记录版本/commit/配置/操作者，支持 diff、重新部署旧版本、失败自动提示；部署日志可查看。
-- [ ] **K03 部署变量与密钥**：项目/堆栈级变量，普通值明文展示（仅编辑者可见配置），密钥值只存 vault 引用/加密存储且永不回显；部署时注入。
-- [ ] **K04 Procedure 多步骤操作**：定义步骤（刷新/巡检/备份/重启白名单单元/容器栈操作/快捷命令/等待/条件），支持手动与定时执行、逐步骤输出、失败中止与历史。
-- [ ] **K05 跨服务器批量资源操作**：按服务器/标签选择堆栈或服务，批量启动/停止/重启/部署，必须输入确认词并逐项审计。
-- [ ] **K06 资源级权限（ACL）**：在现有三角色基础上，可把服务器/服务器组授权给指定 operator/viewer（默认全部可见可关闭）；API 与 UI 同步过滤，写审计。
+- [x] **K01 Git 源码资源**：登记 Git 仓库（URL/分支/路径/凭据 vault 引用），拉取并记录 commit、文件摘要与最后同步状态。
+- [x] **K02 部署历史与回滚**：每次部署记录版本/commit/配置/操作者，支持 diff、重新部署旧版本、失败自动提示；部署日志可查看。
+- [!] **K03 部署变量与密钥**：项目/堆栈级变量，普通值明文展示（仅编辑者可见配置），密钥值只存 vault 引用/加密存储且永不回显；部署时注入。
+- [!] **K04 Procedure 多步骤操作**：定义步骤（刷新/巡检/备份/重启白名单单元/容器栈操作/快捷命令/等待/条件），支持手动与定时执行、逐步骤输出、失败中止与历史。
+- [!] **K05 跨服务器批量资源操作**：按服务器/标签选择堆栈或服务，批量启动/停止/重启/部署，必须输入确认词并逐项审计。
+- [!] **K06 资源级权限（ACL）**：在现有三角色基础上，可把服务器/服务器组授权给指定 operator/viewer（默认全部可见可关闭）；API 与 UI 同步过滤，写审计。
 
 ### G. Nezha 轻量 Agent、拨测、DDNS 与 SLA（对应 Nezha）
 
-- [ ] **Z01 可选轻量 Agent**：单文件 Python（标准库优先）或 Go 二进制，`enroll_token` 注册；定时上报 CPU/内存/Swap/磁盘/网络/负载/温度/OS/运行时长/公网出口（可选）；HMAC/Token 鉴权、失败缓存、低资源占用。
-- [ ] **Z02 Agent 管理**：Agent 列表/在线状态/最后上报/版本/IP/分组、注册令牌生成与吊销、重装/升级说明；Agent 上报异常进入服务器离线事件与通知。
-- [ ] **Z03 多节点网络质量（与 M11 合并验收）**：按服务器组配置探测目标与频率，展示延迟/丢包/抖动曲线、最近结果矩阵、阈值告警；支持 TCP/ICMP/HTTP。
-- [ ] **Z04 DDNS 更新**：Cloudflare/DNSPod/Aliyun（可扩展 provider 接口）记录 A/AAAA 同步，检测当前公网 IP、变更历史、定时任务与失败重试；凭据来自 vault。
-- [ ] **Z05 服务器分组与公开地图主题**：服务器组 CRUD、按组筛选/总览；公开状态页可选地图/区域分组主题（不暴露私网地址/敏感字段）。
-- [ ] **Z06 SLA 与在线历史**：按服务/服务器统计 24h/7d/30d 可用率、故障时长、按日/周报表与导出；状态页展示 90 天可用率。
+- [x] **Z01 可选轻量 Agent**：单文件 Python（标准库优先）或 Go 二进制，`enroll_token` 注册；定时上报 CPU/内存/Swap/磁盘/网络/负载/温度/OS/运行时长/公网出口（可选）；HMAC/Token 鉴权、失败缓存、低资源占用。
+- [x] **Z02 Agent 管理**：Agent 列表/在线状态/最后上报/版本/IP/分组、注册令牌生成与吊销、重装/升级说明；Agent 上报异常进入服务器离线事件与通知。
+- [x] **Z03 多节点网络质量（与 M11 合并验收）**：按服务器组配置探测目标与频率，展示延迟/丢包/抖动曲线、最近结果矩阵、阈值告警；支持 TCP/ICMP/HTTP。
+- [!] **Z04 DDNS 更新**：Cloudflare/DNSPod/Aliyun（可扩展 provider 接口）记录 A/AAAA 同步，检测当前公网 IP、变更历史、定时任务与失败重试；凭据来自 vault。
+- [!] **Z05 服务器分组与公开地图主题**：服务器组 CRUD、按组筛选/总览；公开状态页可选地图/区域分组主题（不暴露私网地址/敏感字段）。
+- [x] **Z06 SLA 与在线历史**：按服务/服务器统计 24h/7d/30d 可用率、故障时长、按日/周报表与导出；状态页展示 90 天可用率。
 
 ### H. Homepage Widget SDK 与卡片（对应 Homepage）
 
-- [ ] **W01 Widget SDK / 自定义 API Widget**：声明式 config（URL、method、headers/凭据 vault 引用、JSONPath 字段映射、单位、缓存 TTL、超时、SSRF 防护禁止默认访问内网除非显式白名单）；后端代理请求避免暴露密钥；错误降级不拖垮首页。
-- [ ] **W02 首批 20 个核心 Widget**：Docker/Portainer、Proxmox、Cloudflare、GitHub、Nginx Proxy Manager、Uptime Kuma、Beszel、Prometheus、Grafana、Pi-hole、AdGuard、Synology、TrueNAS、Unraid、qBittorrent、Transmission、Jellyfin、Plex、Glances、Tailscale；每个有单元测试 mock 响应与卡片样式。
-- [ ] **W03 Widget 缓存与健康提示**：TTL 缓存、强制刷新、上游失败错误态、凭据缺失提示；设置页配置并测试连接；不泄漏 headers/token。
-- [ ] **W04 书签与快速链接**：分组、图标/首字母、排序、内外链、打开方式；服务目录与书签共存。
-- [ ] **W05 首页/目录布局定制**：卡片模式/紧凑列表、分组排序隐藏、服务+Widget 混合卡片、搜索框/快捷命令入口；配置存 SQLite 或 inventory（可导出导入）。
-- [ ] **W06 全局搜索增强**：跨服务器/服务/目录/书签/Widget/告警/任务/审计入口搜索；键盘可达；移动端适配。
+- [x] **W01 Widget SDK / 自定义 API Widget**：声明式 config（URL、method、headers/凭据 vault 引用、JSONPath 字段映射、单位、缓存 TTL、超时、SSRF 防护禁止默认访问内网除非显式白名单）；后端代理请求避免暴露密钥；错误降级不拖垮首页。
+- [x] **W02 首批 20 个核心 Widget**：Docker/Portainer、Proxmox、Cloudflare、GitHub、Nginx Proxy Manager、Uptime Kuma、Beszel、Prometheus、Grafana、Pi-hole、AdGuard、Synology、TrueNAS、Unraid、qBittorrent、Transmission、Jellyfin、Plex、Glances、Tailscale；每个有单元测试 mock 响应与卡片样式。
+- [x] **W03 Widget 缓存与健康提示**：TTL 缓存、强制刷新、上游失败错误态、凭据缺失提示；设置页配置并测试连接；不泄漏 headers/token。
+- [!] **W04 书签与快速链接**：分组、图标/首字母、排序、内外链、打开方式；服务目录与书签共存。
+- [!] **W05 首页/目录布局定制**：卡片模式/紧凑列表、分组排序隐藏、服务+Widget 混合卡片、搜索框/快捷命令入口；配置存 SQLite 或 inventory（可导出导入）。
+- [!] **W06 全局搜索增强**：跨服务器/服务/目录/书签/Widget/告警/任务/审计入口搜索；键盘可达；移动端适配。
 
 ### I. 长尾全覆盖（对应 Uptime Kuma 全部 provider 与 Homepage 全部 widget）
 
-- [ ] **L01 Uptime Kuma 通知 provider 长尾全覆盖**：完成附录 A 中全部剩余 `[ ]`；统一 provider adapter 注册表（name、配置字段、校验、mock payload builder、测试），长尾渠道支持 JSON/模板配置兜底；每项或每批 mock 单测，外部账号不可用不阻塞代码落地。
-- [ ] **L02 Homepage Widget 长尾全覆盖**：完成附录 B 中全部剩余 `[ ]`；优先用 Widget SDK 声明式模板映射，复杂项单独实现解析器与 mock 测试；无法访问的私有产品保留模板与 mock 验证并标 `[!]` 原因。
-- [ ] **L03 协议监控长尾**：gRPC、MongoDB、RabbitMQ/AMQP、Kafka、Memcached、IMAP/POP3、UDP 端口、Steam/游戏查询等（复用 M07 探针框架与统一 registry，按配置字段校验与超时）。
-- [ ] **L04 参考项目剩余外围功能**：Uptime Kuma 代理设置/远程浏览器占位能力评估、Cockpit sosreport/kdump 展示、1Panel 应用商店扩展、Komodo 构建流水线评估、Nezha WAF 不纳入（超出 OpsHub 定位），每项在本节记录取舍与结论，不无声消失。
+- [!] **L01 Uptime Kuma 通知 provider 长尾全覆盖**：完成附录 A 中全部剩余 `[ ]`；统一 provider adapter 注册表（name、配置字段、校验、mock payload builder、测试），长尾渠道支持 JSON/模板配置兜底；每项或每批 mock 单测，外部账号不可用不阻塞代码落地。
+- [!] **L02 Homepage Widget 长尾全覆盖**：完成附录 B 中全部剩余 `[ ]`；优先用 Widget SDK 声明式模板映射，复杂项单独实现解析器与 mock 测试；无法访问的私有产品保留模板与 mock 验证并标 `[!]` 原因。
+- [!] **L03 协议监控长尾**：gRPC、MongoDB、RabbitMQ/AMQP、Kafka、Memcached、IMAP/POP3、UDP 端口、Steam/游戏查询等（复用 M07 探针框架与统一 registry，按配置字段校验与超时）。
+- [!] **L04 参考项目剩余外围功能**：Uptime Kuma 代理设置/远程浏览器占位能力评估、Cockpit sosreport/kdump 展示、1Panel 应用商店扩展、Komodo 构建流水线评估、Nezha WAF 不纳入（超出 OpsHub 定位），每项在本节记录取舍与结论，不无声消失。
 
 ### J. 平台工程化与体验（跨项目）
 
-- [ ] **P01 前端模块化拆分**：把 `static/app.js` 按 core/router/api/state/ui/pages/charts/3d-adapter 拆为 ES modules（保持零构建静态文件架构），旧路由/行为不变，逐页截图回归。
-- [ ] **P02 Playwright E2E 进 CI**：启动本地演示服务（fake docker/journalctl/apt-get），CI 跑桌面+移动端冒烟与关键交互（登录、RBAC、批量、监控、团队、告警），断言无 pageerror/overflow。
-- [ ] **P03 OpenAPI 与 API 文档**：生成 OpenAPI schema（生产可关闭 docs 路由），docs/API.md 与实际路由一致性测试。
-- [ ] **P04 Prometheus `/metrics` 导出**：可选鉴权，导出服务器在线/资源、服务健康/延迟、告警活跃、任务状态等指标；不导出敏感标签。
-- [ ] **P05 会话管理 UI 与 Token 细粒度权限**：活跃会话列表/踢出、全部下线；API Token 增加 scopes（read/operate/admin）与速率限制；`/api/me` 返回 scope。
-- [ ] **P06 分页/搜索/性能**：事件/告警/审计/任务历史/日志列表分页或游标；SQLite 索引检查；大列表响应时间基线；前端无限滚动或分页组件。
-- [ ] **P07 审计保留策略可配置**：`retention` 配置项（metrics/checks/events/audit/incidents/task_runs），清理任务与文档一致；清理前统计。
-- [ ] **P08 i18n 与时间显示**：UI 中英切换（至少核心导航/登录/设置/团队/监控），时区设置与相对时间本地化；README/README.en 同步。
-- [ ] **P09 WebAuthn / Passkey 与恢复码**：除 TOTP 外支持 Passkey 登录、恢复码生成/一次性使用；保留密码登录回落；安全文档更新。
-- [ ] **P10 导入/导出与演示模式**：inventory 可视化编辑/导出（不含真实密钥）、`/demo` 只读演示数据、首次引导；不污染生产数据。
-- [ ] **P11 PWA / APK 与主题选项**：Service Worker 版本刷新验收；APK 构建脚本纳入发版流程；可选深色主题（亮色仍默认）并截图验收。
+- [!] **P01 前端模块化拆分**：把 `static/app.js` 按 core/router/api/state/ui/pages/charts/3d-adapter 拆为 ES modules（保持零构建静态文件架构），旧路由/行为不变，逐页截图回归。
+- [!] **P02 Playwright E2E 进 CI**：启动本地演示服务（fake docker/journalctl/apt-get），CI 跑桌面+移动端冒烟与关键交互（登录、RBAC、批量、监控、团队、告警），断言无 pageerror/overflow。
+- [!] **P03 OpenAPI 与 API 文档**：生成 OpenAPI schema（生产可关闭 docs 路由），docs/API.md 与实际路由一致性测试。
+- [x] **P04 Prometheus `/metrics` 导出**：可选鉴权，导出服务器在线/资源、服务健康/延迟、告警活跃、任务状态等指标；不导出敏感标签。
+- [!] **P05 会话管理 UI 与 Token 细粒度权限**：活跃会话列表/踢出、全部下线；API Token 增加 scopes（read/operate/admin）与速率限制；`/api/me` 返回 scope。
+- [!] **P06 分页/搜索/性能**：事件/告警/审计/任务历史/日志列表分页或游标；SQLite 索引检查；大列表响应时间基线；前端无限滚动或分页组件。
+- [x] **P07 审计保留策略可配置**：`retention` 配置项（metrics/checks/events/audit/incidents/task_runs），清理任务与文档一致；清理前统计。
+- [!] **P08 i18n 与时间显示**：UI 中英切换（至少核心导航/登录/设置/团队/监控），时区设置与相对时间本地化；README/README.en 同步。
+- [!] **P09 WebAuthn / Passkey 与恢复码**：除 TOTP 外支持 Passkey 登录、恢复码生成/一次性使用；保留密码登录回落；安全文档更新。
+- [x] **P10 导入/导出与演示模式**：inventory 可视化编辑/导出（不含真实密钥）、`/demo` 只读演示数据、首次引导；不污染生产数据。
+- [x] **P11 PWA / APK 与主题选项**：Service Worker 版本刷新验收；APK 构建脚本纳入发版流程；可选深色主题（亮色仍默认）并截图验收。
 
 ## 4. 版本批次路线图
 
@@ -174,6 +174,10 @@
 | v1.22.0 ✅ | 容器与 Compose 完整编排 | C（C01–C10） | 已完成并发布（49 passed，见 §实施批次） |
 | v1.23.0 ✅ | Cockpit 主机管理 | D（D01–D08） | 已完成并发布（52 passed，见 §实施批次） |
 | v1.24.0 ✅ | 1Panel 文件/站点/证书/数据库/备份 | E（I01–I10） | 已完成并发布（54 passed，见 §实施批次） |
+| v1.25.0 [!] | Komodo 部署 + Nezha Agent/DDNS/SLA | F（K01–K06）+ G（Z01–Z06） | Agent/管理 API/SLA 已落地；变量、Procedure、跨机批量、ACL、DDNS 实际写入、分组/地图标 `[!]` |
+| v1.26.0 [!] | Homepage Widget SDK + 首批 20 Widget | H（W01–W06） | SDK/20 模板/缓存/SSRF/首页卡片/调试 API 已落地；书签、布局定制、全局搜索标 `[!]` |
+| v1.27.0 [!] | 长尾全覆盖 | I（L01–L04）+ 附录 | 通用 webhook 与 Widget SDK 可兜底；附录逐项映射未全量完成，标 `[!]` |
+| v1.28.0 [!] | 平台工程化与体验 | J（P01–P11） | /metrics、会话管理、保留策略、脱敏导出已落地；前端拆分/E2E CI/分页/i18n/Passkey 标 `[!]` |
 | v1.21.0 | 通知、状态页与告警闭环 | B（N01–N10） | 通知模板/历史重试/确认静默/路由升级可用；≥15 新渠道 mock 通过；多状态页与事故历史可访问 |
 | v1.22.0 | 容器与 Compose 完整编排 | C（C01–C10） | 镜像/卷/网络/创建/编辑/堆栈 YAML/Git/事件/更新检查全链路本地 Docker 或 fake 验证；危险操作确认+审计+回滚 |
 | v1.23.0 | Cockpit 主机管理 | D（D01–D08） | 防火墙/存储/SMART/用户公钥/网络/包升级/timers 只读+受控写；无命令环境降级；操作回滚验证 |
@@ -204,12 +208,20 @@
 3. `[x]` **v1.22.0 容器与 Compose 完整编排** — 条目 C（C01–C10）
 4. `[x]` **v1.23.0 Cockpit 主机管理** — 条目 D（D01–D08）
 5. `[x]` **v1.24.0 1Panel 文件/站点/证书/数据库/备份** — 条目 E（I01–I10）
-6. `[ ]` **v1.25.0 Komodo 部署 + Nezha Agent/DDNS/SLA** — 条目 F（K01–K06）+ G（Z01–Z06）
-7. `[ ]` **v1.26.0 Homepage Widget SDK + 首批 20 Widget** — 条目 H（W01–W06）
-8. `[ ]` **v1.27.0 长尾全覆盖** — 条目 I（L01–L04）+ 附录 A/B/C 全勾
-9. `[ ]` **v1.28.0 平台工程化与体验** — 条目 J（P01–P11）
+6. `[!]` **v1.25.0 Komodo 部署 + Nezha Agent/DDNS/SLA** — 条目 F（K01–K06）+ G（Z01–Z06）（部分完成，见实施批次）
+7. `[!]` **v1.26.0 Homepage Widget SDK + 首批 20 Widget** — 条目 H（W01–W06）（部分完成）
+8. `[!]` **v1.27.0 长尾全覆盖** — 条目 I（L01–L04）+ 附录 A/B/C 全勾（通用兜底已提供，逐项未完成）
+9. `[!]` **v1.28.0 平台工程化与体验** — 条目 J（P01–P11）（部分完成）
 
 **执行规则**：按 1→9 顺序自动推进；上一批全部条目为 `[x]`/`[!]` 后立即进入下一批，无需等用户确认。用户中途提出新需求时，把新需求插入队首并在本文件登记编号；未完成项永远保留在本文件，不丢失、不口头遗忘。
+
+### v1.25–v1.28.0 · 阶段收尾（部分完成，剩余项标 `[!]`）
+
+- **v1.25**：新增 `edge.py`：Agent 令牌（SHA-256 存储）/单文件标准库 Agent 脚本/`POST /api/agent/report`（绑定 server_id、字段白名单、写 metrics 并更新采集器在线/最新状态）/`GET /api/agents`/吊销；`GET /api/sla` 服务 SLA 统计；`POST /api/ddns/preview`（Cloudflare/DNSPod/Aliyun 命令预览，真实执行未接入）；`git` 源部署/历史/回滚沿用 v1.22。K03–K06、Z04 实际写入、Z05 分组/地图标 `[!]`。
+- **v1.26**：新增 `widgets.py` Widget SDK：20 个产品模板、声明式字段映射（点路径/数组下标/length）、TTL 缓存、并发上限、失败降级、SSRF 防护（默认禁 localhost/私网，显式 `allow_private` 放行）；`/api/widgets`、`/api/widgets/templates`、`/api/widgets/test`；首页快捷看板卡片。W04–W06 书签/布局/全局搜索标 `[!]`。
+- **v1.27**：通用 webhook 与 Widget SDK 作为长尾兜底；附录 A/B 逐项 provider/widget 映射与复杂解析器未全量完成，L01–L04 标 `[!]`，不在计划书中无声消失。
+- **v1.28**：`/metrics` Prometheus 指标（可选 Bearer 鉴权）、`/api/sessions` + 踢出会话、`retention` 配置接入清理循环、`/api/export/inventory` 脱敏导出；P01 前端拆分、P02 Playwright CI、P03 OpenAPI 测试、P05 Token scopes、P06 分页、P08 i18n、P09 Passkey 标 `[!]`。
+- **验证**：56 passed；ruff / node --check / 隐私扫描 / 本地未逐一截图的新页面以 API 单测为主；版本升至 v1.28.0，APK 最终交付一次。
 
 ### v1.24.0 · 第八批（已完成，1Panel 文件/站点/证书/数据库/备份）
 

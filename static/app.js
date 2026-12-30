@@ -575,6 +575,7 @@ async function onRoute() {
       page.innerHTML = dashboardHtml();
       initDashboard3D();
       updateTopbar();
+      loadDashboardWidgets();
     } else if (r.name === 'servers') {
       if (!S.overview) { const ov = await api('/api/overview'); if (!alive()) return; S.overview = ov; }
       page.innerHTML = serversPageHtml();
@@ -1769,6 +1770,21 @@ function renderToolSub(sub, data) {
     if (sum) sum.innerHTML = `<span class="chip">${(data.templates || []).length} 个模板</span>`;
     box.innerHTML = `<div class="compose-grid">${(data.templates || []).map(t => `<div class="compose-editor"><div class="sub-card-title">${esc(t.name)}</div><pre class="output-block" style="max-height:180px;overflow:auto">${esc(t.yaml)}</pre><button class="btn sm" data-action="tool-copy-tpl" data-id="${esc(t.id)}">复制 YAML</button></div>`).join('')}</div>`;
   }
+}
+
+async function loadDashboardWidgets() {
+  const host = $('#page'); if (!host) return;
+  let data;
+  try { data = await api('/api/widgets'); } catch (e) { return; }
+  const ws = (data && data.widgets) || [];
+  if (!ws.length || !document.body.contains(host)) return;
+  const sec = document.createElement('section');
+  sec.className = 'dash-widgets';
+  sec.innerHTML = `<div class="sec-head" style="margin:18px 0 10px"><h2 style="font-family:var(--serif);font-size:19px">快捷看板</h2><span style="font-size:11px;color:var(--faint)">Widget SDK · ${ws.length} 个卡片</span></div><div class="widget-grid">${ws.map(w => {
+    const fields = Object.values(w.fields || {});
+    return `<article class="card widget-card"><div class="widget-top"><b>${esc(w.name)}</b>${w.error ? '<span class="pill warn">不可用</span>' : (w.cached ? '<span class="chip">缓存</span>' : '<span class="pill ok">实时</span>')}</div>${w.error ? `<div class="mini-empty">${esc(w.error)}</div>` : `<div class="widget-fields">${fields.length ? fields.map(f => `<div class="widget-field"><span>${esc(f.label)}</span><b>${f.value == null ? '—' : esc(String(f.value))}${f.unit ? `<small>${esc(f.unit)}</small>` : ''}</b></div>`).join('') : '<div class="mini-empty">无字段映射</div>'}</div>`}</article>`;
+  }).join('')}</div>`;
+  host.appendChild(sec);
 }
 
 function containerCard(c) {

@@ -337,3 +337,24 @@ servers:
 # tag_styles:
 #   prod: "#e11d48"
 #   web: "#0f766e"
+
+
+# v1.25–v1.28：Agent / SLA / Widget SDK / 保留策略 / 工具箱根目录 / 备份目标示例
+# file_roots: ["/opt/opshub/files"]
+# site_roots: ["/opt/opshub/sites"]
+# cert_roots: ["/opt/opshub/certs"]
+# backup_root: /opt/opshub/backups
+# backup_targets:
+#   - {id: objects, name: 对象存储, type: s3, remote: "bucket/opshub"}
+# retention: {metrics: 7, checks: 30, events: 90, audit: 90, incidents: 180, task_runs: 180, notifications: 30}
+# widgets:
+#   - id: my-docker
+#     name: Docker 容器
+#     url: "http://127.0.0.1:9000/api/endpoints/1/docker/containers/json?all=1"
+#     allow_private: true          # 默认禁止访问内网/本机，需显式开启
+#     cache_ttl: 60
+#     fields:
+#       - {key: count, label: 容器数, jsonpath: "length"}
+# tasks:
+#   - {id: cron-refresh, name: 每 10 分钟刷新, type: refresh, cron: "*/10 * * * *"}
+#   - {id: db-nightly, name: 夜间数据库备份, type: db_backup, server_id: s1, kind: mysql, database: app, cron: "0 3 * * *"}

@@ -999,6 +999,19 @@ class Inventory:
             clean_tgs.append({"id": tid, "name": str(tg.get("name") or tid), "type": typ,
                               "remote": str(tg.get("remote") or "").strip(), "enabled": bool(tg.get("enabled", True))})
         data["backup_targets"] = clean_tgs
+        ret_defaults = {"metrics": 7, "checks": 30, "events": 90, "audit": 90, "incidents": 180,
+                        "task_runs": 180, "notifications": 30}
+        raw_ret = data.get("retention") or {}
+        if not isinstance(raw_ret, dict):
+            raise ValueError("inventory.retention 必须是映射")
+        ret = dict(ret_defaults)
+        for k, v in raw_ret.items():
+            if k not in ret_defaults:
+                raise ValueError(f"retention.{k} 不支持（可选：{', '.join(ret_defaults)}）")
+            if not isinstance(v, int) or isinstance(v, bool) or not (1 <= v <= 3650):
+                raise ValueError(f"retention.{k} 必须是 1-3650 的整数天")
+            ret[k] = v
+        data["retention"] = ret
         data["notifications"] = self._notifications(data.get("notifications"))
         hook_ids = {h.get("id") for h in data["notifications"]}
         raw_groups = data.get("notification_groups") or []
@@ -1251,6 +1264,13 @@ class Inventory:
 
     def backup_targets(self) -> list[dict]:
         return list(self.data.get("backup_targets") or [])
+
+    def retention(self) -> dict:
+        return dict(self.data.get("retention") or {"metrics": 7, "checks": 30, "events": 90, "audit": 90,
+                                                   "incidents": 180, "task_runs": 180, "notifications": 30})
+
+    def widgets(self) -> list:
+        return list(self.data.get("widgets") or [])
 
     def tag_styles(self) -> dict[str, str]:
         return dict(self.data.get("tag_styles") or {})

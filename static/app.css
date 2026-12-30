@@ -1100,3 +1100,13 @@ svg { display: block; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chips .chip { font-size: 11px; }
 details > summary { cursor: pointer; list-style: none; margin-top: 8px; }
+
+
+/* ===== v1.26.0 · Widget 卡片 ===== */
+.widget-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.widget-card { padding: 12px 14px; }
+.widget-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.widget-fields { display: flex; flex-wrap: wrap; gap: 12px; }
+.widget-field span { display: block; font-size: 10px; color: var(--faint); letter-spacing: .04em; }
+.widget-field b { font-family: var(--serif); font-size: 21px; }
+.widget-field small { font-size: 10px; color: var(--muted); margin-left: 2px; }

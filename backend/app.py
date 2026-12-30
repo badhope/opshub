@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import time
+import yaml
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -27,6 +28,7 @@ import collector as collector_mod
 import containers
 import db
 import diag
+import edge
 import files
 import hostmgr
 import inventory
@@ -37,8 +39,9 @@ import schemas
 import sshutil
 import status as status_mod
 import vault
+import widgets
 
-VERSION = "1.24.0"
+VERSION = "1.28.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -767,7 +770,7 @@ async def api_stacks(sid: str, ses: dict = Depends(require_session)):
             "stacks": data.get("stacks", [])}
 
 
-# ---------------- v1.24.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
+# ---------------- v1.28.0 容器编排：镜像 / 卷 / 网络 / 生命周期 / Compose ----------------
 
 def _compose_root(requested: str = "") -> str:
     roots = get_inv().compose_roots()
@@ -1014,7 +1017,7 @@ async def api_registry_logout(sid: str, body: schemas.RegistryLogoutIn, request:
     return res
 
 
-# ---------------- v1.24.0 Cockpit 主机管理 ----------------
+# ---------------- v1.28.0 Cockpit 主机管理 ----------------
 
 @app.get("/api/servers/{sid}/host/firewall")
 async def api_host_firewall(sid: str, ses: dict = Depends(require_session)):
@@ -1108,7 +1111,7 @@ async def api_host_timers(sid: str, ses: dict = Depends(require_session)):
     return await hostmgr.timers_overview(require_server(sid))
 
 
-# ---------------- v1.24.0 1Panel 工具箱：文件/站点/SSL/数据库备份/模板 ----------------
+# ---------------- v1.28.0 1Panel 工具箱：文件/站点/SSL/数据库备份/模板 ----------------
 
 def _vault_password(vid: int | None) -> tuple[str, str]:
     if vid is None:
@@ -1295,6 +1298,180 @@ async def api_panel_download(sid: str, request: Request, path: str = "", ses: di
     db.add_audit(ses["username"], "下载备份文件", f"{s['name']} / {name}", path[:300], client_ip(request), sid)
     return Response(content=data, media_type="application/octet-stream", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"})
+
+
+# ---------------- v1.25–v1.28 Agent / Widget / SLA / 平台工程化 ----------------
+
+@app.post("/api/agent/report")
+async def api_agent_report(request: Request):
+    raw = request.headers.get("x-agent-token", "")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="上报 JSON 非法") from None
+    res = edge.report(raw, client_ip(request), body if isinstance(body, dict) else {})
+    if not res.get("ok"):
+        raise HTTPException(status_code=401, detail=res.get("error") or "Agent 鉴权失败")
+    sid = res["server_id"]
+    col = get_coll()
+    base = dict(col.latest.get(sid) or {})
+    base.update(res.get("data") or {})
+    base["ts"] = res.get("ts")
+    col.latest[sid] = base
+    col.online[sid] = True
+    return {"ok": True, "ts": res.get("ts")}
+
+
+@app.get("/api/agents")
+async def api_agents(ses: dict = Depends(require_session)):
+    return edge.list_agents()
+
+
+@app.post("/api/agents/{sid}/script")
+async def api_agent_script(sid: str, request: Request, ses: dict = Depends(require_csrf_admin)):
+    s = require_server(sid)
+    raw = edge.TOKEN_PREFIX + __import__("secrets").token_urlsafe(32)
+    db.agent_token_add(edge.token_hash(raw), raw[:22], sid, s["name"], int(time.time()))
+    site = get_inv().data.get("site") or {}
+    url = str(site.get("public_url") or "").strip() or str(request.base_url).rstrip("/")
+    script = edge.agent_script(url, sid, raw, 30)
+    db.add_audit(ses["username"], "生成 Agent 注册令牌", f"{s['name']} / {sid}", raw[:22], client_ip(request), sid)
+    return {"ok": True, "server_id": sid, "token": raw, "script": script}
+
+
+@app.delete("/api/agents/tokens/{tid}")
+async def api_agent_token_revoke(tid: int, request: Request, ses: dict = Depends(require_csrf_admin)):
+    if not db.agent_token_revoke(tid):
+        raise HTTPException(status_code=404, detail="Agent 令牌不存在")
+    db.add_audit(ses["username"], "吊销 Agent 令牌", f"#{tid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/sla")
+async def api_sla(days: int = 30, ses: dict = Depends(require_session)):
+    days = max(1, min(int(days), 365))
+    out = edge.sla_summary(days)
+    names = {}
+    inv_obj = get_inv()
+    for srv, svc in inv_obj.services():
+        names[inv_obj.service_key(srv["id"], svc["id"])] = f"{srv['name']} / {svc['name']}"
+    for x in out.get("services", []):
+        x["name"] = names.get(x["service_key"], x["service_key"])
+    return out
+
+
+@app.post("/api/ddns/preview")
+async def api_ddns_preview(body: dict, request: Request, ses: dict = Depends(require_csrf_operator)):
+    try:
+        res = edge.ddns_update(body.get("provider", ""), body.get("zone", ""), body.get("record", ""),
+                               body.get("record_type", "A"), "", body.get("ip", ""), dry_run=True)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    db.add_audit(ses["username"], "DDNS 变更预览", f"{res['provider']} / {res['record']}", f"{res['type']}={res['ip']}", client_ip(request))
+    return res
+
+
+@app.get("/api/widgets/templates")
+async def api_widget_templates(ses: dict = Depends(require_session)):
+    return {"templates": [{"id": k, **v} for k, v in widgets.WIDGET_TEMPLATES.items()]}
+
+
+@app.get("/api/widgets")
+async def api_widgets(ses: dict = Depends(require_session)):
+    ws = widgets.normalize_widgets(get_inv().widgets())
+    data = await widgets.fetch_all(ws)
+    return {"widgets": data, "count": len(data), "templates": [{"id": k, "name": v["name"]} for k, v in widgets.WIDGET_TEMPLATES.items()]}
+
+
+@app.post("/api/widgets/test")
+async def api_widget_test(body: dict, ses: dict = Depends(require_csrf_operator)):
+    ws = widgets.normalize_widgets([{**body, "id": "test"}])
+    if not ws:
+        raise HTTPException(status_code=400, detail="Widget 配置非法")
+    ws[0]["cache_ttl"] = 0
+    return await widgets.fetch_widget(ws[0])
+
+
+@app.get("/api/sessions")
+async def api_sessions(ses: dict = Depends(require_admin)):
+    import hashlib as _hl
+    rows = []
+    for r in db.session_list():
+        rows.append({"id": _hl.sha256(str(r["token_hash"]).encode()).hexdigest()[:16], "username": r.get("username"),
+                     "role": r.get("role"), "created_at": r.get("created_at"), "expires_at": r.get("expires_at"), "ip": r.get("ip")})
+    return {"sessions": rows}
+
+
+@app.delete("/api/sessions/{sid}")
+async def api_session_revoke(sid: str, request: Request, ses: dict = Depends(require_csrf_admin)):
+    if not db.session_revoke_by_id(sid):
+        raise HTTPException(status_code=404, detail="会话不存在或已过期")
+    db.add_audit(ses["username"], "踢出登录会话", f"session:{sid}", "", client_ip(request))
+    return {"ok": True}
+
+
+@app.get("/api/settings/retention")
+async def api_retention(ses: dict = Depends(require_session)):
+    return {"retention": get_inv().retention()}
+
+
+@app.get("/api/export/inventory")
+async def api_export_inventory(request: Request, ses: dict = Depends(require_admin)):
+    inv_obj = get_inv()
+    raw = yaml.safe_load(inv_obj.path.read_text(encoding="utf-8")) or {}
+    SECRET_KEYS = {"password", "pass", "token", "secret", "headers", "smtp_pass", "push_token", "password_vault_id", "vault_id"}
+
+    def redact(obj):
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                if str(k).lower() in SECRET_KEYS or "secret" in str(k).lower() or "password" in str(k).lower() or str(k).lower().endswith("token"):
+                    out[k] = "***REDACTED***"
+                else:
+                    out[k] = redact(v)
+            return out
+        if isinstance(obj, list):
+            return [redact(x) for x in obj]
+        return obj
+    safe = redact(raw)
+    text = yaml.safe_dump(safe, allow_unicode=True, sort_keys=False)
+    db.add_audit(ses["username"], "导出脱敏清单", "inventory.yml", f"{len(text)} bytes", client_ip(request))
+    return Response(text, media_type="application/yaml; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="inventory.redacted.yml"', "Cache-Control": "no-store"})
+
+
+@app.get("/metrics")
+async def prometheus_metrics(request: Request):
+    tok = os.environ.get("OPSHUB_METRICS_TOKEN", "")
+    if tok and request.headers.get("authorization", "") != f"Bearer {tok}":
+        raise HTTPException(status_code=401, detail="指标鉴权失败")
+    col = get_coll()
+    inv_obj = get_inv()
+    lines = ["# HELP opshub_server_online 服务器在线状态", "# TYPE opshub_server_online gauge"]
+    for s in inv_obj.servers():
+        sid = s["id"]
+        m = col.latest.get(sid) or {}
+        on = 1 if col.online.get(sid) else 0
+        lines.append(f'opshub_server_online{{server="{sid}"}} {on}')
+        for key, metric in (("cpu", "cpu_percent"), ("mem_pct", "memory_percent"), ("disk_pct", "disk_percent")):
+            if m.get(key) is not None:
+                lines.append(f'opshub_server_{metric}{{server="{sid}"}} {float(m[key])}')
+    lines += ["# HELP opshub_service_up 服务健康状态", "# TYPE opshub_service_up gauge"]
+    for srv, svc in inv_obj.services():
+        if not inventory.is_monitored(svc):
+            continue
+        key = inv_obj.service_key(srv["id"], svc["id"])
+        h = col.health.get(key) or {}
+        val = 1 if h.get("ok") is True else (0 if h.get("ok") is False else -1)
+        lines.append(f'opshub_service_up{{server="{srv["id"]}",service="{svc["id"]}"}} {val}')
+        if h.get("latency_ms") is not None:
+            lines.append(f'opshub_service_latency_ms{{server="{srv["id"]}",service="{svc["id"]}"}} {float(h["latency_ms"])}')
+    inc = db.incident_summary()
+    lines += [f"opshub_incidents_active {inc.get('active', 0)}", f"opshub_incidents_last_24h {inc.get('last_24h', 0)}"]
+    for tid, st in db.task_state_all().items():
+        ok = st.get("last_ok")
+        lines.append(f'opshub_task_last_success{{task="{tid}"}} {1 if ok == 1 else 0}')
+    return Response("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 # ---------------- 事件 Webhook / 多渠道通知 ----------------

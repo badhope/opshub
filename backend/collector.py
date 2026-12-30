@@ -1531,7 +1531,11 @@ class Collector:
     async def _cleanup_loop(self) -> None:
         while True:
             try:
-                db.cleanup_old()
+                ret = self.inv.retention()
+                db.cleanup_old(days_metrics=int(ret.get("metrics", 7)), days_checks=int(ret.get("checks", 30)),
+                               days_events=int(ret.get("events", 90)), days_audit=int(ret.get("audit", 90)),
+                               days_incidents=int(ret.get("incidents", 180)), days_task_runs=int(ret.get("task_runs", 180)),
+                               days_notifications=int(ret.get("notifications", 30)))
                 db.backup_db()
             except Exception as e:
                 logger.warning("cleanup loop: %s", e)
