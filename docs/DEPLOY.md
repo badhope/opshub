@@ -22,6 +22,12 @@ OpsHub 是一套可复用的服务器统一管理框架：代码不需要改后�
    - 服务监控在原有 HTTP 基础上新增高级检查字段 `method` / `headers` / `body` / `expect_status` / `expect_contains` / `expect_json`（点路径或数组下标，如 `{"data.healthy": true}`）；新增 `type: tcp`（`target_host` + `port`）、`type: ping`（`target_host`）、`type: dns`（`target_host` + `record: A|AAAA`，可选 `expect_contains`）、`type: push`（`push_token` 8–64 位字母数字 `_`/`-` + `grace_minutes` 1–1440）；Push 服务页面会显示心跳地址 `/api/push/<push_token>`，外部 cron 定时 GET/POST 即可，超过宽限期未收到心跳判定异常。
    - 监控指标自动增加 Swap 与网络吞吐（按网卡累计字节差分，不含 lo），监控页展示 Swap 曲线与网络吞吐图；每 6 小时采集待更新软件包数量与是否需要重启，节点详情展示并在进入/解除状态时写入事件与告警历史（`rule_id: fact-reboot / fact-updates`，走 `resource_alert` / `resource_recovered` 通知）；`alerts` 规则支持 `swap_pct`、`net_rx_bps`、`net_tx_bps`，默认新增 `swap-high`（85%，持续 300 秒）。
    - 容器页支持批量容器操作与 Compose 栈一键启动 / 停止 / 重启（按 `com.docker.compose.project` 标签识别），必须输入动作确认词并逐项写审计。
+9. **硬件监控、新探针与多节点拨测（v1.20.0+）**：
+   - 指标自动新增每核 CPU、逐网卡吞吐、整盘读写、温度（`/sys/class/thermal`）、电池（`/sys/class/power_supply/BAT*`）；系统有 `smartctl` 时采集 SMART 健康/温度/通电时间，有 `zpool` 时采集 ZFS 池状态，无工具时界面显示「未检测/未安装」而非报错。
+   - 新服务监控类型：`tls`（`target_host`、可选 `port` 默认 443）、`dns` 支持 `record: A|AAAA|CNAME|MX|TXT|NS|SRV|CAA`、`mysql/postgresql/redis/mqtt/smtp/ftp/sftp/websocket` 协议探测（协议握手/轻量只读；Redis/SMTP/FTP/SFTP 支持认证，密码可用 `password_vault_id` 引用凭据库）、`docker`（`container` 或 `stack`）；`interval_seconds`（10–3600）控制每服务探测间隔；`probe_from` 可指定另一台源服务器执行 HTTP/TCP/Ping 探测。
+   - HTTP 新增 `follow_redirects`、`ignore_tls`、`basic_auth`（`username` + `password`/`password_vault_id`）、`timeout_seconds`、`max_response_kb`；`conditions` 支持 `status` / `latency` / `body_contains` / `json` 与 `consecutive_failures` / `consecutive_successes` / `window_failures` 条件（`mode: all|any`）。
+   - `probes` 配置多节点网络质量拨测（`sources` × `targets`：`tcp`/`ping`/`http`，`interval_seconds`）；结果保留 30 天，连续 2 次失败触发 `resource_alert`（`rule_id: netprobe:*`）并在「网络质量」页展示延迟、丢包、抖动、24h 可用率与趋势。
+   - `alerts` 新增指标 `temp_max`、`disk_read_bps`、`disk_write_bps`、`battery_pct`、`smart_ok`、`zfs_ok` 与比较符 `op`（`ge/gt/le/lt/eq`）；默认新增 `temp-high`、`smart-failed`、`zfs-degraded`。
 
 ## 部署到一台 Linux 入口机（systemd + Nginx）
 
@@ -143,11 +149,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.19.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.20.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 11900` / `versionName 1.19.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 12000` / `versionName 1.20.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名 / 应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 

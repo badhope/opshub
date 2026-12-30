@@ -20,12 +20,19 @@ ID_PAT = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 UNIT_PAT = r"^[A-Za-z0-9@_.:\-]+$"
 
 
+SERVICE_TYPES = ("http", "tcp", "ping", "dns", "push", "tls", "mysql", "postgresql", "redis",
+                 "mqtt", "smtp", "ftp", "sftp", "websocket", "docker")
+DNS_RECORDS = ("A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA")
+
+
 def is_monitored(svc: dict) -> bool:
-    """服务是否配置了可执行的监控/探针（http 需要 health_url；tcp/ping/dns/push 默认启用）。"""
+    """服务是否配置了可执行的监控/探针（http/websocket 需要健康地址，其余类型配置即启用）。"""
     kind = svc.get("type") or "http"
     if kind == "http":
         return bool(svc.get("health_url"))
-    return kind in ("tcp", "ping", "dns", "push")
+    if kind == "websocket":
+        return bool(svc.get("health_url"))
+    return kind in SERVICE_TYPES
 
 
 def _clean_error(e: ValidationError, prefix: str = "") -> ValueError:
@@ -171,17 +178,32 @@ class ServiceModel(Loose):
     icon: str = ""
     order: int = 0
     tags: list[str] = Field(default_factory=list)
-    # 监控类型与高级参数（http 兼容旧配置；tcp/ping/dns/push 主动/被动探针）
-    type: Literal["http", "tcp", "ping", "dns", "push"] = "http"
+    # 监控类型与高级参数（http 兼容旧配置；其余为主动/被动探针）
+    type: Literal["http", "tcp", "ping", "dns", "push", "tls", "mysql", "postgresql", "redis",
+                  "mqtt", "smtp", "ftp", "sftp", "websocket", "docker"] = "http"
     method: Literal["GET", "HEAD", "POST"] = "GET"
     headers: dict[str, str] = Field(default_factory=dict)
     body: str = ""
     expect_json: dict[str, Any] = Field(default_factory=dict)
     target_host: str = ""
     port: int | None = None
-    record: Literal["A", "AAAA"] = "A"
+    record: Literal["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA"] = "A"
     push_token: str = ""
     grace_minutes: int = Field(5, ge=1, le=1440)
+    # 高级协议/条件/调度参数
+    username: str = ""
+    password: str = ""
+    password_vault_id: int | None = None
+    timeout_seconds: int = Field(8, ge=1, le=30)
+    max_response_kb: int = Field(64, ge=1, le=1024)
+    follow_redirects: bool = False
+    ignore_tls: bool = False
+    save_response_sample: bool = False
+    interval_seconds: int = Field(40, ge=10, le=3600)
+    probe_from: str = ""
+    container: str = ""
+    stack: str = ""
+    conditions: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -236,6 +258,43 @@ class ServiceModel(Loose):
             d["grace_minutes"] = int(d.get("grace_minutes", 5) or 5)
         except (TypeError, ValueError):
             raise ValueError("grace_minutes 必须是 1-1440 的整数")
+        d["username"] = str(d.get("username") or "")
+        d["password"] = str(d.get("password") or "")
+        pv_id = d.get("password_vault_id")
+        if pv_id in ("", None):
+            d["password_vault_id"] = None
+        else:
+            try:
+                d["password_vault_id"] = int(pv_id)
+            except (TypeError, ValueError):
+                raise ValueError("password_vault_id 必须是整数")
+        for key in ("timeout_seconds", "max_response_kb", "interval_seconds"):
+            default = {"timeout_seconds": 8, "max_response_kb": 64, "interval_seconds": 40}[key]
+            try:
+                d[key] = int(d.get(key, default) if d.get(key) not in ("", None) else default)
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} 必须是整数")
+        for key in ("follow_redirects", "ignore_tls", "save_response_sample"):
+            v = d.get(key, False)
+            d[key] = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on")
+        d["probe_from"] = str(d.get("probe_from") or "").strip()
+        d["container"] = str(d.get("container") or "").strip()
+        d["stack"] = str(d.get("stack") or "").strip()
+        cond = d.get("conditions")
+        if cond in (None, {}):
+            d["conditions"] = {}
+        elif isinstance(cond, list):
+            d["conditions"] = {"mode": "all", "rules": cond}
+        elif isinstance(cond, dict):
+            rules = cond.get("rules") or []
+            if not isinstance(rules, list) or any(not isinstance(r, dict) for r in rules):
+                raise ValueError("conditions.rules 必须是条件对象列表")
+            mode = str(cond.get("mode") or "all").lower()
+            if mode not in ("all", "any"):
+                raise ValueError("conditions.mode 只能是 all 或 any")
+            d["conditions"] = {"mode": mode, "rules": rules}
+        else:
+            raise ValueError("conditions 必须是条件列表或 {mode, rules} 映射")
         pub = d.get("public", False)
         d["public"] = pub if isinstance(pub, bool) else str(pub).strip().lower() in ("1", "true", "yes", "on")
         try:
@@ -256,22 +315,38 @@ class ServiceModel(Loose):
     @field_validator("health_url")
     @classmethod
     def _http(cls, v: str) -> str:
-        if v and not v.startswith(("http://", "https://")):
-            raise ValueError("health_url 必须是 http(s) 地址")
+        if v and not v.startswith(("http://", "https://", "ws://", "wss://")):
+            raise ValueError("health_url 必须是 http(s) 或 ws(s) 地址")
         return v
 
     @model_validator(mode="after")
     def _check_type(self) -> "ServiceModel":
+        host_ok = bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9.:_-]{0,252}$", self.target_host or ""))
         if self.type == "http":
-            pass  # 允许只登记展示的服务（无 health_url 时不参与主动探测，由显式 HTTP 监控按需配置）
-        elif self.type in ("tcp", "ping", "dns"):
-            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9.:_-]{0,252}$", self.target_host or ""):
+            if self.health_url and not self.health_url.startswith(("http://", "https://")):
+                raise ValueError("type=http 的 health_url 必须是 http(s) 地址")
+        elif self.type in ("tcp", "ping", "dns", "tls", "mysql", "postgresql", "redis", "mqtt",
+                           "smtp", "ftp", "sftp"):
+            if not host_ok:
                 raise ValueError(f"type={self.type} 需要合法的 target_host（域名或 IP）")
             if self.type == "tcp" and (self.port is None or not (1 <= self.port <= 65535)):
                 raise ValueError("type=tcp 需要 port（1-65535）")
+            if self.port is not None and not (1 <= self.port <= 65535):
+                raise ValueError("port 必须是 1-65535 的整数")
+        elif self.type == "websocket":
+            if not (self.health_url.startswith("ws://") or self.health_url.startswith("wss://")):
+                raise ValueError("type=websocket 需要 ws:// 或 wss:// 的 health_url")
+        elif self.type == "docker":
+            ref = self.container or self.stack
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$", ref or ""):
+                raise ValueError("type=docker 需要 container 或 stack（1-100 位字母数字_.-）")
         elif self.type == "push":
             if not re.match(r"^[A-Za-z0-9_-]{8,64}$", self.push_token or ""):
                 raise ValueError("type=push 需要 8-64 位 push_token（字母/数字/下划线/连字符）")
+        if self.probe_from and not ID_RE.match(self.probe_from):
+            raise ValueError("probe_from 必须是服务器 id")
+        if self.password_vault_id is not None and self.password_vault_id < 1:
+            raise ValueError("password_vault_id 必须是正整数")
         return self
 
 
@@ -376,7 +451,9 @@ class ServerModel(Loose):
 
 class AlertModel(BaseModel):
     id: str = Field(pattern=ID_PAT)
-    metric: Literal["cpu", "mem_pct", "disk_pct", "swap_pct", "load1", "load5", "load15", "net_rx_bps", "net_tx_bps"]
+    metric: Literal["cpu", "mem_pct", "disk_pct", "swap_pct", "load1", "load5", "load15", "net_rx_bps", "net_tx_bps",
+                    "temp_max", "disk_read_bps", "disk_write_bps", "battery_pct", "smart_ok", "zfs_ok"]
+    op: Literal["ge", "gt", "le", "lt", "eq"] = "ge"
     threshold: float = Field(..., gt=0)
     sustain: int = Field(120, ge=0, le=86400)
     level: Literal["warning", "critical"] = "warning"
@@ -392,6 +469,7 @@ class AlertModel(BaseModel):
         d = dict(data)
         d["id"] = str(d.get("id") or "").strip()
         d["metric"] = str(d.get("metric") or "cpu").strip()
+        d["op"] = str(d.get("op") or "ge").strip().lower()
         d["label"] = str(d.get("label") or "").strip()
         try:
             d["threshold"] = float(d.get("threshold"))
@@ -425,7 +503,10 @@ DEFAULT_ALERTS: list[dict] = [
     {"id": "mem-high", "metric": "mem_pct", "threshold": 90, "sustain": 180, "level": "warning", "label": "内存使用率过高", "servers": ["*"], "enabled": True},
     {"id": "disk-high", "metric": "disk_pct", "threshold": 85, "sustain": 300, "level": "warning", "label": "磁盘使用率过高", "servers": ["*"], "enabled": True},
     {"id": "load1-high", "metric": "load1", "threshold": 8, "sustain": 300, "level": "warning", "label": "1 分钟平均负载过高", "servers": ["*"], "enabled": True},
-    {"id": "swap-high", "metric": "swap_pct", "threshold": 85, "sustain": 300, "level": "warning", "label": "Swap 使用率过高", "servers": ["*"], "enabled": True},
+    {"id": "swap-high", "metric": "swap_pct", "threshold": 85, "sustain": 300, "level": "warning", "label": "Swap 使用率过高", "servers": ["*"], "enabled": True, "op": "ge"},
+    {"id": "temp-high", "metric": "temp_max", "threshold": 80, "sustain": 120, "level": "warning", "label": "系统温度过高", "servers": ["*"], "enabled": True, "op": "ge"},
+    {"id": "smart-failed", "metric": "smart_ok", "threshold": 1, "sustain": 0, "level": "critical", "label": "磁盘 SMART 健康异常", "servers": ["*"], "enabled": True, "op": "lt"},
+    {"id": "zfs-degraded", "metric": "zfs_ok", "threshold": 1, "sustain": 0, "level": "warning", "label": "ZFS 存储池异常", "servers": ["*"], "enabled": True, "op": "lt"},
 ]
 
 
@@ -608,6 +689,105 @@ DEFAULT_TASKS: list[dict] = [
 ]
 
 
+class ProbeTargetModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    name: str = ""
+    type: Literal["tcp", "ping", "http"] = "tcp"
+    host: str = ""
+    port: int | None = None
+    url: str = ""
+    expect_status: list[int] | None = None
+    timeout_seconds: int = Field(5, ge=1, le=20)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("probes.targets 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["name"] = str(d.get("name") or d["id"]).strip()
+        d["type"] = str(d.get("type") or "tcp").strip().lower()
+        d["host"] = str(d.get("host") or "").strip()
+        d["url"] = str(d.get("url") or "").strip()
+        pv = d.get("port")
+        if pv in ("", None):
+            d["port"] = None
+        else:
+            try:
+                d["port"] = int(pv)
+            except (TypeError, ValueError):
+                raise ValueError("port 必须是 1-65535 的整数")
+        es = d.get("expect_status")
+        if isinstance(es, int):
+            d["expect_status"] = [es]
+        elif isinstance(es, (list, tuple)):
+            d["expect_status"] = [int(x) for x in es if str(x).strip().isdigit()]
+        else:
+            d["expect_status"] = None
+        try:
+            d["timeout_seconds"] = int(d.get("timeout_seconds", 5) or 5)
+        except (TypeError, ValueError):
+            raise ValueError("timeout_seconds 必须是整数")
+        return d
+
+    @model_validator(mode="after")
+    def _check(self) -> "ProbeTargetModel":
+        if self.type == "tcp":
+            if not self.host or self.port is None or not (1 <= self.port <= 65535):
+                raise ValueError("target type=tcp 需要 host 与 port（1-65535）")
+        elif self.type == "ping":
+            if not self.host:
+                raise ValueError("target type=ping 需要 host")
+        elif self.type == "http":
+            if not self.url.startswith(("http://", "https://")):
+                raise ValueError("target type=http 需要 http(s) url")
+        return self
+
+
+class NetworkProbeModel(BaseModel):
+    id: str = Field(pattern=ID_PAT)
+    name: str = ""
+    enabled: bool = True
+    sources: list[str] = Field(default_factory=list)
+    targets: list[ProbeTargetModel] = Field(default_factory=list)
+    interval_seconds: int = Field(60, ge=15, le=3600)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pre(cls, data: Any) -> dict:
+        if not isinstance(data, dict):
+            raise ValueError("probes 条目必须是映射")
+        d = dict(data)
+        d["id"] = str(d.get("id") or "").strip()
+        d["name"] = str(d.get("name") or d["id"]).strip()
+        src = d.get("sources") or []
+        if isinstance(src, str):
+            src = [x.strip() for x in src.split(",") if x.strip()]
+        if not isinstance(src, (list, tuple)) or not src:
+            raise ValueError("probes.sources 必须是非空服务器 id 列表")
+        for x in src:
+            if not isinstance(x, str) or not ID_RE.match(x):
+                raise ValueError(f"probes.sources 中的服务器 id 非法：{x!r}")
+        d["sources"] = list(src)
+        en = d.get("enabled", True)
+        d["enabled"] = en if isinstance(en, bool) else str(en).strip().lower() in ("1", "true", "yes", "on")
+        try:
+            d["interval_seconds"] = int(d.get("interval_seconds", 60) or 60)
+        except (TypeError, ValueError):
+            raise ValueError("interval_seconds 必须是整数")
+        return d
+
+    @model_validator(mode="after")
+    def _check(self) -> "NetworkProbeModel":
+        if not self.targets:
+            raise ValueError("probes.targets 不能为空")
+        ids = [t.id for t in self.targets]
+        if len(set(ids)) != len(ids):
+            raise ValueError("probes.targets id 重复")
+        return self
+
+
 class Inventory:
     def __init__(self, path: Path | None = None):
         self.path = path or INVENTORY_PATH
@@ -709,6 +889,30 @@ class Inventory:
                 qlen = len(srv.get("quick_commands") or [])
                 if t.get("index") is None or not (0 <= int(t["index"]) < qlen):
                     raise ValueError(f"tasks {t['id']}: quick index 超出 quick_commands 范围")
+        # 服务 probe_from 校验
+        for srv in servers:
+            for svc in srv.get("services", []):
+                pf = svc.get("probe_from")
+                if pf and not any(x["id"] == pf for x in servers):
+                    raise ValueError(f"server {srv['id']} service {svc.get('id')}: probe_from {pf} 不存在")
+        # 多节点网络拨测
+        raw_probes = data.get("probes") or []
+        if not isinstance(raw_probes, list):
+            raise ValueError("inventory.probes 必须是列表")
+        probes, seen_p = [], set()
+        for raw_p in raw_probes:
+            try:
+                pr = NetworkProbeModel.model_validate(raw_p).model_dump()
+            except ValidationError as e:
+                raise _clean_error(e, "probes") from None
+            if pr["id"] in seen_p:
+                raise ValueError(f"probes id 重复：{pr['id']}")
+            seen_p.add(pr["id"])
+            for src in pr["sources"]:
+                if not any(x["id"] == src for x in servers):
+                    raise ValueError(f"probes {pr['id']}: source {src} 不存在")
+            probes.append(pr)
+        data["probes"] = probes
         with self._lock:
             self._data = data
             self._mtime = os.path.getmtime(self.path)
@@ -790,6 +994,12 @@ class Inventory:
 
     def alert_rules(self, include_disabled: bool = False) -> list[dict]:
         return [a for a in self.data.get("alerts", []) if include_disabled or a.get("enabled", True)]
+
+    def probe_rules(self, include_disabled: bool = False) -> list[dict]:
+        return [p for p in self.data.get("probes", []) if include_disabled or p.get("enabled", True)]
+
+    def probe(self, pid: str) -> dict | None:
+        return next((p for p in self.data.get("probes", []) if p.get("id") == pid), None)
 
     def cert_hosts(self) -> list[str]:
         hosts: list[str] = []

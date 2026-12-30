@@ -14,6 +14,17 @@ certificates:
   - app.example.com
   - status.example.com
 
+# 多节点网络质量拨测（可选）
+# probes:
+#   - id: mesh-core
+#     name: 核心线路拨测
+#     sources: [edge, app-1]
+#     interval_seconds: 60
+#     targets:
+#       - {id: gateway-https, name: Gateway HTTPS, type: http, url: "https://gateway.example.com/healthz", expect_status: [200]}
+#       - {id: gateway-ping, name: Gateway Ping, type: ping, host: gateway.example.com}
+#       - {id: app-ssh, name: App SSH, type: tcp, host: 203.0.113.20, port: 22}
+
 # 资源阈值告警（可选）：缺省使用内置默认规则；写 alerts: [] 可关闭全部资源告警
 # metric 支持：cpu / mem_pct / disk_pct / load1 / load5 / load15
 # sustain 为持续超过阈值的秒数；servers 可为 ["*"] 或服务器 id 列表
@@ -169,6 +180,29 @@ servers:
       #   body: '{"probe":true}'
       #   expect_status: [200]
       #   expect_json: {ok: true, "data.healthy": true}
+      # - id: tls-site
+      #   name: 站点证书
+      #   type: tls
+      #   target_host: gateway.example.com
+      #   port: 443
+      # - id: mysql-main
+      #   name: MySQL
+      #   type: mysql
+      #   target_host: 203.0.113.20
+      #   port: 3306
+      # - id: redis-cache
+      #   name: Redis
+      #   type: redis
+      #   target_host: 203.0.113.20
+      #   port: 6379
+      #   password_vault_id: 12          # 从凭据库引用密码（仅管理员可访问凭据库）
+      # - id: compose-web
+      #   name: Web 容器
+      #   type: docker
+      #   stack: gateway
+      #   interval_seconds: 60           # 每服务独立探测间隔（10-3600）
+      #   conditions: {mode: all, rules: [{type: latency, op: lte, value: 500}, {type: consecutive_failures, value: 2}]}
+      #   probe_from: edge               # 从指定源服务器执行 HTTP/TCP/Ping
     quick_commands:
       - label: 磁盘占用
         cmd: df -h / | tail -1

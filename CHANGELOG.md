@@ -2,6 +2,18 @@
 
 版本号遵循语义化版本 `vMAJOR.MINOR.PATCH`；本文件只记录主要能力变化，完整提交历史见 Git。
 
+## v1.20.0 · 2026-12-30
+
+第四批开源对标（Beszel 硬件/存储健康 + Uptime Kuma 协议探针 + Nezha 多节点拨测）：
+
+- **指标采集扩展**：指标脚本新增每核 CPU、整盘读写字节、逐网卡累计字节、最高温度（thermal_zone）、电池电量、SMART 健康/温度/通电时间（smartctl，可用时）、ZFS 池状态（zpool，可用时）；`metrics` / `metrics_rollup` 幂等迁移新增列，降采样与监控曲线同步支持 `disk_read_bps` / `disk_write_bps` / `temp_max`。
+- **资源告警**：`alerts` 支持 `temp_max`、`disk_read_bps`、`disk_write_bps`、`battery_pct`、`smart_ok`、`zfs_ok` 及比较符 `op`（ge/gt/le/lt/eq）；默认新增 `temp-high`（80°C）、`smart-failed`（SMART&lt;1）、`zfs-degraded`（ZFS&lt;1）三条安全规则，共 9 条默认规则。
+- **HTTP 高级参数与条件引擎**：HTTP 探测支持 `follow_redirects`、`ignore_tls`、`basic_auth`（密码可来自 `password_vault_id`）、`timeout_seconds`、`max_response_kb`；`conditions` 支持 `status` / `latency` / `body_contains` / `json` 与连续失败、连续成功恢复、最近 N 次窗口失败阈值（mode all/any），条件不满足在服务详情展示原因。
+- **新监控类型**：新增 `tls`（读取证书到期天数、颁发者并联动证书页与 `cert_expiring` 事件）、`dns` 记录扩展 CNAME/MX/TXT/NS/SRV/CAA（纯 Python DNS 解析）、`mysql` / `postgresql` / `redis` / `mqtt` / `smtp` / `ftp` / `sftp` / `websocket` 协议探针、`docker` 容器/堆栈运行与健康检查；`interval_seconds` 每服务独立探测间隔、`probe_from` 指定源服务器执行远程 HTTP/TCP/Ping。
+- **多节点网络质量拨测**：inventory 新增 `probes`（sources × targets：tcp/ping/http，独立间隔）；采集器写入 `probe_results` 并连续 2 次失败触发 `resource_alert`、恢复自动闭环；新增 `/api/probes` 与 `POST /api/probes/{id}/run`，新增「网络质量」页面展示延迟、丢包、抖动、24h 可用率、迷你趋势与立即拨测。
+- **节点界面**：总览事实条扩展为 6 项（Swap / 网络 / 磁盘读写 / 温度电池 / 更新 / 重启）；节点详情新增「存储与硬件」卡（SMART、ZFS、每核 CPU、每接口吞吐）；监控页新增磁盘吞吐曲线；服务卡与节点卡展示温度/SMART/ZFS 异常提示与探测间隔。
+- **文档与计划**：REFERENCE-PLAN 勾选 M01–M12 并记录 v1.20.0；README/README.en、API、DEPLOY、示例清单同步更新。
+
 ## v1.19.0 · 2026-12-30
 
 第三批开源对标补齐（Uptime Kuma Push/更多探针、Portainer/Komodo 批量容器与栈操作、Beszel 网络/Swap/更新/重启提醒、Cockpit/1Panel 多用户与令牌）：

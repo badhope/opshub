@@ -527,7 +527,7 @@ def test_inventory_alert_rules_and_service_extras(tmp_path):
     inv = inventory.Inventory(p)
     svc = inv.server("a")["services"][0]
     assert svc["public"] is True and svc["retries"] == 2
-    assert [r["id"] for r in inv.alert_rules()] == ["disk-critical", "cpu-high", "mem-high", "disk-high", "load1-high", "swap-high"]
+    assert [r["id"] for r in inv.alert_rules()] == ["disk-critical", "cpu-high", "mem-high", "disk-high", "load1-high", "swap-high", "temp-high", "smart-failed", "zfs-degraded"]
     p.write_text("alerts: []\nservers:\n  - id: a\n    host: 203.0.113.5\n", encoding="utf-8")
     assert inventory.Inventory(p).alert_rules() == []
     p.write_text(
@@ -1143,3 +1143,183 @@ def test_v119_fact_reminders_and_new_metric_alerts(tmp_path, fresh_db, monkeypat
                           {"pending_updates": 0, "reboot_required": False, "pkg_manager": "apt"})
     kinds = [(c[0][1], c[1].get("rule_id")) for c in calls]
     assert ("resource_recovered", "fact-reboot") in kinds and ("resource_recovered", "fact-updates") in kinds
+
+
+def test_v120_metrics_parse_rates_and_rollup(fresh_db):
+    out = "\n".join([
+        "hostname=hw", "cpu_pct=12.5", "mem_pct=40.0", "disk_pct=50.0",
+        "core:0=10.0", "core:1=30.0", "netif:eth0=1000:500", "netif:eth1=2000:600",
+        "disk_read_bytes=4096", "disk_write_bytes=8192", "temp_max=47", "battery_pct=88",
+        "smart:sda=ok", "smart_temp:sda=35", "smart_hours:sda=1200", "smart:nvme0n1=fail",
+        "zfs_pool:tank=DEGRADED", "unit:system:nginx.service=active",
+    ])
+    d = metrics.parse_metrics(out)
+    assert d["cpu_per_core"] == [10.0, 30.0] and len(d["net_ifaces"]) == 2
+    assert d["disk_read_bytes"] == 4096 and d["temp_max"] == 47.0 and d["battery_pct"] == 88.0
+    by_dev = {x["device"]: x for x in d["smart"]}
+    assert d["smart_ok"] == 0 and by_dev["sda"]["temp_c"] == 35 and d["zfs_ok"] == 0
+    assert metrics.compute_disk_rates({"ts": 100, "disk_read_bytes": 1000, "disk_write_bytes": 2000},
+                                      {"disk_read_bytes": 1600, "disk_write_bytes": 2600}, 110) == (60.0, 60.0)
+    ifs = metrics.compute_iface_rates({"ts": 100, "net_ifaces": [{"name": "eth0", "rx_bytes": 100, "tx_bytes": 200}]},
+                                      {"net_ifaces": [{"name": "eth0", "rx_bytes": 1100, "tx_bytes": 1200}]}, 110)
+    assert ifs[0]["rx_bps"] == 100.0 and ifs[0]["tx_bps"] == 100.0
+    # 从 DB 读取的 JSON 字符串也能差分
+    ifs2 = metrics.compute_iface_rates({"ts": 100, "net_ifaces": '[{"name":"eth0","rx_bytes":100,"tx_bytes":200}]'},
+                                       {"net_ifaces": [{"name": "eth0", "rx_bytes": 1100, "tx_bytes": 1200}]}, 110)
+    assert ifs2[0]["rx_bps"] == 100.0
+    now = 1800007200
+    db.ex("INSERT INTO metrics(server_id, ts, cpu, mem_pct, disk_pct, load1, disk_read_bps, disk_write_bps, temp_max) VALUES(?,?,?,?,?,?,?,?,?)",
+          ("s1", now - 10, 10.0, 20.0, 30.0, 1.0, 100.0, 200.0, 55.0))
+    res = db.rollup_metrics(now)
+    assert res["hourly"] >= 1
+    pts = db.metrics_points("s1", 168, now=now)
+    assert pts["source"] == "hour" and pts["points"][-1]["disk_read_bps"] == 100.0 and pts["points"][-1]["temp_max"] == 55.0
+    raw = db.metrics_points("s1", 1, now=now)
+    assert raw["points"] and "disk_write_bps" in raw["points"][0] and "temp_max" in raw["points"][0]
+
+
+def test_v120_inventory_service_types_conditions_and_probes(tmp_path):
+    p = tmp_path / "inv.yml"
+    p.write_text(
+        "servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n    services:\n"
+        "      - id: tls1\n        name: TLS\n        type: tls\n        target_host: example.com\n"
+        "      - id: db1\n        name: MySQL\n        type: mysql\n        target_host: 192.0.2.10\n"
+        "      - id: cache1\n        name: Redis\n        type: redis\n        target_host: 192.0.2.10\n        port: 6379\n        username: u\n        password_vault_id: 3\n"
+        "      - id: ws1\n        name: WS\n        type: websocket\n        health_url: wss://example.com/ws\n"
+        "      - id: dk1\n        name: Docker\n        type: docker\n        container: web\n"
+        "      - id: dns1\n        name: MX\n        type: dns\n        target_host: example.com\n        record: MX\n"
+        "      - id: cond1\n        name: Cond\n        health_url: https://example.com/h\n        interval_seconds: 120\n"
+        "        conditions: {mode: all, rules: [{type: status, values: [200]}, {type: latency, op: lte, value: 500}, {type: consecutive_failures, value: 2}]}\n"
+        "probes:\n  - id: mesh\n    name: 多节点\n    sources: [s1]\n    interval_seconds: 60\n    targets:\n"
+        "      - {id: web, name: Web, type: http, url: 'https://example.com/'}\n"
+        "      - {id: dns, name: DNS, type: tcp, host: example.com, port: 443}\n"
+        "      - {id: ping, name: Ping, type: ping, host: example.com}\n",
+        encoding="utf-8",
+    )
+    inv = inventory.Inventory(p)
+    svcs = {svc["id"]: svc for _, svc in inv.services()}
+    assert all(inventory.is_monitored(svcs[k]) for k in ("tls1", "db1", "cache1", "ws1", "dk1", "dns1", "cond1"))
+    assert svcs["cond1"]["conditions"]["mode"] == "all" and len(svcs["cond1"]["conditions"]["rules"]) == 3
+    assert svcs["cond1"]["interval_seconds"] == 120
+    rules = inv.probe_rules()
+    assert len(rules) == 1 and len(rules[0]["targets"]) == 3 and inv.probe("mesh")["name"] == "多节点"
+    with pytest.raises(ValueError):
+        inventory.ServiceModel(id="x", name="x", type="websocket", health_url="https://example.com")
+    with pytest.raises(ValueError):
+        inventory.ServiceModel(id="x", name="x", type="docker")
+    with pytest.raises(ValueError):
+        inventory.ServiceModel(id="x", name="x", type="dns", target_host="example.com", record="BAD")
+    bad = tmp_path / "bad.yml"
+    bad.write_text("servers:\n  - id: s1\n    host: 192.0.2.10\nprobes:\n  - id: p1\n    sources: [nope]\n    targets: [{id: t, type: ping, host: example.com}]\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        inventory.Inventory(bad)
+
+
+def test_v120_conditions_probes_and_alerts(tmp_path, fresh_db, monkeypatch):
+    p = tmp_path / "inv.yml"
+    p.write_text("servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\nprobes:\n"
+                 "  - id: mesh\n    name: 网格\n    sources: [s1]\n    interval_seconds: 60\n"
+                 "    targets: [{id: t1, name: TCP, type: tcp, host: 192.0.2.10, port: 443}]\n"
+                 "alerts:\n  - {id: smart, metric: smart_ok, op: lt, threshold: 1, sustain: 0, level: critical}\n",
+                 encoding="utf-8")
+    inv = inventory.Inventory(p)
+    col = collector.Collector(inv)
+    # 直接条件 + 文本/JSON
+    svc = {"conditions": {"mode": "all", "rules": [
+        {"type": "status", "values": [200]}, {"type": "latency", "op": "lte", "value": 200},
+        {"type": "body_contains", "value": "ok"}, {"type": "json", "path": "data.n", "value": "3"}]}}
+    ok, detail = col._apply_condition_wrap(True, 200, 100, svc, "HTTP 200", text='{"ok":true,"data":{"n":3}}',
+                                            json_obj={"ok": True, "data": {"n": 3}})
+    assert ok and detail == "HTTP 200"
+    ok, detail = col._apply_condition_wrap(True, 200, 900, svc, "HTTP 200", text="{}", json_obj={})
+    assert not ok and "条件不满足" in detail
+    # 历史条件：连续失败 2 次才判失败
+    svc2 = {"conditions": {"mode": "all", "rules": [{"type": "consecutive_failures", "value": 2}]}}
+    db.ex("INSERT OR REPLACE INTO service_checks(service_key, ts, ok, detail) VALUES(?,?,?,?)", ("s1/c", 100, 1, "ok"))
+    ok1, detail1 = col._apply_history_conditions("s1/c", svc2, False, "x")
+    assert ok1 is True and "暂缓告警" in detail1
+    db.ex("INSERT OR REPLACE INTO service_checks(service_key, ts, ok, detail) VALUES(?,?,?,?)", ("s1/c", 101, 0, "bad"))
+    ok2, _ = col._apply_history_conditions("s1/c", svc2, False, "x")
+    assert ok2 is False
+    # 窗口失败
+    svc3 = {"conditions": {"mode": "all", "rules": [{"type": "window_failures", "window": 3, "value": 2}]}}
+    assert col._apply_history_conditions("s1/c", svc3, False, "x")[0] is False
+    # 连续成功恢复
+    svc4 = {"conditions": {"mode": "all", "rules": [{"type": "consecutive_successes", "value": 2}]}}
+    col.health["s1/c"] = {"ok": False, "ts": 102}
+    db.ex("DELETE FROM service_checks WHERE service_key=?", ("s1/c",))
+    ok, _ = col._apply_history_conditions("s1/c", svc4, True, "ok")
+    assert ok is False  # 仅 1 次成功
+    # 告警 op=lt
+    calls = []
+    monkeypatch.setattr(col, "emit", lambda *a, **k: calls.append(a))
+    col.evaluate_alerts(inv.server("s1"), {"smart_ok": 0})
+    assert calls and calls[0][1] == "resource_alert" and "SMART" in calls[0][2]
+    # 网络拨测：连续 2 次失败告警，恢复闭环
+    calls.clear()
+    async def fake_probe(server, target):
+        return (fake_probe.ok, 12.5, "fake")
+    fake_probe.ok = False
+    monkeypatch.setattr(col, "_run_probe_target", fake_probe)
+    asyncio.run(col.check_probes(force=True, rule_id="mesh"))
+    asyncio.run(col.check_probes(force=True, rule_id="mesh"))
+    assert len(db.probe_results("mesh")) == 2 and len(calls) == 1 and calls[0][1] == "resource_alert"
+    fake_probe.ok = True
+    asyncio.run(col.check_probes(force=True, rule_id="mesh"))
+    assert calls[-1][1] == "resource_recovered" and len(db.probe_results("mesh")) == 3
+    # 旧探针类型：Redis 假服务、Docker、TLS mock
+    async def fake_list(server):
+        return {"available": True, "containers": [{"id": "abcdef123456", "name": "web", "state": "running", "status": "Up", "compose_project": "app", "short_id": "abcdef123456"}]}
+    monkeypatch.setattr(containers, "list_containers", fake_list)
+    ok, _, _, detail = asyncio.run(col._probe_service(inv.server("s1"), {"type": "docker", "container": "web"}))
+    assert ok and "运行正常" in detail
+    async def fake_cert(host, port=443):
+        return {"ok": True, "days_left": 30, "not_after": "Jan 30 00:00:00 2027 GMT", "issuer": "Test CA"}
+    monkeypatch.setattr(col, "_fetch_cert_info", fake_cert)
+    ok, _, _, detail = asyncio.run(col._probe_service(inv.server("s1"), {"type": "tls", "target_host": "example.com"}))
+    assert ok and "30 天" in detail
+
+
+def test_v120_redis_probe_and_interval(tmp_path, fresh_db, monkeypatch):
+    async def fake_redis(reader, writer):
+        async def skip_bulk():
+            await reader.readline()
+            await reader.readline()
+        line = await reader.readline()
+        if line.startswith(b"*2"):
+            await skip_bulk()
+            await skip_bulk()
+            writer.write(b"+OK\r\n")
+            await writer.drain()
+        line = await reader.readline()
+        if line.startswith(b"*1"):
+            await skip_bulk()
+            writer.write(b"+PONG\r\n")
+            await writer.drain()
+        writer.close()
+    async def run():
+        srv = await asyncio.start_server(fake_redis, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        p = tmp_path / "inv.yml"
+        p.write_text("servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n", encoding="utf-8")
+        col = collector.Collector(inventory.Inventory(p))
+        ok, _, _, detail = await col._probe_service({}, {"type": "redis", "target_host": "127.0.0.1", "port": port, "password": "pw"})
+        srv.close()
+        await srv.wait_closed()
+        return ok, detail
+    ok, detail = asyncio.run(run())
+    assert ok and "PING" in detail
+    # check_health 遵守 interval_seconds
+    p = tmp_path / "inv2.yml"
+    p.write_text("servers:\n  - id: s1\n    name: S1\n    host: 192.0.2.10\n    services:\n"
+                 "      - {id: a, name: A, health_url: 'https://example.com/a', interval_seconds: 300}\n"
+                 "      - {id: b, name: B, health_url: 'https://example.com/b', interval_seconds: 10}\n", encoding="utf-8")
+    col = collector.Collector(inventory.Inventory(p))
+    col._client = object()
+    col.health["s1/a"] = {"ok": True, "ts": int(__import__("time").time())}
+    called = []
+    async def fake_check(s, svc):
+        called.append(svc["id"])
+    monkeypatch.setattr(col, "check_service", fake_check)
+    asyncio.run(col.check_health())
+    assert called == ["b"]

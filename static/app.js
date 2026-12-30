@@ -68,7 +68,7 @@ const S = {
   incidents: null, incidentStatus: 'all', incidentKind: '', tasks: null, taskRuns: null,
   srvSelected: new Set(), stackFilter: '', logTerm: null, containerLog: null, journalSeq: 0,
   paletteOpen: false, paletteItems: [], paletteIndex: 0,
-  teamUsers: null, tokens: null, _newToken: '',
+  teamUsers: null, tokens: null, _newToken: '', probes: null,
   site: { name: 'OpsHub' },
 };
 function siteName() { return (S.site && S.site.name) || 'OpsHub'; }
@@ -413,14 +413,15 @@ const NAV_ITEMS = [
   { key: 'dashboard', label: '总览', icon: 'dashboard', href: '#/dashboard', n: '01' },
   { key: 'servers', label: '云服务器', icon: 'server', href: '#/servers', n: '02' },
   { key: 'services', label: '服务状态', icon: 'service', href: '#/services', n: '03' },
-  { key: 'catalog', label: '服务目录', icon: 'compass', href: '#/catalog', n: '04' },
-  { key: 'events', label: '事件告警', icon: 'bell', href: '#/events', n: '05' },
-  { key: 'incidents', label: '告警历史', icon: 'history', href: '#/incidents', n: '06' },
-  { key: 'tasks', label: '任务中心', icon: 'tasks', href: '#/tasks', n: '07' },
-  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '08' },
-  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '09' },
-  { key: 'team', label: '团队与令牌', icon: 'users', href: '#/team', n: '10' },
-  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '11' },
+  { key: 'probes', label: '网络质量', icon: 'globe', href: '#/probes', n: '04' },
+  { key: 'catalog', label: '服务目录', icon: 'compass', href: '#/catalog', n: '05' },
+  { key: 'events', label: '事件告警', icon: 'bell', href: '#/events', n: '06' },
+  { key: 'incidents', label: '告警历史', icon: 'history', href: '#/incidents', n: '07' },
+  { key: 'tasks', label: '任务中心', icon: 'tasks', href: '#/tasks', n: '08' },
+  { key: 'audit', label: '操作审计', icon: 'audit', href: '#/audit', n: '09' },
+  { key: 'vault', label: '凭据库', icon: 'key', href: '#/vault', n: '10' },
+  { key: 'team', label: '团队与令牌', icon: 'users', href: '#/team', n: '11' },
+  { key: 'settings', label: '设置', icon: 'settings', href: '#/settings', n: '12' },
 ];
 
 function visibleNavItems() {
@@ -485,7 +486,7 @@ function updateNav(r) {
   $$('.side-link').forEach(a => a.classList.toggle('active', a.dataset.nav === activeKey));
   const crumb = $('#top-crumb');
   if (!crumb) return;
-  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', catalog: '服务目录', events: '事件告警', incidents: '告警历史', tasks: '任务中心', audit: '操作审计', vault: '凭据库', team: isAdmin() ? '团队与令牌' : 'API 令牌', settings: '设置' };
+  const titles = { dashboard: '总览', servers: '云服务器', services: '服务状态', probes: '网络质量', catalog: '服务目录', events: '事件告警', incidents: '告警历史', tasks: '任务中心', audit: '操作审计', vault: '凭据库', team: isAdmin() ? '团队与令牌' : 'API 令牌', settings: '设置' };
   if (r.name === 'server') crumb.innerHTML = `<a href="#/servers" style="color:var(--muted)">云服务器</a>${icon('chevron', 12)}<b>${esc(S.detail ? S.detail.name : r.id)}</b>`;
   else crumb.innerHTML = `<b>${titles[r.name] || esc(siteName())}</b>`;
 }
@@ -536,6 +537,10 @@ function disposeMonitorChart() {
     try { S._netChart.dispose(); } catch (e) {}
     S._netChart = null;
   }
+  if (S._diskChart) {
+    try { S._diskChart.dispose(); } catch (e) {}
+    S._diskChart = null;
+  }
 }
 
 async function enterApp() {
@@ -582,6 +587,13 @@ async function onRoute() {
       if (!alive()) return;
       S.services = svcRes; S.overview = ovRes;
       page.innerHTML = servicesPageHtml();
+      updateNav(r);
+    } else if (r.name === 'probes') {
+      page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+      const pr = await api('/api/probes');
+      if (!alive()) return;
+      S.probes = pr;
+      page.innerHTML = probesPageHtml();
       updateNav(r);
     } else if (r.name === 'catalog') {
       page.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
@@ -717,7 +729,7 @@ function serverCard(s) {
       <div><div class="sm-k"><span>磁盘</span><b>${pct(s.disk_pct)}</b></div><div class="sm-b">${bar(s.disk_pct)}</div></div>
     </div>
     <div class="srv-foot"><span>运行 ${fmtUptime(s.uptime_s)}</span><span class="lat mono">${s.services_total ? `服务 ${s.services_ok}/${s.services_total}` : ''}${s.latency_ms != null ? ` · ${s.latency_ms} ms` : ''}${s.reboot_required ? ' · 待重启' : ''}</span></div>
-    ${(s.reboot_required || (s.pending_updates || 0) > 0) ? `<div class="srv-fact-chips">${s.reboot_required ? '<span class="chip chip-warn">待重启</span>' : ''}${(s.pending_updates || 0) > 0 ? `<span class="chip">${s.pending_updates} 个软件包可更新</span>` : ''}</div>` : ''}`
+    ${(s.reboot_required || (s.pending_updates || 0) > 0 || (s.temp_max != null && s.temp_max >= 75) || s.smart_ok === 0 || s.zfs_ok === 0) ? `<div class="srv-fact-chips">${s.reboot_required ? '<span class="chip chip-warn">待重启</span>' : ''}${(s.pending_updates || 0) > 0 ? `<span class="chip">${s.pending_updates} 个软件包可更新</span>` : ''}${(s.temp_max != null && s.temp_max >= 75) ? `<span class="chip chip-warn">${Math.round(s.temp_max)}°C</span>` : ''}${s.smart_ok === 0 ? '<span class="chip chip-bad">SMART 异常</span>' : ''}${s.zfs_ok === 0 ? '<span class="chip chip-bad">ZFS 异常</span>' : ''}</div>` : ''}`
     : `<div class="srv-err">${esc(truncate(s.error || '无法连接服务器', 64))}</div>
        <div class="srv-foot"><span>最后数据 ${s.ts ? timeAgo(s.ts) : '无'}</span><span class="lat">离线</span></div>`;
   return `<a class="srv-card ${online ? '' : 'offline'}" href="${serverHref(s.id)}">
@@ -1138,9 +1150,12 @@ function overviewTabHtml(d) {
   const factStrip = `<div class="facts-strip">
     <div class="fact-item"><span>${icon('layers', 12)} Swap</span><b>${pct(d.swap_pct)}</b></div>
     <div class="fact-item"><span>${icon('globe', 12)} 网络 ↓ / ↑</span><b>${fmtBps(d.net_rx_bps)} / ${fmtBps(d.net_tx_bps)}</b></div>
+    <div class="fact-item"><span>${icon('disk', 12)} 磁盘读写</span><b>${fmtBps(d.disk_read_bps)} / ${fmtBps(d.disk_write_bps)}</b></div>
+    <div class="fact-item ${d.temp_max != null && d.temp_max >= 75 ? 'warn' : ''}"><span>${icon('cpu', 12)} 温度 / 电池</span><b>${d.temp_max != null ? Math.round(d.temp_max) + '°C' : '—'}${d.battery_pct != null ? ' · ' + Math.round(d.battery_pct) + '%' : ''}</b></div>
     <div class="fact-item"><span>${icon('tasks', 12)} 待更新软件包</span><b>${d.facts_ts ? (d.pending_updates == null ? '不支持' : d.pending_updates + ' 个') : '采集中…'}</b>${d.pkg_manager ? `<em>${esc(d.pkg_manager)}</em>` : ''}</div>
     <div class="fact-item ${d.reboot_required ? 'warn' : ''}"><span>${icon('restart', 12)} 系统重启</span><b>${d.facts_ts ? (d.reboot_required ? '建议尽快重启' : '无需重启') : '采集中…'}</b>${d.reboot_required ? '<em class="pill bad">需要重启</em>' : ''}</div>
   </div>`;
+  const hwCard = hardwareCardHtml(d);
   const events = (d.events || []).map(e => `<div class="ev-item"><span class="dot ${eventDot(e.level)}"></span><div class="ev-msg">${esc(e.message)}</div><div class="ev-time">${timeAgo(e.ts)}</div></div>`).join('');
   return `<div class="metric-tiles">
       <div class="metric-tile"><div class="mt-top">${icon('cpu', 14)}<span>CPU 使用率</span></div><div class="mt-val">${pct(d.cpu)}</div><div class="mt-sub">${d.cores ? d.cores + ' 核心 · ' : ''}负载 ${d.load1 ?? '—'}</div>${sparkSvg(d.spark, 'cpu', '#d2921f')}${bar(d.cpu)}</div>
@@ -1154,6 +1169,7 @@ function overviewTabHtml(d) {
           <h3>${icon('server', 15)} 系统信息</h3>
           <div class="info-grid">${info.map(r => `<div class="info-row"><dt>${r[0]}</dt><dd>${esc(r[1])}</dd></div>`).join('')}</div>
         </div>
+        ${hwCard}
         <div class="card">
           <div class="card-head"><h3>${icon('service', 15)} 运行的服务</h3><a class="more" href="${serverHref(d.id, 'services')}">管理服务 →</a></div>
           <div class="svc-list">${svcRows || '<div class="mini-empty">未配置应用服务</div>'}</div>
@@ -1175,6 +1191,28 @@ function overviewTabHtml(d) {
     </div>`;
 }
 
+function hardwareCardHtml(d) {
+  const smart = Array.isArray(d.smart_detail) ? d.smart_detail : [];
+  const zfs = Array.isArray(d.zfs_detail) ? d.zfs_detail : [];
+  const cores = Array.isArray(d.cpu_per_core) ? d.cpu_per_core : [];
+  const ifaces = Array.isArray(d.net_ifaces) ? d.net_ifaces : [];
+  const smartPill = d.smart_ok === 1 ? '<span class="pill ok">健康</span>' : d.smart_ok === 0 ? '<span class="pill bad">异常</span>' : '<span class="pill neutral">未检测</span>';
+  const zfsPill = d.zfs_ok === 1 ? '<span class="pill ok">ONLINE</span>' : d.zfs_ok === 0 ? '<span class="pill bad">异常</span>' : '<span class="pill neutral">未安装</span>';
+  const smartRows = smart.length ? smart.map(x => `<div class="hw-line"><span class="dot ${x.ok === true ? 'ok' : x.ok === false ? 'bad' : ''}"></span><b class="mono">${esc(x.device)}</b><span>${x.ok === true ? 'PASSED' : x.ok === false ? 'FAILED' : '未知'}${x.temp_c != null ? ' · ' + esc(x.temp_c) + '°C' : ''}${x.power_on_hours != null ? ' · ' + esc(x.power_on_hours) + ' h' : ''}</span></div>`).join('') : '<div class="mini-empty">未检测到 SMART 数据（需要 smartctl 与磁盘权限）</div>';
+  const zfsRows = zfs.length ? zfs.map(x => `<div class="hw-line"><span class="dot ${String(x.state).toUpperCase() === 'ONLINE' ? 'ok' : 'warn'}"></span><b class="mono">${esc(x.name)}</b><span>${esc(x.state)}</span></div>`).join('') : '<div class="mini-empty">未检测到 ZFS 存储池</div>';
+  const coreBars = cores.length ? `<div class="core-bars">${cores.map((v, i) => `<div class="core-bar" title="core ${i} · ${pct(v)}"><span>${i}</span><div class="progress ${barCls(v)}"><i style="width:${Math.max(0, Math.min(100, Number(v) || 0))}%"></i></div><em>${pct(v)}</em></div>`).join('')}</div>` : '<div class="mini-empty">暂无每核 CPU 数据</div>';
+  const ifRows = ifaces.length ? ifaces.map(x => `<div class="hw-line"><span class="dot ok"></span><b class="mono">${esc(x.name)}</b><span>↓ ${fmtBps(x.rx_bps)} · ↑ ${fmtBps(x.tx_bps)}</span></div>`).join('') : '<div class="mini-empty">暂无网卡数据</div>';
+  return `<div class="card hw-card">
+    <div class="card-head"><h3>${icon('cpu', 15)} 存储与硬件</h3><span class="meta">温度 ${d.temp_max != null ? Math.round(d.temp_max) + '°C' : '—'} · 磁盘 IO ${fmtBps(d.disk_read_bps)} / ${fmtBps(d.disk_write_bps)}</span></div>
+    <div class="hw-grid">
+      <div class="hw-block"><div class="hw-title">SMART ${smartPill}</div>${smartRows}</div>
+      <div class="hw-block"><div class="hw-title">ZFS 存储池 ${zfsPill}</div>${zfsRows}</div>
+      <div class="hw-block"><div class="hw-title">每核 CPU</div>${coreBars}</div>
+      <div class="hw-block"><div class="hw-title">网络接口吞吐</div>${ifRows}</div>
+    </div>
+  </div>`;
+}
+
 function monitorTabHtml(d) {
   const ranges = [['1', '1 小时'], ['6', '6 小时'], ['24', '24 小时'], ['72', '72 小时'], ['168', '7 天'], ['720', '30 天'], ['2160', '90 天'], ['4320', '180 天']];
   return `<div class="card chart-card">
@@ -1187,6 +1225,8 @@ function monitorTabHtml(d) {
     <div class="chart-stats" id="chart-stats"></div>
     <div class="net-head"><div><b>${icon('globe', 14)} 网络吞吐</b><span>网卡累计字节差分 · 不含 lo 回环 · 单位 bytes/s</span></div><span class="chart-legend"><span><i style="background:#3b82c4"></i>下行 RX</span><span><i style="background:#d2713f"></i>上行 TX</span></span></div>
     <div class="chart-box chart-box-net" id="net-chart-box"><div class="loading-wrap"><div class="spinner"></div></div></div>
+    <div class="net-head"><div><b>${icon('disk', 14)} 磁盘吞吐</b><span>整盘读写字节差分 · 单位 bytes/s</span></div><span class="chart-legend"><span><i style="background:#7c8cf8"></i>读取</span><span><i style="background:#d28b3f"></i>写入</span></span></div>
+    <div class="chart-box chart-box-net" id="diskio-chart-box"><div class="loading-wrap"><div class="spinner"></div></div></div>
   </div>`;
 }
 
@@ -1210,7 +1250,8 @@ async function loadMonitorChart(d, hours) {
   const max = a => a.length ? Math.max(...a) : null;
   const stat = (label, a) => `<span>${label} 当前<b>${pct(a.length ? a[a.length - 1] : null)}</b> 平均<b>${pct(avg(a))}</b> 峰值<b>${pct(max(a))}</b></span>`;
   const srcLabel = data.source === 'hour' ? '小时降采样' : data.source === 'day' ? '天降采样' : '原始数据';
-  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + stat('Swap', vals('swap_pct')) + `<span style="margin-left:auto">${srcLabel} · 样本 ${pts.length} 个</span>`;
+  const lastOf = k => { const a = pts.map(p => p[k]).filter(v => v != null); return a.length ? a[a.length - 1] : null; };
+  $('#chart-stats').innerHTML = stat('CPU', vals('cpu')) + stat('内存', vals('mem_pct')) + stat('磁盘', vals('disk_pct')) + stat('Swap', vals('swap_pct')) + `<span>磁盘 IO 当前<b>${fmtBps(lastOf('disk_read_bps'))} / ${fmtBps(lastOf('disk_write_bps'))}</b></span>` + `<span style="margin-left:auto">${srcLabel} · 样本 ${pts.length} 个</span>`;
 
   const axisLabel = ts => {
     const dt = new Date(ts * 1000);
@@ -1287,7 +1328,28 @@ async function loadMonitorChart(d, hours) {
       });
     }
   }
-  const onResize = () => { if (S._monitorChart) { try { S._monitorChart.resize(); } catch (e) {} } if (S._netChart) { try { S._netChart.resize(); } catch (e) {} } };
+  const diskBox = $('#diskio-chart-box');
+  if (diskBox) {
+    const dPts = pts.filter(p => p.disk_read_bps != null || p.disk_write_bps != null);
+    if (!dPts.length) {
+      diskBox.innerHTML = '<div class="empty" style="height:160px;font-size:12px">暂无磁盘吞吐样本（需要至少两个采集点计算差分）</div>';
+    } else {
+      diskBox.innerHTML = `<div id="diskio-chart" style="width:100%;height:100%" role="img" aria-label="磁盘吞吐图表"></div>`;
+      const dchart = echarts.init($('#diskio-chart'));
+      S._diskChart = dchart;
+      const dSeries = (name, key, color) => ({ name, type: 'line', smooth: false, showSymbol: dPts.length <= 2, symbol: 'circle', symbolSize: 6, connectNulls: true, lineStyle: { width: 2, color }, itemStyle: { color, borderColor: '#fff', borderWidth: 2 }, data: dPts.map(p => p[key]) });
+      dchart.setOption({
+        animationDuration: 320, textStyle: { fontFamily: 'inherit' },
+        grid: { left: 66, right: 16, top: 12, bottom: 24 },
+        tooltip: { trigger: 'axis', backgroundColor: 'rgba(12,29,40,.94)', borderWidth: 0, padding: [9, 11], textStyle: { color: '#fff', fontSize: 11.5 }, axisPointer: { type: 'line', lineStyle: { color: '#9cafb8', type: 'dashed', width: 1 } },
+          formatter: params => { if (!params || !params.length) return ''; const idx = params[0].dataIndex; return `<div style="font-weight:600;margin-bottom:3px;color:#e6d7b8">${fmtTime(dPts[idx].ts)}</div>` + params.map(x => `<div>${x.marker}${x.seriesName} <b>${fmtBps(x.value)}</b></div>`).join(''); } },
+        xAxis: { type: 'category', boundaryGap: false, data: dPts.map(p => p.ts), axisLine: { lineStyle: { color: '#cfdcdf' } }, axisTick: { show: false }, axisLabel: { color: '#7d919b', fontSize: 10, hideOverlap: true, formatter: v => axisLabel(Number(v)) } },
+        yAxis: { type: 'value', min: 0, axisLabel: { color: '#7d919b', fontSize: 10, formatter: v => fmtBps(v) }, splitLine: { lineStyle: { color: 'rgba(12,29,40,.075)' } } },
+        series: [dSeries('读取', 'disk_read_bps', '#7c8cf8'), dSeries('写入', 'disk_write_bps', '#d28b3f')],
+      });
+    }
+  }
+  const onResize = () => { if (S._monitorChart) { try { S._monitorChart.resize(); } catch (e) {} } if (S._netChart) { try { S._netChart.resize(); } catch (e) {} } if (S._diskChart) { try { S._diskChart.resize(); } catch (e) {} } };
   window.addEventListener('resize', onResize);
   S._chartHandler = onResize;
 }
@@ -1965,6 +2027,76 @@ function serviceHeartbeatHtml(list) {
   return `<div class="svc-hb" role="img" aria-label="最近 24 小时心跳">${rows || '<span class="mini-empty">暂无心跳数据</span>'}</div><div class="svc-hb-scale"><span>24H 前</span><span>心跳 · 30 分钟 / 格</span><span>现在</span></div>`;
 }
 
+function probeSparkSvg(history) {
+  const pts = history || [];
+  if (pts.length < 2) return '<div class="spark spark-empty">等待更多样本</div>';
+  const vals = pts.map(p => p.ok && p.latency_ms != null ? Number(p.latency_ms) : null);
+  const okVals = vals.filter(v => v != null);
+  const max = okVals.length ? Math.max(...okVals, 1) : 1;
+  const w = 220, h = 38;
+  const coords = vals.map((v, i) => {
+    const x = (i * w) / (vals.length - 1);
+    const y = v == null ? h - 4 : h - 4 - (Math.min(v, max) / max) * (h - 10);
+    return [x, y, v == null];
+  });
+  let line = '', dots = '', pen = false;
+  coords.forEach(([x, y, bad]) => {
+    if (bad) { pen = false; dots += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="#d95349"/>`; }
+    else { line += `${pen ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)} `; pen = true; }
+  });
+  return `<svg class="probe-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="拨测延迟趋势"><path d="${line.trim()}" fill="none" stroke="#2b9f8a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>${dots}</svg>`;
+}
+
+function probesPageHtml() {
+  const data = S.probes || { rules: [] };
+  const rules = data.rules || [];
+  const cells = rules.flatMap(r => r.cells || []);
+  const okN = cells.filter(c => c.ok === true).length;
+  const badN = cells.filter(c => c.ok === false).length;
+  const pendingN = cells.length - okN - badN;
+  const cards = rules.map(rule => {
+    const targets = {}; (rule.targets || []).forEach(t => { targets[t.id] = t; });
+    const sources = {}; (rule.sources || []).forEach(x => { sources[x.id] = x.name; });
+    const cellHtml = (rule.cells || []).map(c => {
+      const tg = targets[c.target_id] || { name: c.target_id, type: 'tcp' };
+      const cls = c.ok === true ? 'ok' : c.ok === false ? 'bad' : 'pending';
+      const pill = c.ok === true ? '<span class="pill ok"><span class="dot ok"></span>正常</span>' : c.ok === false ? '<span class="pill bad"><span class="dot bad"></span>异常</span>' : '<span class="pill neutral">待拨测</span>';
+      const lat = c.ok === false ? '—' : (c.latency_ms != null ? `${Math.round(Number(c.latency_ms) * 10) / 10}<small>ms</small>` : '—');
+      return `<div class="probe-cell ${cls}">
+        <div class="probe-head"><div class="probe-route"><b>${esc(tg.name || tg.id)}</b><span>${esc(sources[c.source_id] || c.source_id)} → ${esc(tg.type.toUpperCase())}${tg.host ? ' · ' + esc(tg.host) + (tg.port ? ':' + esc(tg.port) : '') : ''}</span></div>${pill}</div>
+        <div class="probe-val">${lat}</div>
+        ${probeSparkSvg(c.history)}
+        <div class="probe-meta">
+          <span>平均 <b>${c.avg_ms != null ? Math.round(c.avg_ms) + ' ms' : '—'}</b></span>
+          <span>丢包 <b>${c.loss_pct != null ? c.loss_pct + '%' : '—'}</b></span>
+          <span>抖动 <b>${c.jitter_ms != null ? c.jitter_ms + ' ms' : '—'}</b></span>
+          <span>24h <b>${c.uptime_24h != null ? c.uptime_24h + '%' : '—'}</b></span>
+        </div>
+        <div class="probe-foot"><span class="probe-detail" title="${esc(c.detail || '')}">${esc(truncate(c.detail || '尚未拨测', 46))}</span><span>${c.last_ts ? timeAgo(c.last_ts) : '—'}</span></div>
+      </div>`;
+    }).join('');
+    return `<div class="card probe-card">
+      <div class="probe-card-head">
+        <div><div class="probe-title">${icon('globe', 16)} ${esc(rule.name || rule.id)} ${rule.enabled === false ? '<span class="pill neutral">已停用</span>' : ''}</div>
+          <div class="probe-sub">每 ${esc(rule.interval_seconds || 60)} 秒拨测 · ${(rule.sources || []).length} 个源 · ${(rule.targets || []).length} 个目标 · 连续 2 次失败才告警</div></div>
+        ${canOperate() ? `<button class="btn sm" data-action="probe-run" data-id="${esc(rule.id)}">${icon('play', 12)} 立即拨测</button>` : '<span class="pill neutral">只读</span>'}
+      </div>
+      ${(rule.cells || []).length ? `<div class="probe-grid">${cellHtml}</div>` : '<div class="mini-empty" style="padding:16px">尚无拨测结果，等待下一轮采集或点击「立即拨测」</div>'}
+    </div>`;
+  }).join('');
+  return `<div class="page-head">
+      <div><div class="eyebrow">NETWORK MESH · 多节点拨测</div><h1>网络质量</h1><p class="sub">从多台源服务器主动探测目标 TCP / Ping / HTTP 的延迟、丢包、抖动与 24 小时可用率。</p></div>
+      <div class="head-actions"><button class="btn" data-action="reload-page">${icon('refresh', 15)} 刷新</button></div>
+    </div>
+    <div class="stat-row">
+      <div class="stat-box"><div><div class="lab">拨测组合</div><div class="val">${cells.length}<small>条链路</small></div></div>${icon('globe', 21)}</div>
+      <div class="stat-box"><div><div class="lab">正常</div><div class="val mint">${okN}<small>条</small></div></div>${icon('shield', 21)}</div>
+      <div class="stat-box"><div><div class="lab">异常</div><div class="val ${badN ? 'gold' : ''}">${badN}<small>条</small></div></div>${icon('bell', 21)}</div>
+      <div class="stat-box"><div><div class="lab">待拨测</div><div class="val">${pendingN}<small>条</small></div></div>${icon('clock', 21)}</div>
+    </div>
+    ${rules.length ? cards : `<div class="card"><div class="empty"><b>还没有配置多节点拨测</b>在 inventory.yml 中添加 probes 规则（sources + targets: tcp / ping / http）后保存，采集器会自动加载。</div></div>`}`;
+}
+
 function servicesPageHtml() {
   const svcs = (S.services && S.services.services) || [];
   const okN = svcs.filter(s => s.ok === true).length;
@@ -1982,7 +2114,7 @@ function servicesPageHtml() {
         <div class="sc-metric"><div class="k">LATENCY</div><div class="v">${s.latency_ms != null ? s.latency_ms + '<small style="font-family:var(--mono);font-size:9px;color:var(--muted);font-weight:400">ms</small>' : '—'}</div></div>
         <div class="sc-metric"><div class="k">CHECK</div><div class="v" style="font-size:12px;font-family:var(--mono);padding-top:4px">${esc(s.detail || '待检查')}</div></div>
       </div>
-      <div class="sc-foot"><span>7 天可用率 ${s.uptime_7d == null ? '—' : s.uptime_7d + '%'} · 每 40 秒探测 · ${timeAgo(s.ts)}</span>${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
+      <div class="sc-foot"><span>7 天可用率 ${s.uptime_7d == null ? '—' : s.uptime_7d + '%'} · 每 ${esc(s.interval_seconds || 40)} 秒探测 · ${timeAgo(s.ts)}</span>${safeHttpUrl(s.link) ? `<a href="${esc(safeHttpUrl(s.link))}" target="_blank" rel="noopener">访问 ${icon('external', 11)}</a>` : ''}</div>
     </div>`).join('');
   return `<div class="page-head">
       <div><div class="eyebrow">SERVICES · 健康巡检</div><h1>服务状态</h1><p class="sub">共 ${svcs.length} 个服务 · ${okN} 个正常${badN ? ` · <span style="color:var(--coral);font-weight:600">${badN} 个异常</span>` : ''} · 每 40 秒探测一次</p></div>
@@ -2786,13 +2918,13 @@ document.addEventListener('click', async ev => {
       if (S.route && S.route.name === 'dashboard') { if (!updateDashboardLive()) { const page = $('#page'); if (page) { page.innerHTML = dashboardHtml(); initDashboard3D(); } } }
       else if (S.route && S.route.name === 'servers') { const y = window.scrollY; $('#page').innerHTML = serversPageHtml(); initServersPage(); window.scrollTo(0, y); }
       else if (S.route && S.route.name === 'server') { await refreshCurrentDetail(); }
-      else if (S.route && ['services', 'catalog', 'events', 'incidents', 'tasks', 'audit', 'vault'].includes(S.route.name)) { await onRoute(); }
+      else if (S.route && ['services', 'probes', 'catalog', 'events', 'incidents', 'tasks', 'audit', 'vault'].includes(S.route.name)) { await onRoute(); }
       toast('数据已刷新', 'ok');
     } catch (e) { toast(e.message, 'err'); }
     btn.classList.remove('spin'); return;
   }
   if (act === 'reload-page') {
-    S.events = null; S.services = null; S.audit = null; S.vault = null;
+    S.events = null; S.services = null; S.audit = null; S.vault = null; S.probes = null;
     onRoute(); return;
   }
   if (act === 'srv-filter') { S.srvFilter = t.dataset.filter; $('#page').innerHTML = serversPageHtml(); initServersPage(); return; }
@@ -2969,6 +3101,18 @@ document.addEventListener('click', async ev => {
   if (act === 'stack-filter') {
     S.stackFilter = t.dataset.stack || '';
     if (S.containers) renderContainers(S.containers);
+    return;
+  }
+  if (act === 'probe-run') {
+    if (!guardOperate()) return;
+    const id = t.dataset.id || '';
+    t.disabled = true; const oldHtml = t.innerHTML; t.textContent = '拨测中…';
+    try {
+      const res = await api(`/api/probes/${encodeURIComponent(id)}/run`, { method: 'POST', body: {} });
+      S.probes = res.payload;
+      if (S.route && S.route.name === 'probes') { $('#page').innerHTML = probesPageHtml(); updateNav(S.route); }
+      toast(`拨测完成：${(res.results || []).length} 条链路`, 'ok');
+    } catch (e) { toast(e.message, 'err'); t.disabled = false; t.innerHTML = oldHtml; }
     return;
   }
   if (act === 'stack-action') {

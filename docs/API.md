@@ -16,6 +16,8 @@
 | PUT / DELETE | `/api/users/{id}` | 管理员：修改角色 / 启停 / 重置密码（`role`、`active`、`password`）或删除成员；不能删除自己或最后一个启用管理员 |
 | GET / POST | `/api/tokens` | 列出 API Token（管理员看全部，其他角色只看自己的）/ 生成令牌（`name`、`expires_days`；明文仅返回一次；Token 会话不能创建） |
 | DELETE | `/api/tokens/{id}` | 吊销 Token（管理员任意，其他角色仅自己的） |
+| GET | `/api/probes` | 多节点网络质量拨测：返回规则、源/目标与每条链路的 `ok`、`latency_ms`、`loss_pct`、`avg_ms`、`jitter_ms`、`uptime_24h`、`history` |
+| POST | `/api/probes/{id}/run` | 立即执行指定拨测规则（需 CSRF / 运维员以上，写审计），返回本次结果与刷新后的 `/api/probes` 数据 |
 | GET | `/api/overview` | 总览（摘要含 `alerts_active`、`incidents_active`、`incidents_24h`、`maintenance_active`、`events_24h`；含服务器、服务、证书、最近事件与生效中的 `maintenance`） |
 | GET | `/api/alerts` | 资源告警规则与当前触发状态（`rules` / `states`） |
 | GET | `/api/incidents?limit=100&active_only=&kind=&server_id=` | 告警历史 / 事件闭环列表 + 摘要（`active`、`last_24h`、`mttr_30d`） |
@@ -28,7 +30,7 @@
 | POST | `/api/batch/diagnose` | `{server_ids:[...]}` 批量只读巡检，返回每台端口 / 进程 / 磁盘数量与根分区使用率（需 CSRF，写审计） |
 | POST | `/api/batch/units/action` | `{confirm, items:[{server_id,unit,scope,action}]}` 白名单批量启停 / 重启；`confirm` 必须等于动作大写（`RESTART`/`START`/`STOP`），需 CSRF，逐项写审计 |
 | GET | `/api/servers`、`/api/servers/{id}` | 服务器列表 / 详情（含单元状态、事件、最近 20 次真实采样 `spark`） |
-| GET | `/api/servers/{id}/metrics?hours=1` | 监控曲线（0.25–8760 小时；≤72h 用原始数据，≤2160h 用小时降采样，更长用天降采样；返回 `source: raw\|hour\|day`；点含 `cpu/mem_pct/disk_pct/load1/swap_pct/net_rx_bps/net_tx_bps`） |
+| GET | `/api/servers/{id}/metrics?hours=1` | 监控曲线（0.25–8760 小时；≤72h 用原始数据，≤2160h 用小时降采样，更长用天降采样；返回 `source: raw\|hour\|day`；点含 `cpu/mem_pct/disk_pct/load1/swap_pct/net_rx_bps/net_tx_bps/disk_read_bps/disk_write_bps/temp_max`） |
 | POST | `/api/servers/{id}/refresh` | 立即重新采集 |
 | GET | `/api/servers/{id}/files?path=/` | 只读浏览服务器目录（本地直读 / 远端 SFTP，最多 500 项） |
 | GET | `/api/servers/{id}/files/preview?path=` | 文本文件预览（≤ 192 KB，二进制标记；≤ 64 KB 时可选 Pygments 高亮） |

@@ -54,18 +54,18 @@
 
 ### A. 监控深度与网络质量（对应 Beszel + Uptime Kuma 主动探针）
 
-- [ ] **M01 每核 CPU / 磁盘 I/O / 每网卡吞吐**：采集 `cpu_per_core`、`disk_read_bytes`/`disk_write_bytes`/IOPS、按接口网络字节与速率；SQLite 幂等迁移、降采样同步；节点监控图新增曲线与存储卡。
-- [ ] **M02 硬件与存储健康**：温度（thermal_zone/sensors）、SMART（smartctl 可用时，健康/温度/通电时间）、ZFS pool 状态（zpool list/status）、电池（可选）；不可用时返回 `available:false` 原因，不报错刷屏；节点详情新增「存储与硬件」卡。
-- [ ] **M03 新指标告警规则**：`cpu_per_core`/`disk_io`/`net_rx_bps`/`net_tx_bps`/`disk_temp`/SMART 失败/ZFS degraded/待更新数/重启；默认只启用安全的少量规则（温度、SMART、ZFS），其余在 `alerts` 中声明式配置。
-- [ ] **M04 TLS 证书到期探针**：`type: tls`（`target_host` + `port` 默认 443）读取证书 `not_after`/SAN/颁发者，写入证书页并参与 `cert_expiring` 事件与阈值告警；支持手动刷新。
-- [ ] **M05 DNS 记录扩展**：`type: dns` 支持 `record: A|AAAA|CNAME|MX|TXT|NS|SRV|CAA`，`expect_contains` 多值/正则安全匹配；结果摘要展示，不带入任意命令。
-- [ ] **M06 HTTP 高级参数补齐**：`follow_redirects`、`ignore_tls`、`basic_auth`（密码从 vault 引用/inventory secret，不返回前端）、`timeout_seconds`、`max_response_kb`、`save_response_sample`（仅内存/事件摘要可截断）；与现有 method/headers/body/expect_json 完全兼容。
-- [ ] **M07 数据库与协议探针**：`type: mysql|postgresql|redis|mqtt|smtp|ftp|sftp|websocket`；只做连接/认证/轻量只读命令（如 `SELECT 1`、`PING`、`NOOP`），目标端口/凭据引用来自 inventory；5 秒超时、结果脱敏、错误只保留安全摘要。
-- [ ] **M08 容器/堆栈监控类型**：`type: docker`（按 `server_id` + `container` 或 `stack` 名称检查运行/healthy 状态）；复用 Docker 只读列表逻辑，容器不存在/退出/不健康给出明确 detail。
-- [ ] **M09 条件告警表达式**：`conditions` 支持 status 匹配、响应时间阈值、body 文本/JSONPath、连续失败/恢复次数、最近 N 次窗口；支持 AND/OR 组合；向后兼容现有字段；条件失败在服务卡片展示原因。
-- [ ] **M10 每服务独立重试与探测间隔**：`interval_seconds`（10–3600，默认 40）、`retries`（已有）、`timeout_seconds`、`probe_from`（指定探测服务器 id，复用 SSH 执行 HTTP/TCP/ICMP）。
-- [ ] **M11 多节点网络质量拨测**：配置 `probes`（源服务器列表 × 目标 TCP/ICMP/HTTP），采集延迟/丢包/抖动/成功率，写入 `probe_results` 并按保留期清理；新增「网络质量」页面、时间序列图、阈值告警与 CSV 导出。
-- [ ] **M12 节点记录卡与移动端**：节点概览/列表增加 Swap、网络、IO、温度、SMART 状态徽章；移动端无横向溢出；相关截图更新 README/README.en。
+- [x] **M01 每核 CPU / 磁盘 I/O / 每网卡吞吐**：采集 `cpu_per_core`、`disk_read_bytes`/`disk_write_bytes`/IOPS、按接口网络字节与速率；SQLite 幂等迁移、降采样同步；节点监控图新增曲线与存储卡。
+- [x] **M02 硬件与存储健康**：温度（thermal_zone/sensors）、SMART（smartctl 可用时，健康/温度/通电时间）、ZFS pool 状态（zpool list/status）、电池（可选）；不可用时返回 `available:false` 原因，不报错刷屏；节点详情新增「存储与硬件」卡。
+- [x] **M03 新指标告警规则**：`cpu_per_core`/`disk_io`/`net_rx_bps`/`net_tx_bps`/`disk_temp`/SMART 失败/ZFS degraded/待更新数/重启；默认只启用安全的少量规则（温度、SMART、ZFS），其余在 `alerts` 中声明式配置。
+- [x] **M04 TLS 证书到期探针**：`type: tls`（`target_host` + `port` 默认 443）读取证书 `not_after`/SAN/颁发者，写入证书页并参与 `cert_expiring` 事件与阈值告警；支持手动刷新。
+- [x] **M05 DNS 记录扩展**：`type: dns` 支持 `record: A|AAAA|CNAME|MX|TXT|NS|SRV|CAA`，`expect_contains` 多值/正则安全匹配；结果摘要展示，不带入任意命令。
+- [x] **M06 HTTP 高级参数补齐**：`follow_redirects`、`ignore_tls`、`basic_auth`（密码从 vault 引用/inventory secret，不返回前端）、`timeout_seconds`、`max_response_kb`、`save_response_sample`（仅内存/事件摘要可截断）；与现有 method/headers/body/expect_json 完全兼容。
+- [x] **M07 数据库与协议探针**：`type: mysql|postgresql|redis|mqtt|smtp|ftp|sftp|websocket`；只做连接/认证/轻量只读命令（如 `SELECT 1`、`PING`、`NOOP`），目标端口/凭据引用来自 inventory；5 秒超时、结果脱敏、错误只保留安全摘要。
+- [x] **M08 容器/堆栈监控类型**：`type: docker`（按 `server_id` + `container` 或 `stack` 名称检查运行/healthy 状态）；复用 Docker 只读列表逻辑，容器不存在/退出/不健康给出明确 detail。
+- [x] **M09 条件告警表达式**：`conditions` 支持 status 匹配、响应时间阈值、body 文本/JSONPath、连续失败/恢复次数、最近 N 次窗口；支持 AND/OR 组合；向后兼容现有字段；条件失败在服务卡片展示原因。
+- [x] **M10 每服务独立重试与探测间隔**：`interval_seconds`（10–3600，默认 40）、`retries`（已有）、`timeout_seconds`、`probe_from`（指定探测服务器 id，复用 SSH 执行 HTTP/TCP/ICMP）。
+- [x] **M11 多节点网络质量拨测**：配置 `probes`（源服务器列表 × 目标 TCP/ICMP/HTTP），采集延迟/丢包/抖动/成功率，写入 `probe_results` 并按保留期清理；新增「网络质量」页面、时间序列图、阈值告警与 CSV 导出。
+- [x] **M12 节点记录卡与移动端**：节点概览/列表增加 Swap、网络、IO、温度、SMART 状态徽章；移动端无横向溢出；相关截图更新 README/README.en。
 
 ### B. 通知、状态页与告警闭环（对应 Uptime Kuma + Nezha 通知分组）
 
@@ -169,7 +169,7 @@
 
 | 版本 | 主题 | 包含条目 | 核心里程碑/验收 |
 |---|---|---|---|
-| v1.20.0 | 监控深度与网络质量 | A（M01–M12，含容器监控探针联动） | 新指标/探针全部在本地夹具通过；温度/SMART/ZFS 无工具时优雅降级；API/降采样兼容；截图与 README 更新 |
+| v1.20.0 ✅ | 监控深度与网络质量 | A（M01–M12，含容器监控探针联动） | 已完成并发布（44 passed，见 §实施批次） |
 | v1.21.0 | 通知、状态页与告警闭环 | B（N01–N10） | 通知模板/历史重试/确认静默/路由升级可用；≥15 新渠道 mock 通过；多状态页与事故历史可访问 |
 | v1.22.0 | 容器与 Compose 完整编排 | C（C01–C10） | 镜像/卷/网络/创建/编辑/堆栈 YAML/Git/事件/更新检查全链路本地 Docker 或 fake 验证；危险操作确认+审计+回滚 |
 | v1.23.0 | Cockpit 主机管理 | D（D01–D08） | 防火墙/存储/SMART/用户公钥/网络/包升级/timers 只读+受控写；无命令环境降级；操作回滚验证 |
@@ -195,7 +195,7 @@
 
 ## 6. 自主执行队列（下一轮直接从这里取第一条）
 
-1. `[ ]` **v1.20.0 监控深度与网络质量** — 条目 A（M01–M12）
+1. `[x]` **v1.20.0 监控深度与网络质量** — 条目 A（M01–M12）
 2. `[ ]` **v1.21.0 通知、状态页与告警闭环** — 条目 B（N01–N10）
 3. `[ ]` **v1.22.0 容器与 Compose 完整编排** — 条目 C（C01–C10）
 4. `[ ]` **v1.23.0 Cockpit 主机管理** — 条目 D（D01–D08）
@@ -206,6 +206,14 @@
 9. `[ ]` **v1.28.0 平台工程化与体验** — 条目 J（P01–P11）
 
 **执行规则**：按 1→9 顺序自动推进；上一批全部条目为 `[x]`/`[!]` 后立即进入下一批，无需等用户确认。用户中途提出新需求时，把新需求插入队首并在本文件登记编号；未完成项永远保留在本文件，不丢失、不口头遗忘。
+
+### v1.20.0 · 第四批（已完成，监控深度与网络质量）
+
+- **指标深度**：每核 CPU、逐网卡吞吐、整盘读写、温度、电池、SMART、ZFS；DB 幂等迁移与降采样、监控曲线、存储硬件卡与磁盘吞吐图。
+- **告警扩展**：支持 `temp_max/disk_read_bps/disk_write_bps/battery_pct/smart_ok/zfs_ok` 与比较符 `op`；默认新增 `temp-high`、`smart-failed`、`zfs-degraded`。
+- **探针/条件**：HTTP 高级参数与条件引擎；TLS 证书、DNS 多记录、MySQL/PostgreSQL/Redis/MQTT/SMTP/FTP/SFTP/WebSocket、Docker 探针；`interval_seconds` 与 `probe_from` 远程 HTTP/TCP/Ping。
+- **多节点拨测**：`probes` 配置、`probe_results`、连续 2 次失败告警/恢复、`/api/probes`、`/api/probes/{id}/run`、「网络质量」页。
+- **验证**：测试 44 passed；本地 Playwright 新页面/硬件卡/磁盘 IO 图无 pageerror、移动端 overflow 0；ruff / node --check / 隐私扫描 / doctor 通过；发布 v1.20.0 + APK。
 
 ## 7. 明确非目标（避免无边界膨胀，写入即不再争论）
 

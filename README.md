@@ -8,7 +8,7 @@
 
 [English](README.en.md) · 简体中文
 
-[![Version](https://img.shields.io/badge/version-v1.19.0-142a36?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.20.0-142a36?style=flat-square)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-d99a24?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square)](https://fastapi.tiangolo.com/)
@@ -84,9 +84,10 @@
 
 ## 它能做什么
 
-- **实时观测**：CPU / 内存 / 磁盘 / 负载 / Swap / 网络上下行吞吐（按网卡累计字节差分）/ 延迟 / 运行时长，20 秒一轮采样，支持 1h–180 天多档监控曲线、独立网络吞吐图与最近 20 次真实迷你趋势；每 6 小时采集待更新软件包数量、是否需要重启与包管理器。
+- **实时观测**：CPU（每核与总览）/ 内存 / 磁盘 / 负载 / Swap / 网络上下行吞吐（整体与逐网卡）/ 磁盘 I/O / 温度 / 电池 / SMART 健康 / ZFS 池状态 / 延迟 / 运行时长，20 秒一轮采样，支持 1h–180 天多档监控曲线、独立网络吞吐与磁盘吞吐图、存储硬件卡与最近 20 次真实迷你趋势；每 6 小时采集待更新软件包数量、是否需要重启与包管理器。
 - **3D 夜间观测核心**：总览机群、服务器节点核心、登录信标三套 three.js 场景；本地打包 r160 + OrbitControls + Bloom 后处理，高清贴图，真实状态驱动颜色与数据环。
-- **服务与告警**：应用服务健康巡检（HTTP 高级检查支持方法 / 请求头 / 请求体 / 状态码 / 文本包含 / JSON 路径断言，另支持 TCP 端口、Ping、DNS A/AAAA 与被动 Push 心跳）、48 格心跳条、24h / 7d 可用率与可配置重试；服务器连续失败防抖；CPU / 内存 / 磁盘 / Swap / 负载 / 网络吞吐资源阈值告警（持续时长 + 自动恢复），以及待更新软件包与需要重启提醒；告警历史闭环与 30 天 MTTR；维护窗口与按级别静默时段；通知支持 Webhook、飞书、企业微信、钉钉（加签）、邮件 SMTP、Bark、Telegram、Server酱、PushPlus、ntfy；`public: true` 的服务可发布为只读公开状态页 `/status`。
+- **服务与告警**：应用服务健康巡检（HTTP 高级检查支持方法 / 请求头 / 请求体 / 状态码 / 文本包含 / JSON 路径断言 / 重定向 / 忽略证书 / Basic Auth / 条件规则；另支持 TCP、Ping、DNS 多记录、TLS 证书、MySQL/PostgreSQL/Redis/MQTT/SMTP/FTP/SFTP/WebSocket 协议、Docker 容器/堆栈与被动 Push 心跳；每服务可设独立探测间隔与 `probe_from` 源服务器）、48 格心跳条、24h / 7d 可用率与可配置重试；服务器连续失败防抖；CPU / 内存 / 磁盘 / Swap / 负载 / 网络吞吐 / 磁盘 I/O / 温度 / 电池 / SMART / ZFS 资源阈值告警（比较符 + 持续时长 + 自动恢复），以及待更新软件包与需要重启提醒；告警历史闭环与 30 天 MTTR；维护窗口与按级别静默时段；通知支持 Webhook、飞书、企业微信、钉钉（加签）、邮件 SMTP、Bark、Telegram、Server酱、PushPlus、ntfy；`public: true` 的服务可发布为只读公开状态页 `/status`。
+- **多节点网络拨测**：按源服务器 × 目标（TCP / Ping / HTTP）定时测量延迟、丢包、抖动与 24h 可用率，独立「网络质量」页面与立即拨测，连续 2 次失败告警并自动闭环。
 - **服务目录与任务中心**：按分组 / 图标 / 标签汇总服务入口；定时数据库备份、刷新采集、只读巡检与白名单快捷命令，保留每次运行摘要与输出。
 - **服务器与容器控制**：白名单 systemd 启停、批量刷新 / 只读巡检 / 需输入确认词的白名单批量重启；Docker 容器列表 / 启停 / 重启、批量容器操作与 Compose 栈一键启动 / 停止 / 重启（确认词 + 逐台审计）、Compose 栈聚合、inspect 脱敏详情（环境变量值隐藏）、容器内一次性 exec、带过滤与下载的 ANSI 着色日志；只读 journald 系统日志（unit / 时间范围 / 行数 / 关键词）、只读文件浏览与语法高亮预览、巡检（端口 / 进程 / 磁盘）、浏览器 Web 终端。
 - **安全与凭据**：多用户 RBAC（管理员 / 运维员 / 只读访客，最后管理员保护、停用即清会话）、API Token（`opshub_` 前缀、可设过期时间、独立吊销、跟随角色权限）、Fernet 加密凭据库（仅管理员可见，新增 / 编辑 / 删除 / 查看审计）、操作审计、TOTP 二次验证、登录限流、CSRF 与严格安全响应头。
@@ -98,8 +99,9 @@
 |---|---|
 | 总览 | 在线 / 健康 / 证书摘要、3D 机群、资源仪表、服务健康与最近事件 |
 | 云服务器 | 列表搜索与状态筛选、真实指标与迷你趋势 |
-| 服务器详情 | 概览（含 Swap / 网络吞吐 / 待更新软件包 / 重启提醒）、1h–180 天监控曲线（原始 + 小时 / 天降采样 + 独立网络吞吐图）、systemd 服务、Docker 容器（批量操作 / Compose 栈启停 / inspect / exec / 日志）、文件浏览与预览、巡检、系统日志、Web 终端、操作记录 |
-| 服务状态 | HTTP 高级检查、TCP / Ping / DNS / Push 心跳、48 格心跳条、24h / 7d 可用率、响应延迟、失败重试；Push 心跳地址一键复制 |
+| 服务器详情 | 概览（含 Swap / 网络 / 磁盘 I/O / 温度电池 / 更新 / 重启事实条，存储与硬件卡，每核 CPU/网卡、SMART/ZFS）、1h–180 天监控曲线（原始 + 小时 / 天降采样 + 网络吞吐/磁盘吞吐图）、systemd 服务、Docker 容器（批量操作 / Compose 栈启停 / inspect / exec / 日志）、文件浏览与预览、巡检、系统日志、Web 终端、操作记录 |
+| 服务状态 | HTTP 高级检查与条件规则、TCP / Ping / DNS 多记录 / TLS / 数据库协议 / Docker / Push 探针、48 格心跳条、24h / 7d 可用率、响应延迟、失败重试、每服务探测间隔；Push 心跳地址一键复制 |
+| 网络质量 | 多源 × 多目标 TCP/Ping/HTTP 拨测矩阵、延迟/丢包/抖动/24h 可用率、迷你趋势与立即拨测 |
 | 服务目录 | 按分组 / 图标 / 标签展示服务入口、健康状态与一键访问 |
 | 公开状态页 | `/status` 无需登录，只展示公开白名单服务的名称 / 描述 / 链接 / 可用率 / 心跳与公开维护窗口 |
 | 事件告警 | 服务器 / 服务 / 资源 / 证书事件，连续失败防抖、持续时长判定、冷却去重，多渠道推送 |

@@ -34,7 +34,7 @@ import sshutil
 import status as status_mod
 import vault
 
-VERSION = "1.19.0"
+VERSION = "1.20.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"
@@ -61,6 +61,19 @@ def client_ip(request: Request | WebSocket) -> str:
     if xf:
         return xf.split(",")[0].strip()
     return request.client.host if request.client else "-"
+
+
+def _json_val(v, default):
+    if v is None:
+        return default
+    if isinstance(v, (list, dict)):
+        return v
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except Exception:
+            return default
+    return default
 
 
 def seed_admin() -> None:
@@ -262,6 +275,12 @@ def server_summary(s: dict) -> dict:
         "reboot_required": bool(fact.get("reboot_required")) if fact else False,
         "pkg_manager": fact.get("pkg_manager", "") if fact else "",
         "facts_ts": fact.get("ts") if fact else None,
+        "cpu_per_core": _json_val(m.get("cpu_per_core"), []),
+        "disk_read_bps": m.get("disk_read_bps"), "disk_write_bps": m.get("disk_write_bps"),
+        "net_ifaces": _json_val(m.get("net_ifaces"), []),
+        "temp_max": m.get("temp_max"), "battery_pct": m.get("battery_pct"),
+        "smart_ok": m.get("smart_ok"), "smart_detail": _json_val(m.get("smart_detail"), []),
+        "zfs_ok": m.get("zfs_ok"), "zfs_detail": _json_val(m.get("zfs_detail"), []),
     }
 
 
@@ -284,10 +303,25 @@ def service_item(s: dict, svc: dict) -> dict:
         "unit": svc.get("unit"),
         "unit_scope": svc.get("unit_scope", "system"),
         "type": svc.get("type") or "http",
-        "target": (f"{svc.get('target_host')}:{svc.get('port')}" if svc.get("type") == "tcp"
+        "target": (f"{svc.get('target_host')}:{svc.get('port') or 443}" if svc.get("type") == "tls"
+                   else f"{svc.get('target_host')}:{svc.get('port')}" if svc.get("type") == "tcp"
                    else f"{svc.get('target_host')} ({svc.get('record') or 'A'})" if svc.get("type") == "dns"
-                   else str(svc.get("target_host") or "") if svc.get("type") in ("ping",)
-                   else "Push 心跳" if svc.get("type") == "push" else (svc.get("health_url") or "")),
+                   else (f"{svc.get('target_host')}:{svc.get('port') or 3306}" if svc.get("type") == "mysql"
+                         else f"{svc.get('target_host')}:{svc.get('port') or 5432}" if svc.get("type") == "postgresql"
+                         else f"{svc.get('target_host')}:{svc.get('port') or 6379}" if svc.get("type") == "redis"
+                         else f"{svc.get('target_host')}:{svc.get('port') or 1883}" if svc.get("type") == "mqtt"
+                         else f"{svc.get('target_host')}:{svc.get('port') or 25}" if svc.get("type") == "smtp"
+                         else f"{svc.get('target_host')}:{svc.get('port') or 21}" if svc.get("type") == "ftp"
+                         else f"{svc.get('target_host')}:{svc.get('port') or 22}" if svc.get("type") == "sftp"
+                         else f"{svc.get('container') or '栈 ' + svc.get('stack', '')}" if svc.get("type") == "docker"
+                         else str(svc.get("target_host") or "") if svc.get("type") == "ping"
+                         else "Push 心跳" if svc.get("type") == "push" else (svc.get("health_url") or ""))),
+        "interval_seconds": svc.get("interval_seconds", 40),
+        "timeout_seconds": svc.get("timeout_seconds", 8),
+        "probe_from": svc.get("probe_from") or "",
+        "has_credentials": bool(svc.get("username") or svc.get("password") or svc.get("password_vault_id")),
+        "conditions": {"count": len((svc.get("conditions") or {}).get("rules") or []),
+                       "mode": (svc.get("conditions") or {}).get("mode") or "all"},
         "health_url": svc.get("health_url"),
         "push_path": (f"/api/push/{svc.get('push_token')}" if (svc.get("type") == "push" and svc.get("push_token")) else None),
         "link": svc.get("link") or svc.get("health_url"),
@@ -418,6 +452,64 @@ async def api_push_heartbeat(token: str):
             get_coll().record_push(s, svc)
             return Response("OK", media_type="text/plain", headers={"Cache-Control": "no-store"})
     raise HTTPException(status_code=404, detail="未知的推送令牌")
+
+
+def _probe_payload(inv_obj: inventory.Inventory, now: int) -> dict:
+    rules_out = []
+    for rule in inv_obj.probe_rules(include_disabled=True):
+        rows = db.probe_results(rule["id"], since_ts=now - 86400, limit=5000) if rule.get("id") else []
+        groups: dict[tuple[str, str], list[dict]] = {}
+        for r in rows:
+            groups.setdefault((r["source_id"], r["target_id"]), []).append(r)
+        cells = []
+        for src_id in rule.get("sources") or []:
+            for target in rule.get("targets") or []:
+                seq = groups.get((src_id, target["id"]), [])  # newest first
+                last = seq[0] if seq else None
+                recent = seq[:50]
+                ok_n = sum(1 for x in recent if x.get("ok"))
+                total = len(recent)
+                lats = [float(x["latency_ms"]) for x in recent if x.get("ok") and x.get("latency_ms") is not None]
+                avg_ms = round(sum(lats) / len(lats), 1) if lats else None
+                jitter = None
+                if len(lats) >= 2:
+                    diffs = [abs(lats[i] - lats[i - 1]) for i in range(1, len(lats))]
+                    jitter = round(sum(diffs) / len(diffs), 1)
+                history = [{"ts": x["ts"], "latency_ms": x["latency_ms"], "ok": bool(x["ok"])} for x in reversed(recent)][-60:]
+                cells.append({
+                    "source_id": src_id, "target_id": target["id"],
+                    "ok": bool(last["ok"]) if last else None,
+                    "latency_ms": last["latency_ms"] if last else None,
+                    "loss_pct": round((1 - ok_n / total) * 100, 1) if total else None,
+                    "avg_ms": avg_ms, "jitter_ms": jitter,
+                    "uptime_24h": round(ok_n / total * 100, 2) if total else None,
+                    "last_ts": last["ts"] if last else None, "detail": last["detail"] if last else "尚未拨测",
+                    "samples": total, "history": history,
+                })
+        sources = []
+        for sid in rule.get("sources") or []:
+            srv = inv_obj.server(sid)
+            sources.append({"id": sid, "name": srv["name"] if srv else sid})
+        rules_out.append({"id": rule["id"], "name": rule.get("name") or rule["id"], "enabled": rule.get("enabled", True),
+                          "interval_seconds": rule.get("interval_seconds", 60), "sources": sources,
+                          "targets": rule.get("targets") or [], "cells": cells})
+    return {"now": now, "rules": rules_out}
+
+
+@app.get("/api/probes")
+async def api_probes(ses: dict = Depends(require_session)):
+    return _probe_payload(get_inv(), int(time.time()))
+
+
+@app.post("/api/probes/{pid}/run")
+async def api_probe_run(pid: str, request: Request, ses: dict = Depends(require_csrf_operator)):
+    rule = get_inv().probe(pid)
+    if not rule:
+        raise HTTPException(status_code=404, detail="拨测规则不存在")
+    results = await get_coll().check_probes(force=True, rule_id=pid)
+    db.add_audit(ses["username"], "立即执行网络拨测", rule.get("name") or pid,
+                 f"{len(results)} 项结果", client_ip(request))
+    return {"ok": True, "probe_id": pid, "results": results, "payload": _probe_payload(get_inv(), int(time.time()))}
 
 
 @app.get("/api/me")
