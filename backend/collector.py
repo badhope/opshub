@@ -1793,8 +1793,10 @@ class Collector:
                 asyncio.create_task(self._run_due_task(task))
 
     async def _run_due_task(self, task: dict) -> None:
+        # 调度器已占用 _task_running 锁；直接执行，避免再次经过 run_task 的重复执行检查。
         try:
-            await self.run_task(task["id"], manual=False)
+            import tasks as tasks_mod
+            await tasks_mod.execute_task(self, task, manual=False)
         except Exception as e:
             logger.warning("task %s failed: %s", task.get("id"), e)
         finally:

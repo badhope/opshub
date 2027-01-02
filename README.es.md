@@ -12,7 +12,7 @@ Un host de entrada gestiona todos los nodos por SSH: métricas en vivo, alertas,
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.31.0-142a36?style=flat-square" alt="Version"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.31.1-142a36?style=flat-square" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d99a24?style=flat-square" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-12a98c?style=flat-square" alt="Python"></a>
   <a href="https://fastapi.tiangolo.com/"><img src="https://img.shields.io/badge/FastAPI-single%20process-12a98c?style=flat-square" alt="FastAPI"></a>
@@ -44,7 +44,7 @@ Un host de entrada gestiona todos los nodos por SSH: métricas en vivo, alertas,
 <p align="center">
   <img src="docs/assets/screenshots/overview.png" alt="Resumen: observatorio 3D, estado de servicios y certificados" width="100%">
 </p>
-<p align="center"><sub><b>Resumen</b> · La matriz 3D refleja el estado real (arrastrar para rotar, rueda para zoom, doble clic para restablecer); a la derecha, salud de servicios y certificados</sub></p>
+<p align="center"><sub><b>Resumen</b> · La matriz 3D refleja el estado real (deslizar para rotar, rueda para zoom, doble clic para restablecer); a la derecha, salud de servicios y certificados</sub></p>
 
 <table>
 <tr>

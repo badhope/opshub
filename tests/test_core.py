@@ -878,15 +878,23 @@ def test_tasks_execute_and_due_schedule(tmp_path, fresh_db, monkeypatch):
     assert res4["ok"] and "ok-out" in res4["detail"] and "回显" in res4["summary"]
     # 首次 run_due_tasks 只写基线；下一个周期到点才触发
     called = []
-    async def fake_run_task(tid, manual=False, username="", ip=""):
-        called.append(tid)
+    async def fake_execute(coll, task, manual=False, username="", ip=""):
+        called.append(task["id"])
         return {"ok": True}
-    col.run_task = fake_run_task
+    monkeypatch.setattr(tasks, "execute_task", fake_execute)
     db.ex("DELETE FROM task_state")
-    asyncio.run(col.run_due_tasks(now=1000))
-    assert db.task_state_all()["t-backup"]["last_summary"] == "等待首个周期" and called == []
-    asyncio.run(col.run_due_tasks(now=1000 + 3601))
+    async def drive_scheduled():
+        await col.run_due_tasks(now=1000)
+        assert db.task_state_all()["t-backup"]["last_summary"] == "等待首个周期" and called == []
+        await col.run_due_tasks(now=1000 + 3601)
+        for _ in range(5):
+            await asyncio.sleep(0)
+    asyncio.run(drive_scheduled())
     assert "t-backup" in called and "t-quick" in called
+    assert not col.task_running("t-backup") and not col.task_running("t-quick")
+    # 调度任务完成后锁已释放，手动 run_task 不应误报“任务正在执行中”
+    res5 = asyncio.run(col.run_task("t-backup"))
+    assert res5["ok"] and called.count("t-backup") == 2
 
 
 def test_schemas_batch_and_maintenance_public_status():
