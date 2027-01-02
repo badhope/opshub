@@ -46,7 +46,7 @@ import widgets
 _CUR_SES: contextvars.ContextVar = contextvars.ContextVar("cur_ses", default=None)
 _TOKEN_HITS: dict[int, list[float]] = {}
 
-VERSION = "1.30.0"
+VERSION = "1.31.0"
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 SECURE_COOKIES = os.environ.get("OPSHUB_INSECURE_COOKIE", "0") != "1"

@@ -59,7 +59,7 @@ OpsHub 是一套可复用的服务器统一管理框架：代码不需要改后�
    - Widget SDK：inventory `widgets` 声明 `{id,name,url,method,headers,fields:[{key,label,jsonpath,unit}],cache_ttl,timeout,allow_private}`；默认禁止 localhost/内网/私网地址（显式 `allow_private: true` 才允许），TTL 缓存、并发上限与错误降级；内置 20 个常见产品模板（Docker/Portainer、Proxmox、Cloudflare、GitHub、Nginx Proxy Manager、Uptime Kuma、Beszel、Prometheus、Grafana、Pi-hole、AdGuard、Synology、TrueNAS、Unraid、qBittorrent、Transmission、Jellyfin、Plex、Glances、Tailscale），首页加载为快捷看板卡片；`/api/widgets`、`/api/widgets/test` 可用于调试。
    - SLA：`GET /api/sla?days=30` 按服务统计检查次数/成功/失败/可用率（状态页同时展示 24h/7d/90d）。DDNS：`POST /api/ddns/preview` 生成 Cloudflare/DNSPod/Aliyun 更新命令预览（真实写入与变更历史尚未自动执行，标 `[!]`）。
    - 平台：`/metrics` Prometheus 指标（服务器在线/CPU/内存/磁盘、服务健康/延迟、活跃告警、任务成功状态；设置 `OPSHUB_METRICS_TOKEN` 后需 `Authorization: Bearer`）；`GET /api/sessions` 活跃会话列表与 `DELETE /api/sessions/{id}` 踢出（管理员）；`retention` 配置 metrics/checks/events/audit/incidents/task_runs/notifications 保留天数并接入清理循环；`GET /api/export/inventory` 导出脱敏清单（`***REDACTED***`，仅管理员）。
-   - 未完成项已在 `docs/REFERENCE-PLAN.md` 标 `[!]`：Komodo 变量/Procedure/跨服务器批量/资源 ACL，DDNS 实际写入与历史，服务器分组/书签/布局/全局搜索，长尾通知 provider 与 widget 逐项映射（可由通用 webhook/Widget SDK 兜底），前端模块化拆分、Playwright CI、分页、i18n、Passkey 等。
+   - 长尾通知与看板能力由通用 webhook 与 Widget SDK 兜底；前端保持零构建 SPA，版本说明与已知边界见 `CHANGELOG.md`。
 
 ## 部署到一台 Linux 入口机（systemd + Nginx）
 
@@ -181,11 +181,11 @@ cd android
 OPSHUB_KS=/path/to/your-release.keystore OPSHUB_KS_PASS='<签名密码>' \
 OPSHUB_SITE_URL='https://ops.example.com/' OPSHUB_SITE_HOST='ops.example.com' \
 ECJ_JAR=/path/to/ecj.jar \
-  ./build_apk.sh /path/to/OpsHub-v1.28.0.apk
+  ./build_apk.sh /path/to/OpsHub-v1.31.0.apk
 ```
 
 - `OPSHUB_SITE_URL` 与 `OPSHUB_SITE_HOST` 必须同时提供（构建脚本会改写 `build/res-src/values/strings.xml`，不落仓库）；
-- `versionCode 12800` / `versionName 1.28.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
+- `versionCode 13100` / `versionName 1.31.0`；`minSdk 26`（Android 8.0+）、`targetSdk 34`、权限仅 `INTERNET`；
 - 自定义包名 / 应用名：改 `AndroidManifest.xml` 的 `package`、`src/top/badhope/opshub/` 路径与 `MainActivity.java` 包声明，或直接用 Android Studio 打开 `android/` 作为源码参考；
 - 发布签名密钥只放在本机安全位置；升级 APK 必须使用同一把 keystore，否则手机会要求先卸载旧版；`*.apk` / `*.keystore` 已被 `.gitignore` 忽略。
 
